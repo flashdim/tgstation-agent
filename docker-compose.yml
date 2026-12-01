@@ -1,0 +1,16 @@
+# Standalone agent. To run alongside tgstation, merge this service into the
+# tgstation compose file so both share the same network.
+services:
+  tgstation-agent:
+    build: ./agent
+    container_name: tgstation-agent
+    restart: unless-stopped
+    env_file: .env
+    expose:
+      - "8000"
+    networks:
+      - tg_network
+
+networks:
+  tg_network:
+    name: tg_network
