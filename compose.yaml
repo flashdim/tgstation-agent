@@ -1,0 +1,17 @@
+# Standalone agent. To run alongside tgstation, merge this service into the
+# tgstation compose file so both share the same network.
+services:
+  tgstation-agent:
+    image: ghcr.io/flashdim/tgstation-agent:${AGENT_TAG:-dev}
+    build: ./agent
+    container_name: tgstation-agent
+    restart: unless-stopped
+    env_file: .env
+    expose:
+      - "8000"
+    networks:
+      - private_tg
+
+networks:
+  private_tg:
+    name: private_tg
