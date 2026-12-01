@@ -9,8 +9,8 @@ services:
     expose:
       - "8000"
     networks:
-      - tg_network
+      - private_tg
 
 networks:
-  tg_network:
-    name: tg_network
+  private_tg:
+    name: private_tg

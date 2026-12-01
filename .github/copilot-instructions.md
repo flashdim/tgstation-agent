@@ -17,7 +17,7 @@ Check an issue's parent, sub-issues and "blocked by" links before starting; the 
 ## Architecture (do not deviate without discussion)
 
 - BYOND only makes **outbound** requests (`rustg_http_request_async` via `/datum/http_request`); the game
-  server never opens inbound ports for the agent. The agent URL is `http://tgstation-agent:8000` on `tg_network`.
+  server never opens inbound ports for the agent. The agent URL is `http://tgstation-agent:8000` on `private_tg`.
 - Flow: DM buffers events -> `SSllm_ai` POSTs `/tick` (laws, camera, events) -> agent calls LLM with tool
   calling -> DM polls the response and dispatches `actions[]`.
 - **Single in-flight request lock** in DM; never queue overlapping requests. Never use blocking HTTP in DM.
@@ -47,7 +47,7 @@ Check an issue's parent, sub-issues and "blocked by" links before starting; the 
 
 ```
 agent/                 # FastAPI app (app/), tests/, Dockerfile, requirements*.txt, pyproject.toml
-docker-compose.yml     # agent service on tg_network
+docker-compose.yml     # agent service on private_tg
 .env.example           # config placeholders
 .github/workflows/     # ci.yml (ruff, pytest, docker build), commit-lint.yml
 ```
