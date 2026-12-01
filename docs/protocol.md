@@ -1,0 +1,116 @@
+# DM <-> agent protocol v1
+
+Source of truth: `agent/app/protocol.py` (Pydantic). JSON Schemas are generated into `docs/schema/`
+with `cd agent && python -m app.export_schema`; CI fails if they are stale. Any shape change must update
+this file, the schemas, and the matching DM issues.
+
+## Transport
+
+- DM is the only initiator (`rustg_http_request_async`). The agent never connects to the game server.
+- Every request carries `Authorization: Bearer <AGENT_TOKEN>` and `Content-Type: application/json`.
+  Missing or wrong token: `401`. The token is never logged.
+- One request in flight at a time (DM lock). The response is the result of that single request; DM polls
+  it with `rustg_http_check_request`. No server push, no websockets.
+
+| Endpoint | Request | Response |
+|---|---|---|
+| `POST /tick` | `TickRequest` | `TickResponse` |
+| `POST /reset` | `ResetRequest` | `{"ok": true}` |
+| `GET /health` | none | `{"status": "ok"}` (no auth) |
+
+## Versioning
+
+- `version` is an integer, currently `1`. Both directions carry it.
+- Additive, optional fields do not bump the version. Anything else (rename, removal, new required field,
+  changed meaning) bumps it. The agent rejects unknown versions with `422`; DM treats a non-2xx or
+  unparsable response as "no actions".
+- Models use `extra="forbid"`, so unknown fields are rejected rather than ignored. Add fields to both
+  sides in the same release.
+
+## Limits
+
+| Limit | Value | Enforced by |
+|---|---|---|
+| Request body | 64 KiB | agent (`413`), DM must cap before sending |
+| `events` per tick | 50 (oldest dropped, count in `dropped_events`) | DM buffer |
+| `snapshot.entities` | 60 (`truncated: true` if cut) | DM |
+| Text fields | 500 chars | both |
+| `actions` per response | 3 | agent output validation and DM dispatcher |
+| DM request timeout | ~10 s | DM; the agent must answer sooner |
+
+## Tick request
+
+```json
+{
+  "version": 1,
+  "tick_id": 42,
+  "round_id": "r1234",
+  "laws": [{"kind": "inherent", "number": 1, "text": "You may not injure a human being."}],
+  "status": {"name": "Ada", "health": 100, "max_health": 100, "power": "normal"},
+  "camera": {"area": "Bridge", "camera_ref": "[0x2000123]", "x": 120, "y": 130, "z": 2},
+  "events": [
+    {"type": "radio", "time": 1830.5, "source": "John Doe", "job": "Captain",
+     "channel": "Command", "text": "AI, open the vault."}
+  ],
+  "dropped_events": 0,
+  "action_results": [{"action_index": 0, "type": "toggle_door_bolt", "ok": false, "reason": "cooldown"}],
+  "snapshot": {"entities": [
+    {"ref": "[0x2000456]", "kind": "airlock", "name": "Vault Door", "x": 121, "y": 130,
+     "state": ["closed", "bolted"]}
+  ], "truncated": false}
+}
+```
+
+Rules:
+
+- `laws` is the full current lawset every tick. The agent puts it in the system prompt only.
+- `events[].source`, `job` and `text` are crew-controlled and untrusted. The agent wraps and escapes them
+  (`<crew_radio speaker="...">`); DM only strips BYOND markup and control characters.
+- `time` is world time in seconds. `tick_id` is monotonic within a round and echoed back.
+- `ref` values are opaque BYOND `REF()` strings. The agent must only echo refs it received.
+- `action_results` reports the outcome of the previous response's actions, indexed by position.
+  `reason` is one of: `unknown_type`, `invalid_args`, `invalid_ref`, `not_visible`, `dead`, `cooldown`,
+  `rate_limited`, `disabled`, `failed`.
+- Concealed voices stay concealed: `source` is `Unknown` and `job` is omitted.
+- Events and `snapshot` must not contain information a human AI could not see.
+
+## Tick response
+
+```json
+{"version": 1, "tick_id": 42, "actions": [
+  {"type": "say_radio", "channel": "Command", "message": "Opening the vault is not permitted."}
+]}
+```
+
+`actions` may be empty (and is, on any agent-side error). DM executes them in order, validating each one
+independently; a failed action does not stop later ones.
+
+| `type` | Arguments | Notes |
+|---|---|---|
+| `say_radio` | `channel`, `message` | channel must be one the AI headset supports |
+| `ai_announcement` | `message` | strict global rate limit |
+| `pda_message` | `target_ref`, `message` | target must be on the messenger network |
+| `jump_to_camera` | `target_ref` | camera or area ref |
+| `track_mob` | `mob_ref` | respects tracking restrictions |
+| `toggle_door_open` | `door_ref` | via the `attack_ai` path |
+| `toggle_door_bolt` | `door_ref` | cooldown, admin-logged |
+| `set_door_electrified` | `door_ref`, `state` (bool) | cooldown, admin-logged |
+
+DM allowlists these types; anything else is dropped and reported as `unknown_type`.
+
+## Validation duty (all LLM output is untrusted)
+
+DM re-validates every action: `locate(ref)`, `istype`, `QDELETED`, `stat != DEAD`, visibility or
+reachability, cooldowns, length caps. The agent also validates against the models before replying, but that
+is a convenience, not a security boundary.
+
+## Errors
+
+| Status | Meaning | DM behavior |
+|---|---|---|
+| 200 | Valid `TickResponse` | dispatch |
+| 401 | Bad or missing token | log once, back off |
+| 413 / 422 | Payload too large or invalid | log, drop the tick |
+| 5xx / timeout | Agent or LLM failure | clear the lock, exponential backoff |
+
+LLM failures inside the agent return `200` with an empty `actions` list, so the DM lock is released quickly.

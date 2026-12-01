@@ -1,0 +1,417 @@
+{
+  "$defs": {
+    "ActionResult": {
+      "additionalProperties": false,
+      "properties": {
+        "action_index": {
+          "title": "Action Index",
+          "type": "integer"
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "One of: unknown_type, invalid_args, invalid_ref, not_visible, dead, cooldown, rate_limited, disabled, failed",
+          "title": "Reason"
+        },
+        "type": {
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action_index",
+        "type",
+        "ok"
+      ],
+      "title": "ActionResult",
+      "type": "object"
+    },
+    "Camera": {
+      "additionalProperties": false,
+      "properties": {
+        "area": {
+          "title": "Area",
+          "type": "string"
+        },
+        "camera_ref": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Camera Ref"
+        },
+        "x": {
+          "title": "X",
+          "type": "integer"
+        },
+        "y": {
+          "title": "Y",
+          "type": "integer"
+        },
+        "z": {
+          "title": "Z",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "area",
+        "x",
+        "y",
+        "z"
+      ],
+      "title": "Camera",
+      "type": "object"
+    },
+    "Entity": {
+      "additionalProperties": false,
+      "properties": {
+        "job": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Job"
+        },
+        "kind": {
+          "enum": [
+            "crew",
+            "airlock",
+            "alarm",
+            "apc",
+            "other"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "ref": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Ref",
+          "type": "string"
+        },
+        "state": {
+          "description": "e.g. open, closed, bolted, electrified, fire, atmos, power, dead, crit",
+          "items": {
+            "type": "string"
+          },
+          "title": "State",
+          "type": "array"
+        },
+        "x": {
+          "title": "X",
+          "type": "integer"
+        },
+        "y": {
+          "title": "Y",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ref",
+        "kind",
+        "name",
+        "x",
+        "y"
+      ],
+      "title": "Entity",
+      "type": "object"
+    },
+    "Event": {
+      "additionalProperties": false,
+      "properties": {
+        "channel": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Radio channel name when applicable",
+          "title": "Channel"
+        },
+        "job": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Job"
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ref"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Speaker name; untrusted crew data",
+          "title": "Source"
+        },
+        "text": {
+          "default": "",
+          "maxLength": 500,
+          "title": "Text",
+          "type": "string"
+        },
+        "time": {
+          "description": "World time in seconds",
+          "title": "Time",
+          "type": "number"
+        },
+        "type": {
+          "enum": [
+            "radio",
+            "speech",
+            "alert",
+            "law_change",
+            "action_result",
+            "system"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "time"
+      ],
+      "title": "Event",
+      "type": "object"
+    },
+    "Law": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "zeroth",
+            "inherent",
+            "supplied",
+            "hacked",
+            "ion"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "number": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Number"
+        },
+        "text": {
+          "maxLength": 500,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text"
+      ],
+      "title": "Law",
+      "type": "object"
+    },
+    "Snapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "entities": {
+          "items": {
+            "$ref": "#/$defs/Entity"
+          },
+          "maxItems": 60,
+          "title": "Entities",
+          "type": "array"
+        },
+        "truncated": {
+          "default": false,
+          "title": "Truncated",
+          "type": "boolean"
+        }
+      },
+      "title": "Snapshot",
+      "type": "object"
+    },
+    "Status": {
+      "additionalProperties": false,
+      "properties": {
+        "carded": {
+          "default": false,
+          "title": "Carded",
+          "type": "boolean"
+        },
+        "health": {
+          "title": "Health",
+          "type": "number"
+        },
+        "max_health": {
+          "title": "Max Health",
+          "type": "number"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "power": {
+          "enum": [
+            "normal",
+            "backup_battery",
+            "none"
+          ],
+          "title": "Power",
+          "type": "string"
+        },
+        "shunted": {
+          "default": false,
+          "title": "Shunted",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "health",
+        "max_health",
+        "power"
+      ],
+      "title": "Status",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "action_results": {
+      "description": "Outcomes of the previous response's actions",
+      "items": {
+        "$ref": "#/$defs/ActionResult"
+      },
+      "title": "Action Results",
+      "type": "array"
+    },
+    "camera": {
+      "$ref": "#/$defs/Camera"
+    },
+    "dropped_events": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Dropped Events",
+      "type": "integer"
+    },
+    "events": {
+      "items": {
+        "$ref": "#/$defs/Event"
+      },
+      "maxItems": 50,
+      "title": "Events",
+      "type": "array"
+    },
+    "laws": {
+      "items": {
+        "$ref": "#/$defs/Law"
+      },
+      "title": "Laws",
+      "type": "array"
+    },
+    "round_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Round Id"
+    },
+    "snapshot": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Snapshot"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "status": {
+      "$ref": "#/$defs/Status"
+    },
+    "tick_id": {
+      "description": "Monotonic per round; echoed in the response",
+      "minimum": 1,
+      "title": "Tick Id",
+      "type": "integer"
+    },
+    "version": {
+      "const": 1,
+      "default": 1,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "tick_id",
+    "laws",
+    "status",
+    "camera"
+  ],
+  "title": "TickRequest",
+  "type": "object"
+}
