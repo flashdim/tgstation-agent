@@ -27,6 +27,18 @@ curl http://localhost:8000/health   # only if you publish the port
 
 The service is only exposed on the compose network (`http://tgstation-agent:8000`).
 
+## Images
+
+CI publishes `ghcr.io/flashdim/tgstation-agent:dev` for `main` and `dev-pr<number>` for pull requests from this
+repository after the smoke test passes. Releases publish
+version tags and `latest`. To test a PR image:
+
+```bash
+AGENT_TAG=dev-pr9 docker compose pull && AGENT_TAG=dev-pr9 docker compose up
+```
+
+If the package is private, `docker login ghcr.io` first.
+
 ## Configuration
 
 | Variable | Purpose |

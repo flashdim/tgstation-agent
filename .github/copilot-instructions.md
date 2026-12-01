@@ -47,7 +47,7 @@ Check an issue's parent, sub-issues and "blocked by" links before starting; the 
 
 ```
 agent/                 # FastAPI app (app/), tests/, Dockerfile, requirements*.txt, pyproject.toml
-docker-compose.yml     # agent service on private_tg
+compose.yaml            # agent service on private_tg
 .env.example           # config placeholders
 .github/workflows/     # ci.yml (ruff, pytest, docker build), commit-lint.yml
 ```
