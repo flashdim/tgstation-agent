@@ -26,6 +26,8 @@ this file, the schemas, and the matching DM issues.
   unparsable response as "no actions".
 - Models use `extra="forbid"`, so unknown fields are rejected rather than ignored. Add fields to both
   sides in the same release.
+- Failure reasons are a closed set: an unknown reason rejects the tick request. Coordinate new codes
+  across both sides and version them as needed.
 
 ## Limits
 

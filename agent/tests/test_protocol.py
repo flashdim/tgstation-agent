@@ -43,6 +43,33 @@ def test_action_cap():
         TickResponse.model_validate({"version": 1, "tick_id": 1, "actions": acts})
 
 
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "unknown_type",
+        "invalid_args",
+        "invalid_ref",
+        "not_visible",
+        "dead",
+        "cooldown",
+        "rate_limited",
+        "disabled",
+        "failed",
+    ],
+)
+def test_action_result_accepts_documented_reason(reason):
+    result = {"action_index": 0, "type": "track_mob", "ok": False, "reason": reason}
+    assert TickRequest.model_validate({**REQ, "action_results": [result]}).action_results[0].reason == reason
+
+
+def test_action_result_accepts_null_or_omitted_reason_and_rejects_unknown():
+    result = {"action_index": 0, "type": "track_mob", "ok": True}
+    for success in (result, {**result, "reason": None}):
+        assert TickRequest.model_validate({**REQ, "action_results": [success]}).action_results[0].reason is None
+    with pytest.raises(ValidationError):
+        TickRequest.model_validate({**REQ, "action_results": [{**result, "reason": "typo"}]})
+
+
 def test_committed_schemas_are_current():
     for fname, text in render().items():
         assert (OUT / fname).read_text() == text, "run: python -m app.export_schema"

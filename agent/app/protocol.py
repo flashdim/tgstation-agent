@@ -59,11 +59,20 @@ class ActionResult(_Model):
     action_index: int
     type: str
     ok: bool
-    reason: str | None = Field(
-        default=None,
-        description="One of: unknown_type, invalid_args, invalid_ref, not_visible, dead, "
-        "cooldown, rate_limited, disabled, failed",
-    )
+    reason: (
+        Literal[
+            "unknown_type",
+            "invalid_args",
+            "invalid_ref",
+            "not_visible",
+            "dead",
+            "cooldown",
+            "rate_limited",
+            "disabled",
+            "failed",
+        ]
+        | None
+    ) = None
 
 
 class Entity(_Model):

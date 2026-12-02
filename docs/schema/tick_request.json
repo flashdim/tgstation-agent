@@ -14,6 +14,17 @@
         "reason": {
           "anyOf": [
             {
+              "enum": [
+                "unknown_type",
+                "invalid_args",
+                "invalid_ref",
+                "not_visible",
+                "dead",
+                "cooldown",
+                "rate_limited",
+                "disabled",
+                "failed"
+              ],
               "type": "string"
             },
             {
@@ -21,7 +32,6 @@
             }
           ],
           "default": null,
-          "description": "One of: unknown_type, invalid_args, invalid_ref, not_visible, dead, cooldown, rate_limited, disabled, failed",
           "title": "Reason"
         },
         "type": {
