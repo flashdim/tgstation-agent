@@ -59,13 +59,21 @@ def test_action_cap():
 )
 def test_action_result_accepts_documented_reason(reason):
     result = {"action_index": 0, "type": "track_mob", "ok": False, "reason": reason}
-    assert TickRequest.model_validate({**REQ, "action_results": [result]}).action_results[0].reason == reason
+    assert (
+        TickRequest.model_validate({**REQ, "action_results": [result]}).action_results[0].reason
+        == reason
+    )
 
 
 def test_action_result_accepts_null_or_omitted_reason_and_rejects_unknown():
     result = {"action_index": 0, "type": "track_mob", "ok": True}
     for success in (result, {**result, "reason": None}):
-        assert TickRequest.model_validate({**REQ, "action_results": [success]}).action_results[0].reason is None
+        assert (
+            TickRequest.model_validate({**REQ, "action_results": [success]})
+            .action_results[0]
+            .reason
+            is None
+        )
     with pytest.raises(ValidationError):
         TickRequest.model_validate({**REQ, "action_results": [{**result, "reason": "typo"}]})
 
