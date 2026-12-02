@@ -20,7 +20,7 @@ BYOND only makes outbound requests, so no inbound ports are opened on the game s
 ## Quick start
 
 ```bash
-cp .env.example .env   # set AGENT_TOKEN
+cp .env.example .env   # set AGENT_TOKEN and LLM_MODEL
 docker compose up --build
 curl http://localhost:8000/health   # only if you publish the port
 ```
@@ -47,8 +47,18 @@ See [docs/protocol.md](docs/protocol.md) for the wire protocol and `docs/schema/
 |---|---|
 | `AGENT_TOKEN` | Shared bearer token; must match the tgstation config |
 | `LLM_BASE_URL` | OpenAI-compatible LLM endpoint |
-| `LLM_MODEL` | Model name |
+| `LLM_MODEL` | Required model name exposed by the endpoint |
 | `LLM_API_KEY` | API key, if required |
+
+The agent currently uses OpenAI-compatible chat completions with tool calling. Ollama, vLLM,
+llama.cpp server and compatible hosted APIs can be configured through `LLM_BASE_URL`, `LLM_MODEL`
+and `LLM_API_KEY`. Choose a model that supports function/tool calling. The model endpoint must be
+reachable from the container.
+
+`POST /tick` and `POST /reset` require `Authorization: Bearer $AGENT_TOKEN`; `GET /health` is public.
+Each round ID has isolated, in-memory conversation context, retaining at most 12 request/response
+turns. `/reset` clears one round when given a `round_id`, or all rounds when omitted. Context is lost
+when the container restarts; durable summaries are tracked separately in issue #5.
 
 ## Security
 

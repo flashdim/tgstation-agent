@@ -1,8 +1,138 @@
-from fastapi import FastAPI
+"""HTTP API for the tgstation LLM agent."""
+
+import os
+import secrets
+from functools import lru_cache
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from app.protocol import MAX_PAYLOAD_BYTES, ResetRequest, ResetResponse, TickRequest, TickResponse
+from app.provider import OpenAICompatibleProvider, ProviderConfigurationError
+from app.service import AgentService, SessionStore
 
 app = FastAPI(title="tgstation-agent")
+app.state.sessions = SessionStore()
+bearer_scheme = HTTPBearer(auto_error=False)
+
+
+class BodySizeLimitMiddleware:
+    """Reject oversized requests before FastAPI parses their JSON body."""
+
+    def __init__(self, app: ASGIApp, max_bytes: int):
+        self.application = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] not in {"POST", "PUT", "PATCH"}:
+            await self.application(scope, receive, send)
+            return
+
+        headers = dict(scope.get("headers", []))
+        content_length = headers.get(b"content-length")
+        if content_length:
+            try:
+                if int(content_length) > self.max_bytes:
+                    await self._reject(send)
+                    return
+            except ValueError:
+                pass
+
+        messages: list[Message] = []
+        body = bytearray()
+        while True:
+            message = await receive()
+            messages.append(message)
+            if message["type"] == "http.request":
+                body.extend(message.get("body", b""))
+                if len(body) > self.max_bytes:
+                    await self._reject(send)
+                    return
+                if not message.get("more_body", False):
+                    break
+            elif message["type"] == "http.disconnect":
+                return
+
+        sent = False
+
+        async def replay_receive() -> Message:
+            nonlocal sent
+            if sent:
+                return await receive()
+            sent = True
+            return {"type": "http.request", "body": bytes(body), "more_body": False}
+
+        await self.application(scope, replay_receive, send)
+
+    async def _reject(self, send: Send) -> None:
+        body = b'{"detail":"request body too large"}'
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 413,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode("ascii")),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
+
+
+app.add_middleware(BodySizeLimitMiddleware, max_bytes=MAX_PAYLOAD_BYTES)
+
+
+async def require_agent_token(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+) -> None:
+    expected = os.getenv("AGENT_TOKEN")
+    if not expected or expected == "change-me":
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="agent authentication is not configured",
+        )
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="invalid or missing bearer token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if not secrets.compare_digest(
+        credentials.credentials.encode("utf-8"), expected.encode("utf-8")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="invalid or missing bearer token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+@lru_cache
+def create_service() -> AgentService:
+    try:
+        provider = OpenAICompatibleProvider.from_environment()
+    except ProviderConfigurationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="LLM provider is not configured",
+        ) from exc
+    return AgentService(provider)
 
 
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.post("/tick", response_model=TickResponse, dependencies=[Depends(require_agent_token)])
+async def tick(payload: TickRequest, request: Request) -> TickResponse:
+    service = create_service()
+    return await service.process_tick(payload, request.app.state.sessions)
+
+
+@app.post("/reset", response_model=ResetResponse, dependencies=[Depends(require_agent_token)])
+async def reset(payload: ResetRequest, request: Request) -> ResetResponse:
+    await request.app.state.sessions.reset(payload.round_id)
+    return ResetResponse()

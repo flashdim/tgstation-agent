@@ -9,6 +9,8 @@ services:
     env_file: .env
     expose:
       - "8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks:
       - private_tg
 

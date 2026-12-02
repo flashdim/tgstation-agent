@@ -38,7 +38,7 @@ this file, the schemas, and the matching DM issues.
 | `snapshot.entities` | 60 (`truncated: true` if cut) | DM |
 | `laws[].text`, `events[].text`, action `message` fields | 500 chars each | both |
 | `actions` per response | 3 | agent output validation and DM dispatcher |
-| DM request timeout | ~10 s | DM; the agent must answer sooner |
+| DM request timeout | ~10 s | DM; the agent enforces a 9 s absolute generation deadline |
 
 The 500-character limit applies only to the fields listed above, not every string. Names, jobs,
 channels, area labels and entity state strings have no per-field length limit in v1. Non-null reference
