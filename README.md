@@ -7,13 +7,13 @@ rounds, so human players can interact with it.
 
 ```text
 tgstation (DM)  --rustg async HTTP POST /tick-->  tgstation-agent (FastAPI)  -->  LLM
-SSllm_ai        <--JSON actions (polled)--------                                 (Ollama/vLLM/cloud)
+SSai_agent      <--JSON actions (polled)--------                                 (Ollama/vLLM/cloud)
 ```
 
 BYOND only makes outbound requests, so no inbound ports are opened on the game server.
 
 1. **Buffer** (DM): radio messages, alerts and law changes are queued on the AI mob.
-2. **Tick** (DM -> agent): `SSllm_ai` sends laws, camera location and events, with a single in-flight request.
+2. **Tick** (DM -> agent): `SSai_agent` sends laws, camera location and events, with a single in-flight request.
 3. **Inference** (agent): history is updated and the LLM is called with tool calling / structured output.
 4. **Execute** (agent -> DM): the polled response is validated in DM and dispatched to AI procs.
 
@@ -26,6 +26,24 @@ curl http://localhost:8000/health   # only if you publish the port
 ```
 
 The service is only exposed on the compose network (`http://tgstation-agent:8000`).
+
+### Connecting tgstation
+
+The DM-side integration is still in development (flashdim/tgstation#45 and flashdim/tgstation#47).
+The agent service's `env_file` does not set variables in the tgstation container. When combining
+the services in one Compose project, also pass the same token to the game server:
+
+```yaml
+services:
+  tgstation:
+    environment:
+      AGENT_TOKEN: ${AGENT_TOKEN:?Set AGENT_TOKEN in .env}
+```
+
+Compose reads this value from the project's `.env` for interpolation. Keep it out of tracked
+Compose and config files. For an existing tgstation config directory, copy the new sample
+`config/ai_agent.txt` if needed and add `$include ai_agent.txt` to `config/config.txt`. The
+integration is disabled by default; enabling it alone does not spawn an AI or send requests.
 
 ## Images
 
@@ -45,7 +63,7 @@ See [docs/protocol.md](docs/protocol.md) for the wire protocol and `docs/schema/
 
 | Variable | Purpose |
 |---|---|
-| `AGENT_TOKEN` | Shared bearer token; must match the tgstation config |
+| `AGENT_TOKEN` | Shared bearer token; must match the game server's environment |
 | `LLM_BASE_URL` | OpenAI-compatible LLM endpoint |
 | `LLM_MODEL` | Required model name exposed by the endpoint |
 | `LLM_API_KEY` | API key, if required |
