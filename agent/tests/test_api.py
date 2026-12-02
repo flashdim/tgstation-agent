@@ -6,7 +6,7 @@ from copy import deepcopy
 import pytest
 from fastapi.testclient import TestClient
 
-from app.main import app
+from app.main import BodySizeLimitMiddleware, app
 from app.protocol import TickRequest
 from app.service import AgentService, SessionStore
 
@@ -46,6 +46,14 @@ def test_health_is_public(client):
     response = client[0].get("/health")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+def test_body_limit_middleware_uses_starlette_constructor_convention():
+    inner_app = object()
+
+    middleware = BodySizeLimitMiddleware(app=inner_app, max_bytes=1024)
+
+    assert middleware.application is inner_app
 
 
 @pytest.mark.parametrize(

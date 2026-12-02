@@ -21,8 +21,8 @@ bearer_scheme = HTTPBearer(auto_error=False)
 class BodySizeLimitMiddleware:
     """Reject oversized requests before FastAPI parses their JSON body."""
 
-    def __init__(self, application: ASGIApp, max_bytes: int):
-        self.application = application
+    def __init__(self, app: ASGIApp, max_bytes: int):
+        self.application = app
         self.max_bytes = max_bytes
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
