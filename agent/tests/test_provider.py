@@ -1,4 +1,6 @@
 import asyncio
+import re
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -13,6 +15,8 @@ from app.provider import (
     _function_tools,
 )
 
+PROTOCOL_DOC = Path(__file__).resolve().parents[2] / "docs" / "protocol.md"
+
 
 def test_function_tools_cover_all_protocol_action_types():
     tools = _function_tools()
@@ -24,6 +28,27 @@ def test_function_tools_cover_all_protocol_action_types():
 
     assert names == expected
     assert all(tool["function"]["strict"] for tool in tools)
+
+
+def test_protocol_document_action_table_matches_generated_tool_schema():
+    protocol = PROTOCOL_DOC.read_text()
+    response_section = protocol.split("## Tick response", maxsplit=1)[1].split(
+        "## Validation duty", maxsplit=1
+    )[0]
+    documented = {
+        action
+        for action in re.findall(r"^\| `([a-z][a-z0-9_]*)` \|", response_section, re.MULTILINE)
+        if action != "type"
+    }
+
+    tools = _function_tools()
+    generated = {tool["function"]["name"] for tool in tools}
+    schema = TypeAdapter(Action).json_schema()
+    protocol_actions = {
+        definition["properties"]["type"]["const"] for definition in schema["$defs"].values()
+    }
+
+    assert documented == protocol_actions == generated
 
 
 def test_provider_requires_model_name():
