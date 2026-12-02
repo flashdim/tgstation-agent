@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "round_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Round Id"
+    },
+    "version": {
+      "const": 1,
+      "default": 1,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "title": "ResetRequest",
+  "type": "object"
+}

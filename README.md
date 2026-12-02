@@ -39,6 +39,8 @@ AGENT_TAG=dev-pr9 docker compose pull && AGENT_TAG=dev-pr9 docker compose up
 
 If the package is private, `docker login ghcr.io` first.
 
+See [docs/protocol.md](docs/protocol.md) for the wire protocol and `docs/schema/` for JSON Schemas.
+
 ## Configuration
 
 | Variable | Purpose |

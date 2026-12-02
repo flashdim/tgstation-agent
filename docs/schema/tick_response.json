@@ -1,0 +1,259 @@
+{
+  "$defs": {
+    "AiAnnouncement": {
+      "additionalProperties": false,
+      "properties": {
+        "message": {
+          "maxLength": 500,
+          "title": "Message",
+          "type": "string"
+        },
+        "type": {
+          "const": "ai_announcement",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "message"
+      ],
+      "title": "AiAnnouncement",
+      "type": "object"
+    },
+    "JumpToCamera": {
+      "additionalProperties": false,
+      "properties": {
+        "target_ref": {
+          "description": "Camera or area ref",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Target Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "jump_to_camera",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "target_ref"
+      ],
+      "title": "JumpToCamera",
+      "type": "object"
+    },
+    "PdaMessage": {
+      "additionalProperties": false,
+      "properties": {
+        "message": {
+          "maxLength": 500,
+          "title": "Message",
+          "type": "string"
+        },
+        "target_ref": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Target Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "pda_message",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "target_ref",
+        "message"
+      ],
+      "title": "PdaMessage",
+      "type": "object"
+    },
+    "SayRadio": {
+      "additionalProperties": false,
+      "properties": {
+        "channel": {
+          "title": "Channel",
+          "type": "string"
+        },
+        "message": {
+          "maxLength": 500,
+          "title": "Message",
+          "type": "string"
+        },
+        "type": {
+          "const": "say_radio",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "channel",
+        "message"
+      ],
+      "title": "SayRadio",
+      "type": "object"
+    },
+    "SetDoorElectrified": {
+      "additionalProperties": false,
+      "properties": {
+        "door_ref": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Door Ref",
+          "type": "string"
+        },
+        "state": {
+          "title": "State",
+          "type": "boolean"
+        },
+        "type": {
+          "const": "set_door_electrified",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "door_ref",
+        "state"
+      ],
+      "title": "SetDoorElectrified",
+      "type": "object"
+    },
+    "ToggleDoorBolt": {
+      "additionalProperties": false,
+      "properties": {
+        "door_ref": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Door Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "toggle_door_bolt",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "door_ref"
+      ],
+      "title": "ToggleDoorBolt",
+      "type": "object"
+    },
+    "ToggleDoorOpen": {
+      "additionalProperties": false,
+      "properties": {
+        "door_ref": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Door Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "toggle_door_open",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "door_ref"
+      ],
+      "title": "ToggleDoorOpen",
+      "type": "object"
+    },
+    "TrackMob": {
+      "additionalProperties": false,
+      "properties": {
+        "mob_ref": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Mob Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "track_mob",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "mob_ref"
+      ],
+      "title": "TrackMob",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "actions": {
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "ai_announcement": "#/$defs/AiAnnouncement",
+            "jump_to_camera": "#/$defs/JumpToCamera",
+            "pda_message": "#/$defs/PdaMessage",
+            "say_radio": "#/$defs/SayRadio",
+            "set_door_electrified": "#/$defs/SetDoorElectrified",
+            "toggle_door_bolt": "#/$defs/ToggleDoorBolt",
+            "toggle_door_open": "#/$defs/ToggleDoorOpen",
+            "track_mob": "#/$defs/TrackMob"
+          },
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/SayRadio"
+          },
+          {
+            "$ref": "#/$defs/AiAnnouncement"
+          },
+          {
+            "$ref": "#/$defs/PdaMessage"
+          },
+          {
+            "$ref": "#/$defs/JumpToCamera"
+          },
+          {
+            "$ref": "#/$defs/TrackMob"
+          },
+          {
+            "$ref": "#/$defs/ToggleDoorOpen"
+          },
+          {
+            "$ref": "#/$defs/ToggleDoorBolt"
+          },
+          {
+            "$ref": "#/$defs/SetDoorElectrified"
+          }
+        ]
+      },
+      "maxItems": 3,
+      "title": "Actions",
+      "type": "array"
+    },
+    "tick_id": {
+      "title": "Tick Id",
+      "type": "integer"
+    },
+    "version": {
+      "const": 1,
+      "default": 1,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "tick_id"
+  ],
+  "title": "TickResponse",
+  "type": "object"
+}
