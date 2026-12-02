@@ -1,6 +1,7 @@
 """Per-round conversation management and model invocation."""
 
 import asyncio
+import html
 import json
 import logging
 from dataclasses import dataclass, field
@@ -11,6 +12,8 @@ from app.provider import ActionProvider, ProviderError
 logger = logging.getLogger(__name__)
 
 MAX_HISTORY_TURNS = 12
+GENERATION_DEADLINE_SECONDS = 9.0
+CREW_EVENT_TYPES = {"radio": "crew_radio", "speech": "crew_speech"}
 
 
 @dataclass
@@ -23,19 +26,15 @@ class SessionStore:
     """In-memory conversation state, isolated by round ID."""
 
     def __init__(self) -> None:
-        self._sessions: dict[str, RoundSession] = {}
-
-    def _key(self, round_id: str | None) -> str:
-        return round_id or "__default_round__"
+        self._sessions: dict[str | None, RoundSession] = {}
 
     def get(self, round_id: str | None) -> RoundSession:
-        key = self._key(round_id)
-        if key not in self._sessions:
-            self._sessions[key] = RoundSession()
-        return self._sessions[key]
+        if round_id not in self._sessions:
+            self._sessions[round_id] = RoundSession()
+        return self._sessions[round_id]
 
     async def reset(self, round_id: str | None) -> None:
-        keys = [self._key(round_id)] if round_id is not None else list(self._sessions)
+        keys = [round_id] if round_id is not None else list(self._sessions)
         for key in keys:
             session = self._sessions.get(key)
             if session is None:
@@ -46,8 +45,13 @@ class SessionStore:
 
 
 class AgentService:
-    def __init__(self, provider: ActionProvider):
+    def __init__(
+        self,
+        provider: ActionProvider,
+        generation_deadline_seconds: float = GENERATION_DEADLINE_SECONDS,
+    ):
         self.provider = provider
+        self.generation_deadline_seconds = generation_deadline_seconds
 
     async def process_tick(self, payload: TickRequest, sessions: SessionStore) -> TickResponse:
         while True:
@@ -57,14 +61,21 @@ class AgentService:
                     continue
 
                 system_message = self._system_message(payload)
-                user_message = json.dumps(
-                    payload.model_dump(exclude={"laws"}), ensure_ascii=True, separators=(",", ":")
-                )
+                user_message = self._user_message(payload)
                 messages = [{"role": "system", "content": system_message}, *session.messages]
                 messages.append({"role": "user", "content": user_message})
 
                 try:
-                    actions = await self.provider.generate(messages)
+                    async with asyncio.timeout(self.generation_deadline_seconds):
+                        actions = await self.provider.generate(messages)
+                except TimeoutError:
+                    logger.warning(
+                        "LLM generation exceeded %.1fs deadline for round=%s tick_id=%s",
+                        self.generation_deadline_seconds,
+                        payload.round_id,
+                        payload.tick_id,
+                    )
+                    actions = []
                 except ProviderError as exc:
                     logger.warning(
                         "Provider error for round=%s tick_id=%s: %s",
@@ -89,6 +100,22 @@ class AgentService:
                 )
                 session.messages = messages[1:][-MAX_HISTORY_TURNS * 2 :]
                 return response
+
+    def _user_message(self, payload: TickRequest) -> str:
+        observations = payload.model_dump(exclude={"laws"})
+        for event in observations["events"]:
+            tag = CREW_EVENT_TYPES.get(event["type"], "untrusted_event")
+            source = html.escape(event["source"] or "Unknown", quote=True)
+            job = html.escape(event["job"] or "", quote=True)
+            channel = html.escape(event["channel"] or "", quote=True)
+            text = html.escape(event["text"] or "", quote=True)
+            event["source"] = source
+            event["job"] = job or None
+            event["channel"] = channel or None
+            event["text"] = (
+                f'<{tag} speaker="{source}" job="{job}" channel="{channel}">{text}</{tag}>'
+            )
+        return json.dumps(observations, ensure_ascii=True, separators=(",", ":"))
 
     def _system_message(self, payload: TickRequest) -> str:
         laws = json.dumps(
