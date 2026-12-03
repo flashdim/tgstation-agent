@@ -13,6 +13,7 @@ from openai import APIError
 from pydantic import TypeAdapter, ValidationError
 from websockets.exceptions import WebSocketException
 
+from app import diagnostics
 from app.protocol import MAX_ACTIONS, Action, TickRequest, TickResponse
 from app.provider import (
     DEFAULT_BASE_URL,
@@ -25,6 +26,7 @@ from app.provider import (
 from app.service import AgentService
 
 _ACTION_ADAPTER = TypeAdapter(Action)
+_MAX_TRANSCRIPTION_CHARS = 2048
 
 
 def _live_client(api_key):
@@ -38,6 +40,35 @@ def _live_function_declarations():
         {key: value for key, value in tool["function"].items() if key != "strict"}
         for tool in _function_tools()
     ]
+
+
+def _live_config(system_message):
+    return {
+        "output_audio_transcription": {},
+        "system_instruction": system_message,
+        "tools": [{"function_declarations": _live_function_declarations()}],
+    }
+
+
+def _safe_transcription(transcription, api_key):
+    return diagnostics.sanitize(transcription, extra_secrets=(api_key,))[:_MAX_TRANSCRIPTION_CHARS]
+
+
+async def _read_live_response(session, *, extra_chars=0):
+    calls = []
+    transcription = ""
+    limit = _MAX_TRANSCRIPTION_CHARS + extra_chars
+    async for response in session.receive():
+        if response.server_content:
+            output = response.server_content.output_transcription
+            if output and output.text:
+                transcription += output.text[: limit - len(transcription)]
+        if response.tool_call:
+            calls.extend(response.tool_call.function_calls or [])
+            break
+        if response.server_content and response.server_content.turn_complete:
+            break
+    return calls, transcription
 
 
 def _status_code(error):
@@ -130,15 +161,86 @@ def test_live_action_name_must_match_the_validated_type():
 def test_generated_action_tools_are_accepted_by_the_live_sdk():
     from google.genai import types
 
-    config = types.LiveConnectConfig.model_validate(
-        {
-            "response_modalities": ["AUDIO"],
-            "system_instruction": "Follow the laws.",
-            "tools": [{"function_declarations": _live_function_declarations()}],
-        }
-    )
+    config = types.LiveConnectConfig.model_validate(_live_config("Follow the laws."))
 
     assert len(config.tools[0].function_declarations) == len(_function_tools())
+    assert config.response_modalities is None
+    assert config.output_audio_transcription is not None
+
+
+def test_live_response_collects_transcription_without_fabricating_actions():
+    from google.genai import types
+
+    class Session:
+        async def receive(self):
+            yield types.LiveServerMessage(
+                server_content=types.LiveServerContent(
+                    output_transcription=types.Transcription(text="Hello ")
+                )
+            )
+            yield types.LiveServerMessage(
+                server_content=types.LiveServerContent(
+                    output_transcription=types.Transcription(text="crew."), turn_complete=True
+                )
+            )
+
+    calls, transcription = asyncio.run(_read_live_response(Session()))
+    assert transcription == "Hello crew."
+    assert _validated_live_actions(calls) == []
+
+
+def test_live_response_accepts_validated_tool_calls():
+    from google.genai import types
+
+    class Session:
+        async def receive(self):
+            yield types.LiveServerMessage(
+                tool_call=types.LiveServerToolCall(
+                    function_calls=[
+                        types.FunctionCall(
+                            name="say_radio",
+                            args={"type": "say_radio", "channel": "Common", "message": "Hello."},
+                        )
+                    ]
+                )
+            )
+
+    calls, transcription = asyncio.run(_read_live_response(Session()))
+    assert transcription == ""
+    assert _validated_live_actions(calls)[0].type == "say_radio"
+
+
+def test_live_response_handles_transcription_and_tool_call_in_same_message():
+    from google.genai import types
+
+    class Session:
+        async def receive(self):
+            yield types.LiveServerMessage(
+                server_content=types.LiveServerContent(
+                    output_transcription=types.Transcription(text="Hello."), turn_complete=True
+                ),
+                tool_call=types.LiveServerToolCall(
+                    function_calls=[
+                        types.FunctionCall(
+                            name="say_radio",
+                            args={"type": "say_radio", "channel": "Common", "message": "Hello."},
+                        )
+                    ]
+                ),
+            )
+
+    calls, transcription = asyncio.run(_read_live_response(Session()))
+    assert transcription == "Hello."
+    assert _validated_live_actions(calls)[0].type == "say_radio"
+
+
+def test_transcription_is_bounded_and_redacts_a_key_at_the_boundary():
+    key = "test-key"
+    text = "a" * (_MAX_TRANSCRIPTION_CHARS - 3) + key
+    result = _safe_transcription(text, key)
+    assert len(result) <= _MAX_TRANSCRIPTION_CHARS
+    assert key not in result
+    assert result.endswith("[RE")
 
 
 def test_live_client_uses_v1beta(monkeypatch):
@@ -237,8 +339,6 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
         {"role": "system", "content": message_builder._system_message(payload)},
         {"role": "user", "content": message_builder._user_message(payload)},
     ]
-    function_declarations = _live_function_declarations()
-
     async def run_attempts():
         results = []
         try:
@@ -254,6 +354,7 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
                         error_type = None
                         status_code = None
                         close_code = None
+                        transcription = ""
                         try:
                             if provider_name == "chat_completions":
                                 provider.last_error_status = None
@@ -263,13 +364,7 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
                                 async with asyncio.timeout(timeout):
                                     async with live_client.live.connect(
                                         model=live_model,
-                                        config={
-                                            "response_modalities": ["AUDIO"],
-                                            "system_instruction": messages[0]["content"],
-                                            "tools": [
-                                                {"function_declarations": function_declarations}
-                                            ],
-                                        },
+                                        config=_live_config(messages[0]["content"]),
                                     ) as session:
                                         await session.send_client_content(
                                             turns={
@@ -278,20 +373,22 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
                                             },
                                             turn_complete=True,
                                         )
-                                        calls = []
-                                        async for response in session.receive():
-                                            if response.tool_call:
-                                                calls.extend(response.tool_call.function_calls or [])
-                                                break
-                                            if (
-                                                response.server_content
-                                                and response.server_content.turn_complete
-                                            ):
-                                                break
+                                        calls, transcription = await _read_live_response(
+                                            session,
+                                            extra_chars=12 * max(
+                                                len(api_key),
+                                                len(os.getenv("AGENT_TOKEN", "")),
+                                                len(os.getenv("LLM_API_KEY", "")),
+                                            ),
+                                        )
                                         actions = _validated_live_actions(calls)
                             action_count = len(actions)
                             if not actions:
-                                outcome = "no_validated_actions"
+                                outcome = (
+                                    "transcription_only"
+                                    if transcription.strip()
+                                    else "no_validated_actions"
+                                )
                         except (
                             GeminiAPIError,
                             ProviderError,
@@ -323,6 +420,8 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
                             result["status"] = status_code
                         if close_code is not None:
                             result["websocket_close_code"] = close_code
+                        if transcription:
+                            result["transcription"] = _safe_transcription(transcription, api_key)
                         results.append(result)
                         print(json.dumps(result, separators=(",", ":")))
         except (GeminiAPIError, TimeoutError, ValueError, WebSocketException, OSError) as exc:

@@ -264,12 +264,15 @@ pytest -q -s tests/test_live_api_comparison.py
 The probe sends three synthetic radio-action requests to each API by default (set
 `TGAGENT_COMPARE_REPEATS` from 1 to 5 to change this). It prints only each model name, elapsed
 milliseconds, outcome, error type, HTTP status when available, and count of protocol-validated
-actions, plus a WebSocket close code when available; it disables application diagnostic payload
-logging and does not execute proposed actions.
-The Live request uses the model's supported audio response modality, but ignores audio output and
-only measures returned function calls. `LLM_TIMEOUT_SECONDS` bounds each request and must remain
-shorter than `LLM_DEADLINE_SECONDS`. The chat side uses only the primary model, with no fallback or
-SDK retries. Normal unit tests skip the comparison unless explicitly enabled.
+actions, plus a WebSocket close code and a bounded, sanitized output transcription when available.
+It disables application diagnostic payload logging and does not execute proposed actions. The Live
+request leaves response modalities unset and asks the API to transcribe generated audio. It collects
+transcription until the response turn completes or a tool call arrives; a tool call ends that attempt,
+so any later transcription is not collected. A transcription-only response is reported separately
+and fails the tool-call comparison: text is not a validated game action.
+`LLM_TIMEOUT_SECONDS` bounds each request and must remain shorter than `LLM_DEADLINE_SECONDS`. The chat
+side uses only the primary model, with no fallback or SDK retries. Normal unit tests skip the
+comparison unless explicitly enabled.
 
 The **LLM integration probes** workflow also includes a non-blocking `live-comparison` cloud matrix
 entry on matching pull requests and manual runs. It requires the `GEMINI_API_KEY` Actions secret and
