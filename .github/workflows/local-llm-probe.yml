@@ -152,8 +152,8 @@ jobs:
       LLM_FALLBACK_MODEL: gemini-3.1-flash-lite
       LLM_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       TGAGENT_LIVE_LLM: "1"
-      LLM_TIMEOUT_SECONDS: "8"
-      LLM_DEADLINE_SECONDS: "9"
+      LLM_TIMEOUT_SECONDS: "9"
+      LLM_DEADLINE_SECONDS: "10"
     steps:
       - name: Check for API key
         id: key
@@ -180,4 +180,4 @@ jobs:
       - name: Record hosted result
         if: always()
         run: |
-          echo 'Cloud probe: ${{ steps.probe.outcome }} (production 8s/9s budget; skipped if no key). Rate-limit fallback use is reported in test logs.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Cloud probe: ${{ steps.probe.outcome }} (production 9s/10s budget; skipped if no key). Rate-limit fallback use is reported in test logs.' >> "$GITHUB_STEP_SUMMARY"

@@ -4,15 +4,17 @@ import asyncio
 import html
 import json
 import logging
+import time
 from dataclasses import dataclass, field
 
+from app import diagnostics
 from app.protocol import TickRequest, TickResponse
 from app.provider import ActionProvider, ProviderError
 
 logger = logging.getLogger(__name__)
 
 MAX_HISTORY_TURNS = 12
-GENERATION_DEADLINE_SECONDS = 9.0
+GENERATION_DEADLINE_SECONDS = 10.0
 CREW_EVENT_TYPES = {"radio": "crew_radio", "speech": "crew_speech"}
 
 
@@ -65,26 +67,43 @@ class AgentService:
                 messages = [{"role": "system", "content": system_message}, *session.messages]
                 messages.append({"role": "user", "content": user_message})
 
+                started = time.monotonic()
+                outcome = "success"
                 try:
                     async with asyncio.timeout(self.generation_deadline_seconds):
                         actions = await self.provider.generate(messages)
                 except TimeoutError:
+                    outcome = "generation_deadline"
                     logger.warning(
                         "LLM generation exceeded %.1fs deadline for round=%s tick_id=%s",
                         self.generation_deadline_seconds,
-                        payload.round_id,
-                        payload.tick_id,
+                        diagnostics.sanitize(payload.round_id),
+                        diagnostics.sanitize(payload.tick_id),
                     )
                     actions = []
-                except ProviderError as exc:
+                except ProviderError:
+                    ctx = diagnostics.context.get() or {}
+                    outcome = (
+                        "provider_timeout"
+                        if ctx.get("provider_outcome") == "provider_timeout"
+                        else "provider_error"
+                    )
                     logger.warning(
-                        "Provider error for round=%s tick_id=%s: %s",
-                        payload.round_id,
-                        payload.tick_id,
-                        exc,
+                        "Provider error for round=%s tick_id=%s",
+                        diagnostics.sanitize(payload.round_id),
+                        diagnostics.sanitize(payload.tick_id),
                     )
                     actions = []
 
+                ctx = diagnostics.context.get()
+                if ctx is not None:
+                    ctx["outcome"] = outcome
+                diagnostics.emit(
+                    "generation.result",
+                    outcome=outcome,
+                    elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+                    actions=[action.model_dump(mode="json") for action in actions],
+                )
                 response = TickResponse(
                     version=payload.version, tick_id=payload.tick_id, actions=actions
                 )

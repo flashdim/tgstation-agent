@@ -289,8 +289,8 @@ def test_tick_returns_no_actions_and_logs_provider_errors(client, monkeypatch):
 @pytest.mark.parametrize("value", ["invalid", "nan", "inf", "0", "-1"])
 def test_invalid_duration_configuration_returns_503(monkeypatch, name, value):
     monkeypatch.setenv("AGENT_TOKEN", TOKEN)
-    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "8")
-    monkeypatch.setenv("LLM_DEADLINE_SECONDS", "9")
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "9")
+    monkeypatch.setenv("LLM_DEADLINE_SECONDS", "10")
     monkeypatch.setenv(name, value)
     create_service.cache_clear()
     try:

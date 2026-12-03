@@ -59,16 +59,18 @@ See [docs/protocol.md](docs/protocol.md) for the wire protocol and `docs/schema/
 | `LLM_BASE_URL` | OpenAI-compatible endpoint; defaults to Gemini |
 | `LLM_MODEL` | Model name; defaults to `gemini-3.5-flash-lite` |
 | `LLM_API_KEY` | Required for the default cloud provider; optional for unauthenticated local servers |
-| `LLM_TIMEOUT_SECONDS` | Positive finite request timeout, default `8` |
-| `LLM_DEADLINE_SECONDS` | Positive finite total generation deadline, default `9` |
+| `LLM_TIMEOUT_SECONDS` | Positive finite request timeout, default `9` |
+| `LLM_DEADLINE_SECONDS` | Positive finite total generation deadline, default `10` |
 | `LLM_FALLBACK_MODEL` | Optional different model on the same endpoint, attempted once after HTTP 429 |
+| `LLM_DIAGNOSTICS` | Application diagnostics: `on` (default), or `off`, `false`, or `0` to disable |
 
 The agent currently uses OpenAI-compatible chat completions with tool calling. Ollama, vLLM,
 llama.cpp server and compatible hosted APIs can be configured through `LLM_BASE_URL`, `LLM_MODEL`
 and `LLM_API_KEY`. Choose a model that supports function/tool calling. The model endpoint must be
 reachable from the container.
 
-Keep **provider timeout < agent deadline < DM `AI_AGENT_TIMEOUT_SECONDS`** (default `10`).
+Keep **provider timeout < agent deadline < DM `AI_AGENT_TIMEOUT_SECONDS`**. With the agent defaults
+of 9s/10s, configure the game timeout to greater than 10s (its current default is 10s).
 Fallback shares the original deadline, not a fresh generation budget. It is not a switch to a local
 server, and may also be rate limited. Provider errors log only exception type/status, not arbitrary
 upstream messages. Do not enable HTTP debug logging with production credentials.
@@ -77,6 +79,32 @@ upstream messages. Do not enable HTTP debug logging with production credentials.
 Each round ID has isolated, in-memory conversation context, retaining at most 12 request/response
 turns. `/reset` clears one round when given a `round_id`, or all rounds when omitted. Context is lost
 when the container restarts; durable summaries are tracked separately in issue #5.
+
+## Diagnostics and privacy
+
+The agent writes JSON diagnostic records to container stdout by default. To inspect recent local logs:
+
+```bash
+docker compose logs --tail=100 tgstation-agent
+docker compose logs -f tgstation-agent
+```
+
+Match `request_id` across `http.request`, `provider.dispatch`, `provider.response`,
+`generation.result`, and `http.response` records. The request and response include round/tick IDs
+when available; dispatches include messages, tool definitions, model and primary/fallback attempt;
+results include validated actions and elapsed time. `provider_timeout`, `generation_deadline`, and
+`provider_error` explain empty actions on an HTTP 200 response; `success` with empty actions means
+the model returned no actions. Error records omit upstream error text. Container access logs are
+disabled, including routine `/health` polls.
+
+Records are sanitized for configured credentials, sensitive fields, and URL userinfo and query
+strings. Oversized records include a `truncated` marker and a partial preview. Redaction is
+defense-in-depth, not a guarantee that arbitrary sensitive player content will be recognized.
+Prompts and responses can contain player speech and station observations. Restrict log access,
+use appropriate retention/rotation for the Docker logging driver, and review or remove sensitive
+content before sharing logs. Set `LLM_DIAGNOSTICS=off` and recreate the container to disable these
+verbose application records; ordinary warnings remain. Never enable raw OpenAI/httpx debug logging,
+which can bypass the application sanitizer.
 
 ## Optional local llama.cpp
 
@@ -153,7 +181,7 @@ cd agent
 TGAGENT_LIVE_LLM=1 pytest -q -s --log-cli-level=WARNING tests/test_live_llm.py
 ```
 
-The tests do not load `.env` automatically. With no timeout overrides they use production 8s/9s
+The tests do not load `.env` automatically. With no timeout overrides they use production 9s/10s
 budgets; slower isolated CPU runs must explicitly export their longer values.
 The **LLM integration probes** workflow validates cloud/CPU/GPU Compose configurations, downloads and
 cache failures. It starts CPU models through the actual Compose profile and separately probes Gemini
