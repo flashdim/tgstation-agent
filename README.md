@@ -266,7 +266,7 @@ The probe sends three synthetic radio-action requests to each API by default (se
 milliseconds, outcome, error type, HTTP status when available, and count of protocol-validated
 actions, plus a WebSocket close code and a bounded, sanitized output transcription when available.
 It disables application diagnostic payload logging and does not execute proposed actions. The Live
-request leaves response modalities unset and asks the API to transcribe generated audio. It collects
+request explicitly selects the `AUDIO` response modality and enables output audio transcription. It collects
 transcription until the response turn completes or a tool call arrives; a tool call ends that attempt,
 so any later transcription is not collected. A transcription-only response is reported separately
 and fails the tool-call comparison: text is not a validated game action.

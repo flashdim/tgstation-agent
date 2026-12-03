@@ -44,6 +44,7 @@ def _live_function_declarations():
 
 def _live_config(system_message):
     return {
+        "response_modalities": ["AUDIO"],
         "output_audio_transcription": {},
         "system_instruction": system_message,
         "tools": [{"function_declarations": _live_function_declarations()}],
@@ -164,7 +165,7 @@ def test_generated_action_tools_are_accepted_by_the_live_sdk():
     config = types.LiveConnectConfig.model_validate(_live_config("Follow the laws."))
 
     assert len(config.tools[0].function_declarations) == len(_function_tools())
-    assert config.response_modalities is None
+    assert config.response_modalities == [types.Modality.AUDIO]
     assert config.output_audio_transcription is not None
 
 
