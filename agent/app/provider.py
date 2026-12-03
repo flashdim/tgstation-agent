@@ -76,6 +76,7 @@ class OpenAICompatibleProvider:
             base_url=os.getenv("LLM_BASE_URL", "http://host.docker.internal:11434/v1"),
             model=os.getenv("LLM_MODEL", ""),
             api_key=os.getenv("LLM_API_KEY") or None,
+            timeout_seconds=float(os.getenv("LLM_TIMEOUT_SECONDS", "8.0")),
         )
 
     async def generate(self, messages: list[dict[str, str]]) -> list[Action]:
@@ -88,7 +89,7 @@ class OpenAICompatibleProvider:
                 parallel_tool_calls=True,
             )
         except APIError as exc:
-            raise ProviderError("LLM request failed") from exc
+            raise ProviderError(f"LLM request failed: {exc!r}") from exc
 
         if not completion.choices:
             raise ProviderError("LLM returned an empty completion")

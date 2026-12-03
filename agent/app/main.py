@@ -11,7 +11,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.protocol import MAX_PAYLOAD_BYTES, ResetRequest, ResetResponse, TickRequest, TickResponse
 from app.provider import OpenAICompatibleProvider, ProviderConfigurationError
-from app.service import AgentService, SessionStore
+from app.service import GENERATION_DEADLINE_SECONDS, AgentService, SessionStore
 
 app = FastAPI(title="tgstation-agent")
 app.state.sessions = SessionStore()
@@ -118,7 +118,12 @@ def create_service() -> AgentService:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="LLM provider is not configured",
         ) from exc
-    return AgentService(provider)
+    return AgentService(
+        provider,
+        generation_deadline_seconds=float(
+            os.getenv("LLM_DEADLINE_SECONDS", str(GENERATION_DEADLINE_SECONDS))
+        ),
+    )
 
 
 @app.get("/health")

@@ -20,6 +20,9 @@ pytestmark = pytest.mark.skipif(
 def test_real_model_returns_radio_action(monkeypatch, attempt):
     assert os.getenv("LLM_BASE_URL"), "LLM_BASE_URL must point to the running model"
     assert os.getenv("LLM_MODEL"), "LLM_MODEL must match the model server alias"
+    # CPU-only CI inference (cold start included) is far slower than the production budget.
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "60")
+    monkeypatch.setenv("LLM_DEADLINE_SECONDS", "65")
     monkeypatch.setenv("AGENT_TOKEN", "local-integration-test")
     create_service.cache_clear()
     app.state.sessions = SessionStore()

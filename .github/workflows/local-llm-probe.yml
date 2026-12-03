@@ -66,3 +66,27 @@ jobs:
       - name: Show model server logs on failure
         if: failure()
         run: docker logs local-llm-probe || true
+
+  probe-github-models:
+    # Free-tier hosted model; rate limits or outages must not block merges.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      contents: read
+      models: read
+    env:
+      LLM_BASE_URL: https://models.github.ai/inference
+      LLM_MODEL: openai/gpt-4.1-mini
+      LLM_API_KEY: ${{ secrets.GITHUB_TOKEN }}
+      TGAGENT_LIVE_LLM: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install agent dependencies
+        run: pip install -r agent/requirements-dev.txt
+      - name: Probe actual agent tool calls
+        working-directory: agent
+        run: pytest -q -s tests/test_live_llm.py
