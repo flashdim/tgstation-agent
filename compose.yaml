@@ -15,12 +15,12 @@ services:
       - private_tg
 
   # Optional local model server: `docker compose --profile local-llm up`, then set
-  # LLM_BASE_URL=http://llm:8080/v1 and LLM_MODEL=${LLM_LOCAL_ALIAS:-local} in .env.
+  # LLM_BASE_URL=http://tgstation-agent-llm:8080/v1 and LLM_MODEL=${LLM_LOCAL_ALIAS:-local} in .env.
   # Vulkan by default (AMD/Intel/NVIDIA); the first start downloads the model into ./models.
-  llm:
+  tgstation-agent-llm:
     profiles: ["local-llm"]
     image: ghcr.io/ggml-org/llama.cpp:server-vulkan
-    container_name: tgstation-llm
+    container_name: tgstation-agent-llm
     restart: unless-stopped
     command: >
       -hf ${LLM_LOCAL_MODEL:-axteam/gemma-4-E2B-it-GGUF:Q4_K_M}
