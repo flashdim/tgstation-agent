@@ -244,6 +244,36 @@ check their step results and summaries, not just the overall green workflow.
 Normal unit tests skip live inference and use mocks. Full DM end-to-end testing remains tracked in #8,
 and representative context growth, law compliance and latency evaluation in #5.
 
+### Optional Gemini Live API comparison
+
+The Live API uses a different, persistent WebSocket interface and Live model IDs; it is not a
+drop-in transport for the chat-completions adapter. To make a small descriptive comparison, install
+the development requirements, set the same Gemini API key and chat endpoint/model used for the chat
+probe, and choose a Live model that your account can access:
+
+```bash
+cd agent
+# Set LLM_API_KEY securely in the shell; do not put the key in this file or shell history.
+export LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
+export LLM_MODEL=gemini-3.5-flash-lite
+export GEMINI_LIVE_MODEL=gemini-3.8-live
+export TGAGENT_LIVE_COMPARE=1
+pytest -q -s tests/test_live_api_comparison.py
+```
+
+The probe sends three synthetic radio-action requests to each API by default (set
+`TGAGENT_COMPARE_REPEATS` from 1 to 5 to change this). It prints only each model name, elapsed
+milliseconds, outcome, error type, and count of protocol-validated actions; it disables application
+diagnostic payload logging and does not execute proposed actions. `LLM_TIMEOUT_SECONDS` bounds each
+request and must remain shorter than `LLM_DEADLINE_SECONDS`. The chat side uses only the primary
+model, with no fallback or SDK retries. The test is skipped unless explicitly enabled and is not
+part of routine CI.
+
+This is not a controlled comparison of API transport: the Live and chat models are different, so
+model capability and service behavior are confounders. It does not measure cost, sustained load,
+long history, DM/game behavior, or production reliability. Compare repeated outcomes and latency,
+not one successful action, and do not treat it as evidence that Live will remedy a chat 503.
+
 ## Security
 
 - Never commit `.env` or tokens; use `.env.example` placeholders only.
