@@ -15,13 +15,28 @@ permissions:
 
 jobs:
   probe:
+    name: probe (${{ matrix.alias }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - alias: gemma4-e2b
+            experimental: false
+            sha256: 0f1a91a281de002438842f54b4a186d7ea913be290c22ba2d10314e67e0e193a
+            url: https://huggingface.co/axteam/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-GGUF-Q4_K_M.gguf
+          - alias: qwen3-4b-instruct-2507
+            experimental: true
+            # Empty until pinned from the first run's "model sha256" output.
+            sha256: ""
+            url: https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf
     env:
-      MODEL_SHA256: 0f1a91a281de002438842f54b4a186d7ea913be290c22ba2d10314e67e0e193a
-      MODEL_URL: https://huggingface.co/axteam/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-GGUF-Q4_K_M.gguf
+      MODEL_SHA256: ${{ matrix.sha256 }}
+      MODEL_URL: ${{ matrix.url }}
       LLM_BASE_URL: http://127.0.0.1:8081/v1
-      LLM_MODEL: gemma4-e2b
+      LLM_MODEL: ${{ matrix.alias }}
       TGAGENT_LIVE_LLM: "1"
     steps:
       - uses: actions/checkout@v4
@@ -34,7 +49,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache/local-llm
-          key: local-llm-gemma4-e2b-q4km-v1
+          key: local-llm-${{ matrix.alias }}-q4km-v1
       - name: Download and verify model
         run: |
           mkdir -p .cache/local-llm
