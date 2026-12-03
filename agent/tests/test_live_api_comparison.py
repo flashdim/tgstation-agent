@@ -18,7 +18,6 @@ from app import diagnostics
 from app.protocol import MAX_ACTIONS, Action, TickRequest, TickResponse
 from app.provider import (
     DEFAULT_BASE_URL,
-    DEFAULT_MODEL,
     OpenAICompatibleProvider,
     ProviderError,
     _function_tools,
@@ -390,7 +389,8 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
     if not _is_gemini_https_endpoint(base_url):
         pytest.fail("The comparison requires the credential-free Gemini Developer API HTTPS URL")
 
-    chat_model = os.getenv("LLM_MODEL", DEFAULT_MODEL)
+    chat_model = os.getenv("TGAGENT_COMPARE_CHAT_MODEL")
+    assert chat_model, "TGAGENT_COMPARE_CHAT_MODEL must identify an available chat model"
     timeout = duration_from_environment("LLM_TIMEOUT_SECONDS", 9.0)
     deadline = duration_from_environment("LLM_DEADLINE_SECONDS", 10.0)
     assert timeout < deadline, "LLM_TIMEOUT_SECONDS must be shorter than LLM_DEADLINE_SECONDS"

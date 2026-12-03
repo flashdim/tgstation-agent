@@ -11,6 +11,8 @@ on:
       - agent/app/main.py
       - agent/app/service.py
       - agent/app/protocol.py
+      - agent/requirements.txt
+      - agent/requirements-dev.txt
       - compose*.yaml
       - .env.example
       - tools/download-local-model.sh
@@ -36,7 +38,8 @@ jobs:
           import json
           cloud = json.load(open("/tmp/cloud.json"))["services"]["tgstation-agent"]
           assert cloud["environment"]["LLM_BASE_URL"].startswith("https://")
-          assert cloud["environment"]["LLM_MODEL"]
+          assert cloud["environment"]["LLM_MODEL"] == "gemini-4-live"
+          assert cloud["environment"]["LLM_FALLBACK_MODEL"] == "gemini-3.8-live"
           local = json.load(open("/tmp/local.json"))["services"]["tgstation-agent-llm"]
           assert not local.get("ports"), "Do not publish the inference server"
           assert not local.get("devices"), "CPU profile must not require GPU hardware"
@@ -92,7 +95,9 @@ jobs:
       MODEL_URL: ${{ matrix.url }}
       LLM_BASE_URL: http://127.0.0.1:8081/v1
       LLM_MODEL: ${{ matrix.alias }}
+      LLM_FALLBACK_MODEL: ""
       TGAGENT_LIVE_LLM: "1"
+      TGAGENT_PROBE_PROVIDER: openai
       LLM_LOCAL_ALIAS: ${{ matrix.alias }}
       LLM_TIMEOUT_SECONDS: "180"
       LLM_DEADLINE_SECONDS: "185"
@@ -152,16 +157,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - probe: chat
+          - probe: live-primary
             timeout: "9"
             deadline: "10"
+            model: gemini-4-live
+          - probe: live-fallback-model
+            timeout: "9"
+            deadline: "10"
+            model: gemini-3.8-live
           - probe: live-comparison
             timeout: "10"
             deadline: "11"
     env:
-      LLM_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai/
-      LLM_MODEL: gemini-3.5-flash-lite
-      LLM_FALLBACK_MODEL: gemini-3.1-flash-lite
       LLM_TIMEOUT_SECONDS: ${{ matrix.timeout }}
       LLM_DEADLINE_SECONDS: ${{ matrix.deadline }}
     steps:
@@ -169,13 +176,9 @@ jobs:
         id: config
         env:
           LLM_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_LIVE_MODEL: ${{ vars.GEMINI_LIVE_MODEL }}
-          PROBE: ${{ matrix.probe }}
         run: |
           if [ -z "$LLM_API_KEY" ]; then
             echo "::notice::GEMINI_API_KEY secret is not set; skipping Gemini probe"
-          elif [ "$PROBE" = "live-comparison" ] && [ -z "$GEMINI_LIVE_MODEL" ]; then
-            echo "::notice::GEMINI_LIVE_MODEL variable is not set; skipping Live comparison"
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
@@ -188,20 +191,26 @@ jobs:
       - name: Install agent dependencies
         if: steps.config.outputs.ready == 'true'
         run: pip install -r agent/requirements-dev.txt
-      - name: Probe actual agent tool calls
-        id: chat
-        if: steps.config.outputs.ready == 'true' && matrix.probe == 'chat'
+      - name: Probe production Gemini Live provider through /tick
+        id: live
+        if: steps.config.outputs.ready == 'true' && matrix.probe != 'live-comparison'
         env:
           LLM_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          LLM_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai/
+          LLM_MODEL: ${{ matrix.model }}
+          LLM_FALLBACK_MODEL: ""
           TGAGENT_LIVE_LLM: "1"
+          TGAGENT_PROBE_PROVIDER: gemini-live
         working-directory: agent
         run: pytest -q -s --log-cli-level=WARNING tests/test_live_llm.py
       - name: Compare chat completions and Live API
-        id: live
+        id: comparison
         if: steps.config.outputs.ready == 'true' && matrix.probe == 'live-comparison'
         env:
           LLM_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_LIVE_MODEL: ${{ vars.GEMINI_LIVE_MODEL }}
+          LLM_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai/
+          TGAGENT_COMPARE_CHAT_MODEL: gemini-3.5-flash-lite
+          GEMINI_LIVE_MODEL: gemini-4-live
           TGAGENT_LIVE_COMPARE: "1"
         working-directory: agent
         run: pytest -q -s tests/test_live_api_comparison.py::test_gemini_live_api_comparison
@@ -210,8 +219,8 @@ jobs:
         env:
           PROBE: ${{ matrix.probe }}
           READY: ${{ steps.config.outputs.ready }}
-          CHAT_OUTCOME: ${{ steps.chat.outcome }}
           LIVE_OUTCOME: ${{ steps.live.outcome }}
+          COMPARISON_OUTCOME: ${{ steps.comparison.outcome }}
           JOB_STATUS: ${{ job.status }}
           TIMEOUT: ${{ matrix.timeout }}
           DEADLINE: ${{ matrix.deadline }}
@@ -220,8 +229,8 @@ jobs:
             result=skipped
           elif [ "$JOB_STATUS" != "success" ]; then
             result="$JOB_STATUS"
-          elif [ "$PROBE" = "chat" ]; then
-            result="$CHAT_OUTCOME"
+          elif [ "$PROBE" = "live-comparison" ]; then
+            result="$COMPARISON_OUTCOME"
           else
             result="$LIVE_OUTCOME"
           fi
