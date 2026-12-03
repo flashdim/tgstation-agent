@@ -81,3 +81,42 @@ def test_provider_rejects_malformed_tool_call_arguments():
 
     with pytest.raises(ProviderError, match="invalid tool arguments"):
         asyncio.run(provider.generate([{"role": "user", "content": "Say hello"}]))
+
+
+def _rate_limit_error():
+    import httpx
+    from openai import RateLimitError
+
+    request = httpx.Request("POST", "http://localhost/v1/chat/completions")
+    return RateLimitError("rate limited", response=httpx.Response(429, request=request), body=None)
+
+
+def _say_hello_completion():
+    call = SimpleNamespace(
+        function=SimpleNamespace(
+            name="say_radio",
+            arguments='{"type":"say_radio","channel":"Common","message":"Hello"}',
+        )
+    )
+    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(tool_calls=[call]))])
+
+
+def test_provider_falls_back_to_secondary_model_on_rate_limit():
+    provider = OpenAICompatibleProvider(
+        base_url="http://localhost:11434/v1", model="primary", fallback_model="backup"
+    )
+    create = AsyncMock(side_effect=[_rate_limit_error(), _say_hello_completion()])
+    provider.client.chat.completions.create = create
+
+    actions = asyncio.run(provider.generate([{"role": "user", "content": "hi"}]))
+
+    assert actions[0].type == "say_radio"
+    assert [call.kwargs["model"] for call in create.await_args_list] == ["primary", "backup"]
+
+
+def test_provider_rate_limit_without_fallback_is_provider_error():
+    provider = OpenAICompatibleProvider(base_url="http://localhost:11434/v1", model="primary")
+    provider.client.chat.completions.create = AsyncMock(side_effect=_rate_limit_error())
+
+    with pytest.raises(ProviderError):
+        asyncio.run(provider.generate([{"role": "user", "content": "hi"}]))

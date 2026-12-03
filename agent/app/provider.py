@@ -1,14 +1,16 @@
 """OpenAI-compatible tool-calling provider."""
 
 import json
+import logging
 import os
 from typing import Protocol
 
-from openai import APIError, AsyncOpenAI
+from openai import APIError, AsyncOpenAI, RateLimitError
 from pydantic import TypeAdapter, ValidationError
 
 from app.protocol import MAX_ACTIONS, Action, TickResponse
 
+logger = logging.getLogger(__name__)
 _ACTION_ADAPTER = TypeAdapter(Action)
 
 
@@ -57,12 +59,14 @@ class OpenAICompatibleProvider:
         model: str,
         api_key: str | None = None,
         timeout_seconds: float = 8.0,
+        fallback_model: str | None = None,
     ) -> None:
         if not model.strip():
             raise ProviderConfigurationError("LLM_MODEL must be configured")
         if not base_url.strip():
             raise ProviderConfigurationError("LLM_BASE_URL must be configured")
         self.model = model
+        self.fallback_model = (fallback_model or "").strip() or None
         self.client = AsyncOpenAI(
             base_url=base_url,
             api_key=api_key or "local-llm",
@@ -77,17 +81,29 @@ class OpenAICompatibleProvider:
             model=os.getenv("LLM_MODEL", ""),
             api_key=os.getenv("LLM_API_KEY") or None,
             timeout_seconds=float(os.getenv("LLM_TIMEOUT_SECONDS", "8.0")),
+            fallback_model=os.getenv("LLM_FALLBACK_MODEL") or None,
+        )
+
+    async def _complete(self, model: str, messages: list[dict[str, str]]):
+        return await self.client.chat.completions.create(
+            model=model,
+            messages=messages,
+            tools=_function_tools(),
+            tool_choice="auto",
+            parallel_tool_calls=True,
         )
 
     async def generate(self, messages: list[dict[str, str]]) -> list[Action]:
         try:
-            completion = await self.client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                tools=_function_tools(),
-                tool_choice="auto",
-                parallel_tool_calls=True,
-            )
+            try:
+                completion = await self._complete(self.model, messages)
+            except RateLimitError:
+                if not self.fallback_model:
+                    raise
+                logger.warning(
+                    "Rate limited on %s; retrying with %s", self.model, self.fallback_model
+                )
+                completion = await self._complete(self.fallback_model, messages)
         except APIError as exc:
             raise ProviderError(f"LLM request failed: {exc!r}") from exc
 
