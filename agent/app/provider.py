@@ -1,15 +1,18 @@
 """OpenAI-compatible tool-calling provider."""
 
+import asyncio
 import json
 import logging
 import math
 import os
+import time
 from typing import Protocol
 
-from openai import APIError, AsyncOpenAI, RateLimitError
+from openai import APIError, APITimeoutError, AsyncOpenAI, RateLimitError
 from openai.types.chat import ChatCompletion
 from pydantic import TypeAdapter, ValidationError
 
+from app import diagnostics
 from app.protocol import MAX_ACTIONS, Action, TickResponse
 
 logger = logging.getLogger(__name__)
@@ -85,6 +88,7 @@ class OpenAICompatibleProvider:
             raise ProviderConfigurationError("LLM_API_KEY is required for the default cloud provider")
         self.model = model
         self.fallback_model = (fallback_model or "").strip() or None
+        self._diagnostic_secrets = (api_key,) if api_key else ()
         self.client = AsyncOpenAI(
             base_url=base_url,
             api_key=api_key or "local-llm",
@@ -103,13 +107,67 @@ class OpenAICompatibleProvider:
         )
 
     async def _complete(self, model: str, messages: list[dict[str, str]]) -> ChatCompletion:
-        return await self.client.chat.completions.create(
-            model=model,
-            messages=messages,
-            tools=_function_tools(),
-            tool_choice="auto",
-            parallel_tool_calls=True,
+        tools = _function_tools()
+        attempt = "primary" if model == self.model else "fallback"
+        started = time.monotonic()
+        diagnostics.emit(
+            "provider.dispatch", direction="outbound", operation="chat.completions.create",
+            attempt=attempt, model=model, messages=messages, tools=tools,
+            extra_secrets=self._diagnostic_secrets,
         )
+        try:
+            completion = await self.client.chat.completions.create(
+                model=model,
+                messages=messages,
+                tools=tools,
+                tool_choice="auto",
+                parallel_tool_calls=True,
+            )
+        except (APIError, asyncio.CancelledError) as exc:
+            outcome = (
+                "provider_timeout" if isinstance(exc, APITimeoutError)
+                else "cancelled" if isinstance(exc, asyncio.CancelledError)
+                else "provider_error"
+            )
+            ctx = diagnostics.context.get()
+            if ctx is not None:
+                ctx["provider_outcome"] = outcome
+            diagnostics.emit(
+                "provider.response", direction="inbound", operation="chat.completions.create",
+                attempt=attempt, model=model, outcome=outcome, error_type=type(exc).__name__,
+                status=getattr(exc, "status_code", None),
+                elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+                extra_secrets=self._diagnostic_secrets,
+            )
+            raise
+        response = (
+            completion.model_dump(mode="json")
+            if hasattr(completion, "model_dump")
+            else {
+                "choices": [
+                    {
+                        "message": {
+                            "content": getattr(choice.message, "content", None),
+                            "tool_calls": [
+                                {
+                                    "name": call.function.name,
+                                    "arguments": call.function.arguments,
+                                }
+                                for call in (choice.message.tool_calls or [])
+                            ],
+                        }
+                    }
+                    for choice in completion.choices
+                ]
+            }
+        )
+        diagnostics.emit(
+            "provider.response", direction="inbound", operation="chat.completions.create",
+            attempt=attempt, model=model, outcome="success",
+            elapsed_ms=round((time.monotonic() - started) * 1000, 2), body=response,
+            extra_secrets=self._diagnostic_secrets,
+        )
+        return completion
 
     async def generate(self, messages: list[dict[str, str]]) -> list[Action]:
         try:

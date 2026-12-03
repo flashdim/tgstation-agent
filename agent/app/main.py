@@ -1,7 +1,10 @@
 """HTTP API for the tgstation LLM agent."""
 
+import json
 import os
 import secrets
+import time
+import uuid
 from functools import lru_cache
 from typing import Annotated
 
@@ -9,6 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app import diagnostics
 from app.protocol import MAX_PAYLOAD_BYTES, ResetRequest, ResetResponse, TickRequest, TickResponse
 from app.provider import (
     OpenAICompatibleProvider,
@@ -68,7 +72,53 @@ class BodySizeLimitMiddleware:
             sent = True
             return {"type": "http.request", "body": bytes(body), "more_body": False}
 
-        await self.application(scope, replay_receive, send)
+        if scope["path"] not in {"/tick", "/reset"} or scope["method"] != "POST":
+            await self.application(scope, replay_receive, send)
+            return
+
+        try:
+            request_body = json.loads(body)
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            request_body = "[invalid JSON omitted]"
+        ids = request_body if isinstance(request_body, dict) else {}
+        token = diagnostics.context.set(
+            {
+                "request_id": uuid.uuid4().hex,
+                "round_id": ids.get("round_id"),
+                "tick_id": ids.get("tick_id"),
+            }
+        )
+        started = time.monotonic()
+        response_body = bytearray()
+        response_status = None
+
+        async def capture_send(message: Message) -> None:
+            nonlocal response_status
+            if message["type"] == "http.response.start":
+                response_status = message["status"]
+            elif message["type"] == "http.response.body":
+                response_body.extend(message.get("body", b""))
+            await send(message)
+
+        diagnostics.emit("http.request", direction="inbound", route=scope["path"], body=request_body)
+        try:
+            await self.application(scope, replay_receive, capture_send)
+        finally:
+            try:
+                body_json = json.loads(response_body)
+            except (ValueError, UnicodeDecodeError, RecursionError):
+                body_json = "[non-JSON response omitted]"
+            ctx = diagnostics.context.get() or {}
+            diagnostics.emit(
+                "http.response",
+                direction="outbound",
+                route=scope["path"],
+                status=response_status,
+                elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+                outcome=ctx.get("outcome", "success" if response_status == 200 else "http_error"),
+                body=body_json,
+            )
+            diagnostics.context.reset(token)
 
     async def _reject(self, send: Send) -> None:
         body = b'{"detail":"request body too large"}'

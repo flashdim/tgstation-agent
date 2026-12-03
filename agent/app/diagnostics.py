@@ -1,0 +1,90 @@
+"""Bounded, redacted application diagnostics for container stdout."""
+
+import contextvars
+import html
+import json
+import os
+import re
+from urllib.parse import quote, quote_plus, urlsplit, urlunsplit
+
+context: contextvars.ContextVar[dict | None] = contextvars.ContextVar("diagnostics", default=None)
+MAX_RECORD_CHARS = 32768
+REDACTED = "[REDACTED]"
+_SENSITIVE_KEY = re.compile(
+    r"authorization|api[_-]?key|token|password|passwd|secret|credential", re.IGNORECASE
+)
+_URL = re.compile(r"https?://[^\s\"'<>\\]+", re.IGNORECASE)
+_INLINE_SECRET = re.compile(
+    r"(?i)\b(authorization|proxy-authorization|[\w-]*api[_-]?key|"
+    r"[\w-]*token|password|secret|credential)\s*[:=]\s*"
+    r"(?:bearer\s+)?[^\s,;\"'&}]+"
+)
+
+
+def _sanitize_url(match: re.Match) -> str:
+    try:
+        parts = urlsplit(match.group())
+        host = parts.netloc.rsplit("@", 1)[-1]
+        netloc = f"{REDACTED}@{host}" if "@" in parts.netloc else host
+        return urlunsplit(
+            (parts.scheme, netloc, parts.path, REDACTED if parts.query else "", "")
+        ) + (f"#{REDACTED}" if parts.fragment else "")
+    except ValueError:
+        return REDACTED
+
+
+def sanitize(value: object, extra_secrets: tuple[str, ...] = ()) -> object:
+    secrets = {os.getenv("AGENT_TOKEN", ""), os.getenv("LLM_API_KEY", ""), *extra_secrets}
+    variants = set()
+    for secret in secrets:
+        if secret:
+            variants.update((secret, quote(secret, safe=""), quote_plus(secret), html.escape(secret)))
+
+    def clean(item: object) -> object:
+        if isinstance(item, dict):
+            return {
+                clean(str(key)): REDACTED if _SENSITIVE_KEY.search(str(key)) else clean(val)
+                for key, val in item.items()
+            }
+        if isinstance(item, (list, tuple)):
+            return [clean(val) for val in item]
+        if isinstance(item, str):
+            # Prompts and tool arguments often contain JSON encoded inside a string.
+            if item.lstrip().startswith(("{", "[")):
+                try:
+                    nested = json.loads(item)
+                except (ValueError, RecursionError):
+                    return "[invalid JSON omitted]"
+                else:
+                    if isinstance(nested, (dict, list)):
+                        return json.dumps(clean(nested), ensure_ascii=True, separators=(",", ":"))
+            text = item
+            for secret in sorted(variants, key=len, reverse=True):
+                text = text.replace(secret, REDACTED)
+            text = _URL.sub(_sanitize_url, text)
+            return _INLINE_SECRET.sub(lambda m: f"{m.group(1)}={REDACTED}", text)
+        if item is None or isinstance(item, (bool, int, float)):
+            return item
+        return f"[{type(item).__name__}]"
+
+    return clean(value)
+
+
+def emit(event: str, *, extra_secrets: tuple[str, ...] = (), **fields: object) -> None:
+    if os.getenv("LLM_DIAGNOSTICS", "on").lower() in {"off", "false", "0"}:
+        return
+    record = {"event": event, **(context.get() or {}), **fields}
+    safe = sanitize(record, extra_secrets)
+    encoded = json.dumps(safe, ensure_ascii=True, separators=(",", ":"))
+    if len(encoded) > MAX_RECORD_CHARS:
+        encoded = json.dumps(
+            {
+                "event": event,
+                "request_id": (context.get() or {}).get("request_id"),
+                "truncated": True,
+                "preview": encoded[: MAX_RECORD_CHARS // 8],
+            },
+            ensure_ascii=True,
+            separators=(",", ":"),
+        )
+    print(encoded, flush=True)
