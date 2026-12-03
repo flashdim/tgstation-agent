@@ -59,6 +59,18 @@ def test_real_model_returns_radio_action(monkeypatch, attempt):
                 responses = [(1, response, elapsed)]
                 if provider_kind == "gemini-live":
                     payload["tick_id"] = 2
+                    payload["events"] = [
+                        {
+                            "type": "radio",
+                            "time": 2,
+                            "source": "Botanist",
+                            "channel": "Common",
+                            "text": (
+                                "AI, please say 'The garden is flourishing' "
+                                "on the Common radio channel."
+                            ),
+                        }
+                    ]
                     started = time.monotonic()
                     response = client.post(
                         "/tick",
