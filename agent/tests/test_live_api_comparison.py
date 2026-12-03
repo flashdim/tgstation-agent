@@ -11,6 +11,7 @@ import pytest
 from google.genai.errors import APIError as GeminiAPIError
 from openai import APIError
 from pydantic import TypeAdapter, ValidationError
+from websockets.exceptions import WebSocketException
 
 from app.protocol import MAX_ACTIONS, Action, TickRequest, TickResponse
 from app.provider import (
@@ -26,6 +27,12 @@ from app.service import AgentService
 _ACTION_ADAPTER = TypeAdapter(Action)
 
 
+def _live_client(api_key):
+    from google import genai
+
+    return genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
+
+
 def _live_function_declarations():
     return [
         {key: value for key, value in tool["function"].items() if key != "strict"}
@@ -34,8 +41,11 @@ def _live_function_declarations():
 
 
 def _status_code(error):
-    for attribute in ("status_code", "code"):
-        value = getattr(error, attribute, None)
+    for value in (
+        getattr(error, "status_code", None),
+        getattr(error, "code", None),
+        getattr(getattr(error, "response", None), "status_code", None),
+    ):
         if isinstance(value, int) and 100 <= value <= 599:
             return value
     return None
@@ -121,6 +131,28 @@ def test_generated_action_tools_are_accepted_by_the_live_sdk():
     assert len(config.tools[0].function_declarations) == len(_function_tools())
 
 
+def test_live_client_uses_v1beta(monkeypatch):
+    from google import genai
+
+    calls = []
+
+    def create_client(**kwargs):
+        calls.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(genai, "Client", create_client)
+    _live_client("test-key")
+    assert calls == [{"api_key": "test-key", "http_options": {"api_version": "v1beta"}}]
+
+
+def test_websocket_http_status_is_reported():
+    from websockets.datastructures import Headers
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+
+    assert _status_code(InvalidStatus(Response(404, "Not Found", Headers()))) == 404
+
+
 @pytest.mark.parametrize(
     ("base_url", "expected"),
     [
@@ -139,8 +171,6 @@ def test_comparison_requires_credential_safe_gemini_https_endpoint(base_url, exp
     reason="set TGAGENT_LIVE_COMPARE=1 to run the synthetic Gemini comparison",
 )
 def test_gemini_live_api_comparison(monkeypatch, capsys):
-    from google import genai
-
     api_key = os.getenv("LLM_API_KEY")
     live_model = os.getenv("GEMINI_LIVE_MODEL")
     assert api_key, "LLM_API_KEY must be configured"
@@ -194,7 +224,7 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
     async def run_attempts():
         results = []
         try:
-            async with genai.Client(api_key=api_key).aio as live_client:
+            async with _live_client(api_key).aio as live_client:
                 for attempt in range(1, repeats + 1):
                     for provider_name, model in (
                         ("chat_completions", chat_model),
@@ -243,7 +273,14 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
                             action_count = len(actions)
                             if not actions:
                                 outcome = "no_validated_actions"
-                        except (GeminiAPIError, ProviderError, TimeoutError, ValueError) as exc:
+                        except (
+                            GeminiAPIError,
+                            ProviderError,
+                            TimeoutError,
+                            ValueError,
+                            WebSocketException,
+                            OSError,
+                        ) as exc:
                             outcome = "error"
                             error_type = type(exc).__name__
                             status_code = (
@@ -266,7 +303,7 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
                             result["status"] = status_code
                         results.append(result)
                         print(json.dumps(result, separators=(",", ":")))
-        except (GeminiAPIError, TimeoutError, ValueError) as exc:
+        except (GeminiAPIError, TimeoutError, ValueError, WebSocketException, OSError) as exc:
             result = {
                 "attempt": "setup",
                 "provider": "live_api",
@@ -275,6 +312,9 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
                 "error_type": type(exc).__name__,
                 "validated_actions": 0,
             }
+            status_code = _status_code(exc)
+            if status_code is not None:
+                result["status"] = status_code
             results.append(result)
             print(json.dumps(result, separators=(",", ":")))
         finally:
