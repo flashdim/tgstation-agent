@@ -19,10 +19,11 @@ BYOND only makes outbound requests, so no inbound ports are opened on the game s
 
 ## Quick start (cloud API)
 
-The default provider is Gemini's OpenAI-compatible API with `gemini-3.5-flash-lite`.
-Obtain an API key from the provider and set `LLM_API_KEY` in `.env`, along with a random
+The default provider uses the Gemini Live API with `gemini-4-live` and a `gemini-3.8-live`
+fallback. Obtain a Gemini API key and set `LLM_API_KEY` in `.env`, along with a random
 `AGENT_TOKEN` shared with the game server. Provider access, billing and rate limits depend on your account.
 Do not commit either credential. Cloud inference sends the tick's laws and observations to that provider.
+The requested model IDs require account access; their availability and in-game reliability are not guaranteed.
 
 ```bash
 cp .env.example .env
@@ -32,8 +33,14 @@ docker compose ps
 ```
 
 The service is only exposed on the compose network (`http://tgstation-agent:8000`).
-No local model container starts by default. Existing `.env` files are not changed automatically:
-set `LLM_BASE_URL`, `LLM_MODEL` and `LLM_API_KEY` explicitly to migrate, or retain your existing provider.
+No local model container starts by default. Existing `.env` files are not changed automatically.
+To migrate an existing cloud deployment, set `LLM_BASE_URL` to
+`https://generativelanguage.googleapis.com/v1beta/openai/`, `LLM_MODEL=gemini-4-live` and
+`LLM_FALLBACK_MODEL=gemini-3.8-live`, and configure `LLM_API_KEY`. The URL selects the Gemini
+Live provider; it does **not** make Live requests through the OpenAI-compatible chat endpoint.
+Review all three values together: retaining an old chat model name with the Gemini URL now selects
+the Live API and may fail. To retain a custom OpenAI-compatible provider, keep its custom URL and
+model and set its fallback to a compatible model or explicitly empty.
 After editing `.env`, run `docker compose up -d --force-recreate tgstation-agent`.
 BYOND still connects only to the agent; it never contacts the cloud provider directly.
 
@@ -56,23 +63,27 @@ See [docs/protocol.md](docs/protocol.md) for the wire protocol and `docs/schema/
 | Variable | Purpose |
 |---|---|
 | `AGENT_TOKEN` | Shared bearer token; must match the game server's environment |
-| `LLM_BASE_URL` | OpenAI-compatible endpoint; defaults to Gemini |
-| `LLM_MODEL` | Model name; defaults to `gemini-3.5-flash-lite` |
+| `LLM_BASE_URL` | Default Gemini URL selects Live; any other URL selects OpenAI-compatible chat completions |
+| `LLM_MODEL` | Defaults to `gemini-4-live` for Live; required for a custom endpoint |
 | `LLM_API_KEY` | Required for the default cloud provider; optional for unauthenticated local servers |
 | `LLM_TIMEOUT_SECONDS` | Positive finite request timeout, default `9` |
 | `LLM_DEADLINE_SECONDS` | Positive finite total generation deadline, default `10` |
-| `LLM_FALLBACK_MODEL` | Optional different model on the same endpoint, attempted once after HTTP 429 |
+| `LLM_FALLBACK_MODEL` | Defaults to `gemini-3.8-live` for Live; empty disables it; custom endpoints have no implicit fallback |
 | `LLM_DIAGNOSTICS` | Application diagnostics: `on` (default), or `off`, `false`, or `0` to disable |
 
-The agent currently uses OpenAI-compatible chat completions with tool calling. Ollama, vLLM,
-llama.cpp server and compatible hosted APIs can be configured through `LLM_BASE_URL`, `LLM_MODEL`
-and `LLM_API_KEY`. Choose a model that supports function/tool calling. The model endpoint must be
-reachable from the container.
+Gemini Live is a separate WebSocket API, not an OpenAI chat-completions transport. The default
+Gemini URL (with or without its trailing slash) is a provider selector for Live. Ollama, vLLM,
+llama.cpp server and compatible hosted APIs can instead be configured with a custom `LLM_BASE_URL`,
+`LLM_MODEL` and `LLM_API_KEY`. Choose a chat model that supports function/tool calling and an
+endpoint reachable from the container. When switching an existing `.env` to a custom endpoint,
+clear or replace the Gemini fallback explicitly; a fallback must be supported by that endpoint.
 
 Keep **provider timeout < agent deadline < DM `AI_AGENT_TIMEOUT_SECONDS`**. With the agent defaults
 of 9s/10s, configure the game timeout to greater than 10s (its current default is 10s).
-Fallback shares the original deadline, not a fresh generation budget. It is not a switch to a local
-server, and may also be rate limited. Provider errors log only exception type/status, not arbitrary
+Fallback is attempted once only after an explicit HTTP/API 429. Both providers share the original
+generation deadline across attempts. Gemini Live also shares its provider timeout across attempts;
+the OpenAI-compatible provider applies its timeout to each request. Fallback is not a switch to a
+local server, and may also be rate limited. Provider errors log only exception type/status, not arbitrary
 upstream messages. Do not enable HTTP debug logging with production credentials.
 
 `POST /tick` and `POST /reset` require `Authorization: Bearer $AGENT_TOKEN`; `GET /health` is public.
@@ -105,6 +116,68 @@ use appropriate retention/rotation for the Docker logging driver, and review or 
 content before sharing logs. Set `LLM_DIAGNOSTICS=off` and recreate the container to disable these
 verbose application records; ordinary warnings remain. Never enable raw OpenAI/httpx debug logging,
 which can bypass the application sanitizer.
+
+### Investigating cloud 503s
+
+The 2026-12-03 report in [#55](https://github.com/flashdim/tgstation-agent/issues/55) contains one
+correlated primary request to `gemini-3.5-flash-lite`: `InternalServerError`, HTTP 503, in 290.6ms,
+followed by `provider_error` and empty actions. Its 12 history turns and lack of crew events are not
+established causes. One failure is not a failure rate: deployed image/configuration, account access,
+frequency and upstream cause remain unverified. It was not a local timeout or a 429.
+
+An earlier [cloud CI probe](https://github.com/flashdim/tgstation-agent/actions/runs/47162738681/job/144486121198)
+passed its three synthetic `/tick` cases on commit `2dbe04ff0e1e75b964bbc5cd90a90b2884803f93`
+with 9s/10s budgets and a configured fallback. That is a different environment and does not establish
+which model served each request, production reliability, or in-game readiness.
+
+On the PR branch, a later [Live provider probe](https://github.com/flashdim/tgstation-agent/actions/runs/47204664237)
+exercised each requested Live model independently with fallback disabled. Each returned validated
+radio actions for six synthetic ticks across three two-tick rounds under 9s/10s budgets. These are
+small CI samples, not a diagnosis of the original chat 503 or evidence of in-game reliability.
+The Live migration remains part of the PR until merged and deployed.
+
+Before changing models or retry behavior, collect a bounded sample with the operator:
+
+1. Record the deployed commit and image digest, plus the *effective* container endpoint (only after
+   removing any userinfo, query and fragment), model, fallback model, provider timeout and generation
+   deadline. Verify values inside the running deployment, not just `.env`; do not dump the environment
+   or publish credentials. Record the game timeout, tick interval and observed concurrent requests.
+   The reported 10s/11s provider/deadline values require a game HTTP timeout **greater than 11s**
+   with transport margin. A 10s game timeout is a separate risk, not the cause of the 291ms 503.
+2. Select a finite time window and count all attempted ticks, not just failures. Correlate records by
+   `request_id`: record primary/fallback model, status and error type when present, provider and total
+   latency, `generation.result` outcome, and whether validated actions were nonempty. Count successful
+   quiet ticks separately from errors and from successful nonempty actions. Report counts and sample
+   size, including missing or truncated records; do not infer success from `/health` or HTTP 200.
+   Review summaries for sensitive data before sharing; never share raw prompts, player data, keys,
+   authorization headers or upstream error bodies.
+3. Check the [Gemini model documentation](https://ai.google.dev/gemini-api/docs/models),
+   [OpenAI compatibility](https://ai.google.dev/gemini-api/docs/openai), provider status, and the
+   account's model access, quota and billing. Published support does not prove access for this account,
+   and a 503 alone does not establish overload or model unavailability.
+4. For the historical chat deployment, on the same endpoint, model, account and production budgets,
+   compare synthetic requests in stages:
+   a minimal chat completion without tools; a chat-completions request with generated tools; then a
+   synthetic same-round sequence retaining up to 12 user/assistant turns followed by a synthetic
+   observation. The current `/tick` probe uses the selected production provider; each Live attempt
+   sends two ticks in the same round, but does **not** reproduce up to 12 turns of history or
+   automatically reproduce the historical chat deployment.
+   Record the request shape, status and latency for each stage; for tool-enabled stages also record
+   validated nonempty actions. A quiet completion is not proof of working tool calls. Do not send
+   captured game content. A skipped probe is not a pass. These comparisons have not yet been run
+   against the reported deployment.
+5. Compare a bounded sample at the normal game cadence with isolated synthetic requests; record
+   overlap and repeated unchanged history rather than assuming either is responsible. Stop or reduce
+   testing on sustained failures or provider rate limits. Keep long-round evaluation in #5 and the
+   actual game smoke test in #8.
+
+The chat SDK has retries disabled; the optional fallback is tried once **only on 429**, within the original
+generation deadline, not on 503. Google's [troubleshooting guide](https://ai.google.dev/gemini-api/docs/troubleshooting)
+recommends exponential backoff for retryable 503s, but the available evidence does not justify an
+automatic per-tick retry or model change. Do not extend timeouts to address a fast 503. Any later
+retry policy needs a bounded shared deadline, outage protection and coordinated game timeout, and
+must preserve visible failures and empty actions. The provider-side failure remains unresolved until
+the deployment evidence and representative success/failure counts are available.
 
 ## Optional local llama.cpp
 
@@ -172,24 +245,78 @@ the primary Compose file. No inbound game-server port is added.
 
 `/health` checks the HTTP process, not provider configuration, model readiness or tool calling.
 The opt-in test below sends synthetic data through `/tick` and requires a valid, nonempty
-`say_radio` action on Common. It never executes a game action. Each call uses a separate round ID.
+`say_radio` action on Common. It never executes a game action. Each Live attempt sends two ticks in
+the same round to exercise retained history; each local attempt sends one. Attempts use separate
+round IDs, so this is not a long-round test.
 
 ```bash
 cd agent
 # With dependencies installed, export LLM_BASE_URL, LLM_MODEL and LLM_API_KEY as needed.
+# Set gemini-live for the default Gemini URL, or openai for a custom endpoint.
 # The endpoint must be reachable from this shell; Compose service DNS works only inside its network.
-TGAGENT_LIVE_LLM=1 pytest -q -s --log-cli-level=WARNING tests/test_live_llm.py
+TGAGENT_LIVE_LLM=1 TGAGENT_PROBE_PROVIDER=gemini-live pytest -q -s --log-cli-level=WARNING tests/test_live_llm.py
 ```
 
 The tests do not load `.env` automatically. With no timeout overrides they use production 9s/10s
 budgets; slower isolated CPU runs must explicitly export their longer values.
 The **LLM integration probes** workflow validates cloud/CPU/GPU Compose configurations, downloads and
-cache failures. It starts CPU models through the actual Compose profile and separately probes Gemini
-under production deadlines. Cloud CI needs the `GEMINI_API_KEY` repository secret and reports skips
-when absent; fallback use appears as a warning. Network/model probes are non-blocking experiments;
+cache failures. It starts CPU models through the actual Compose profile and separately probes each
+requested Gemini Live model through the production `/tick` provider under 9s/10s budgets, including
+a second tick in the same round. Each cloud model is tested with fallback disabled, so a fallback
+cannot mask primary failure; fallback selection is covered by mocked tests. Cloud CI needs the
+`GEMINI_API_KEY` repository secret and
+reports skips when absent. Network/model probes are non-blocking experiments;
 check their step results and summaries, not just the overall green workflow.
 Normal unit tests skip live inference and use mocks. Full DM end-to-end testing remains tracked in #8,
 and representative context growth, law compliance and latency evaluation in #5.
+
+### Optional Gemini Live API comparison
+
+To make a small descriptive comparison, install the development requirements, set a Gemini API key,
+choose an accessible chat-completions model separately from an accessible Live model, and run:
+
+```bash
+cd agent
+# Set LLM_API_KEY securely in the shell; do not put the key in this file or shell history.
+export LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
+export TGAGENT_COMPARE_CHAT_MODEL=gemini-3.5-flash-lite
+export GEMINI_LIVE_MODEL=gemini-4-live
+export TGAGENT_LIVE_COMPARE=1
+pytest -q -s tests/test_live_api_comparison.py
+```
+
+The probe sends three synthetic radio-action requests to each API by default (set
+`TGAGENT_COMPARE_REPEATS` from 1 to 5 to change this). It prints only each model name, elapsed
+milliseconds, outcome, error type, HTTP status when available, and count of protocol-validated
+actions, plus a WebSocket close code and a bounded, sanitized output transcription when available.
+For Live attempts, `connect_ms` reports WebSocket and session setup time; `elapsed_ms` remains
+end-to-end because each attempt opens a new session. When a Live close reason names an invalid
+request field (for example `setup.tools[0].function_declarations[0].parameters`), only that
+restricted field path is reported as `error_field`; other close-reason text is discarded.
+It disables application diagnostic payload logging and does not execute proposed actions. The Live
+request explicitly selects the `AUDIO` response modality and enables output audio transcription. Its
+tool declarations use an allowlisted Gemini schema subset, omitting OpenAI-only keywords such as
+`additionalProperties`, `title` and `strict`; returned calls are still validated against the
+original action models. It collects
+transcription until the response turn completes or a tool call arrives; a tool call ends that attempt,
+so any later transcription is not collected. A transcription-only response is reported separately
+and fails the tool-call comparison: text is not a validated game action.
+`LLM_TIMEOUT_SECONDS` bounds each request and must remain shorter than `LLM_DEADLINE_SECONDS`. The chat
+side uses only the primary model, with no fallback or SDK retries. Normal unit tests skip the
+comparison unless explicitly enabled.
+
+The **LLM integration probes** workflow also includes a non-blocking `live-comparison` cloud matrix
+entry on matching pull requests and manual runs. It requires the `GEMINI_API_KEY` Actions secret,
+uses 10s/11s budgets, and skips if the secret is unavailable (including fork PRs without access to
+secrets). It directly compares the separate chat and Live APIs, not the production Live adapter.
+Check each entry's step result and job summary for success, failure, or skip;
+the overall workflow may succeed even if a cloud probe fails. Each production Live model probe sends
+up to six requests; the comparison sends up to six more. These can consume provider quota.
+
+This is not a controlled comparison of API transport: the Live and chat models are different, so
+model capability and service behavior are confounders. It does not measure cost, sustained load,
+long history, DM/game behavior, or production reliability. Compare repeated outcomes and latency,
+not one successful action, and do not treat it as evidence that Live will remedy a chat 503.
 
 ## Security
 

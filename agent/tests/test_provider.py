@@ -9,6 +9,7 @@ from pydantic import TypeAdapter
 
 from app.protocol import Action
 from app.provider import (
+    GeminiLiveProvider,
     OpenAICompatibleProvider,
     ProviderConfigurationError,
     ProviderError,
@@ -150,11 +151,11 @@ def test_cloud_defaults_require_api_key_but_custom_local_endpoint_does_not(monke
     for name in ("LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY", "LLM_TIMEOUT_SECONDS"):
         monkeypatch.delenv(name, raising=False)
     with pytest.raises(ProviderConfigurationError, match="LLM_API_KEY"):
-        OpenAICompatibleProvider.from_environment()
+        GeminiLiveProvider.from_environment()
     monkeypatch.setenv("LLM_API_KEY", "test-cloud-key")
-    cloud = OpenAICompatibleProvider.from_environment()
-    assert cloud.client.base_url.host == "generativelanguage.googleapis.com"
-    assert cloud.model == "gemini-3.5-flash-lite"
+    cloud = GeminiLiveProvider.from_environment()
+    assert cloud.model == "gemini-4-live"
+    assert cloud.fallback_model == "gemini-3.8-live"
     monkeypatch.setenv("LLM_BASE_URL", "http://localhost:8080/v1")
     monkeypatch.setenv("LLM_MODEL", "local")
     monkeypatch.delenv("LLM_API_KEY")

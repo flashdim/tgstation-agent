@@ -15,7 +15,9 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app import diagnostics
 from app.protocol import MAX_PAYLOAD_BYTES, ResetRequest, ResetResponse, TickRequest, TickResponse
 from app.provider import (
+    DEFAULT_BASE_URL,
     DEFAULT_TIMEOUT_SECONDS,
+    GeminiLiveProvider,
     OpenAICompatibleProvider,
     ProviderConfigurationError,
     duration_from_environment,
@@ -203,7 +205,11 @@ def create_service() -> AgentService:
             raise ProviderConfigurationError(
                 "LLM_TIMEOUT_SECONDS must be shorter than LLM_DEADLINE_SECONDS"
             )
-        provider = OpenAICompatibleProvider.from_environment()
+        base_url = os.getenv("LLM_BASE_URL", DEFAULT_BASE_URL)
+        if base_url.rstrip("/") == DEFAULT_BASE_URL.rstrip("/"):
+            provider = GeminiLiveProvider.from_environment()
+        else:
+            provider = OpenAICompatibleProvider.from_environment()
     except ProviderConfigurationError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

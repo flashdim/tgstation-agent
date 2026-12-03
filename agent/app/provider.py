@@ -1,4 +1,4 @@
-"""OpenAI-compatible tool-calling provider."""
+"""Gemini Live and OpenAI-compatible tool-calling providers."""
 
 import asyncio
 import json
@@ -8,9 +8,12 @@ import os
 import time
 from typing import Protocol
 
+from google import genai
+from google.genai.errors import APIError as GeminiAPIError
 from openai import APIError, APITimeoutError, AsyncOpenAI, RateLimitError
 from openai.types.chat import ChatCompletion
 from pydantic import TypeAdapter, ValidationError
+from websockets.exceptions import InvalidStatus
 
 from app import diagnostics
 from app.protocol import MAX_ACTIONS, Action, TickResponse
@@ -18,7 +21,8 @@ from app.protocol import MAX_ACTIONS, Action, TickResponse
 logger = logging.getLogger(__name__)
 _ACTION_ADAPTER = TypeAdapter(Action)
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
-DEFAULT_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_MODEL = "gemini-4-live"
+DEFAULT_FALLBACK_MODEL = "gemini-3.8-live"
 DEFAULT_TIMEOUT_SECONDS = 9.0
 
 
@@ -69,6 +73,200 @@ def _function_tools() -> list[dict[str, object]]:
     return tools
 
 
+_LIVE_SCHEMA_KEYS = {
+    "description", "enum", "format", "items", "maxItems", "maxLength", "maximum",
+    "minItems", "minLength", "minimum", "nullable", "properties", "required", "type",
+}
+_UNSUPPORTED_LIVE_SCHEMA_KEYS = {"$defs", "$ref", "allOf", "anyOf", "oneOf"}
+
+
+def _live_schema(schema: dict) -> dict:
+    unsupported = _UNSUPPORTED_LIVE_SCHEMA_KEYS.intersection(schema)
+    if unsupported:
+        raise ValueError(f"unsupported Live schema keywords: {sorted(unsupported)}")
+    result = {key: value for key, value in schema.items() if key in _LIVE_SCHEMA_KEYS}
+    if "properties" in result:
+        result["properties"] = {
+            name: _live_schema(value) for name, value in result["properties"].items()
+        }
+    if "items" in result:
+        result["items"] = _live_schema(result["items"])
+    return result
+
+
+def _live_function_declarations() -> list[dict]:
+    return [
+        {
+            "name": tool["function"]["name"],
+            "description": tool["function"]["description"],
+            "parameters": _live_schema(tool["function"]["parameters"]),
+        }
+        for tool in _function_tools()
+    ]
+
+
+def _status_code(exc: Exception) -> int | None:
+    if isinstance(exc, GeminiAPIError):
+        value = exc.code
+    elif isinstance(exc, InvalidStatus):
+        value = exc.response.status_code
+    else:
+        return None
+    return value if type(value) is int and 100 <= value <= 599 else None
+
+
+def _validated_live_actions(calls: list) -> list[Action]:
+    if len(calls) > MAX_ACTIONS:
+        raise ProviderError("Live API returned more actions than the protocol allows")
+    actions: list[Action] = []
+    try:
+        for call in calls:
+            action = _ACTION_ADAPTER.validate_python(call.args)
+            if action.type != call.name:
+                raise ProviderError("Live tool name does not match action type")
+            actions.append(action)
+        TickResponse(version=1, tick_id=1, actions=actions)
+    except (ValidationError, AttributeError, TypeError):
+        raise ProviderError("Live API returned invalid tool arguments") from None
+    return actions
+
+
+class GeminiLiveProvider:
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model: str = DEFAULT_MODEL,
+        fallback_model: str | None = DEFAULT_FALLBACK_MODEL,
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    ) -> None:
+        if not (api_key or "").strip():
+            raise ProviderConfigurationError("LLM_API_KEY is required for the default cloud provider")
+        if not model.strip():
+            raise ProviderConfigurationError("LLM_MODEL must be configured")
+        if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+            raise ProviderConfigurationError("LLM_TIMEOUT_SECONDS must be a positive finite number")
+        self.api_key = api_key
+        self.model = model
+        self.fallback_model = (fallback_model or "").strip() or None
+        self.timeout_seconds = timeout_seconds
+
+    @classmethod
+    def from_environment(cls) -> "GeminiLiveProvider":
+        return cls(
+            api_key=os.getenv("LLM_API_KEY", ""),
+            model=os.getenv("LLM_MODEL", DEFAULT_MODEL),
+            fallback_model=os.getenv("LLM_FALLBACK_MODEL", DEFAULT_FALLBACK_MODEL),
+            timeout_seconds=duration_from_environment(
+                "LLM_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS
+            ),
+        )
+
+    async def _complete(self, model: str, messages: list[dict[str, str]]) -> list[Action]:
+        if (
+            len(messages) < 2
+            or messages[0].get("role") != "system"
+            or messages[-1].get("role") != "user"
+            or any(message.get("role") not in {"user", "assistant"} for message in messages[1:])
+        ):
+            raise ProviderError("Invalid conversation messages")
+        history = [
+            {
+                "role": "model" if message["role"] == "assistant" else "user",
+                "parts": [{"text": message["content"]}],
+            }
+            for message in messages[1:-1]
+        ]
+        config = {
+            "response_modalities": ["AUDIO"],
+            "output_audio_transcription": {},
+            "system_instruction": messages[0]["content"],
+            "tools": [{"function_declarations": _live_function_declarations()}],
+        }
+        if history:
+            config["history_config"] = {"initial_history_in_client_content": True}
+        attempt = "primary" if model == self.model else "fallback"
+        started = time.monotonic()
+        diagnostics.emit(
+            "provider.dispatch", direction="outbound", operation="live.connect",
+            attempt=attempt, model=model, messages=messages, tools=config["tools"],
+            extra_secrets=(self.api_key,),
+        )
+        try:
+            client = genai.Client(
+                api_key=self.api_key,
+                enterprise=False,
+                http_options={"api_version": "v1beta", "retry_options": {"attempts": 1}},
+            )
+            async with (
+                client.aio as live_client,
+                live_client.live.connect(model=model, config=config) as session,
+            ):
+                if history:
+                    await session.send_client_content(turns=history, turn_complete=True)
+                await session.send_realtime_input(text=messages[-1]["content"])
+                async for response in session.receive():
+                    if response.tool_call is not None:
+                        calls = response.tool_call.function_calls
+                        if not calls:
+                            raise ProviderError("Live API returned an empty tool call")
+                        actions = _validated_live_actions(calls)
+                        break
+                    if response.server_content and response.server_content.turn_complete:
+                        actions = []
+                        break
+                else:
+                    raise ProviderError("Live API ended without a complete response")
+        except BaseException as exc:
+            outcome = "cancelled" if isinstance(exc, asyncio.CancelledError) else "provider_error"
+            ctx = diagnostics.context.get()
+            if ctx is not None:
+                ctx["provider_outcome"] = outcome
+            diagnostics.emit(
+                "provider.response", direction="inbound", operation="live.connect",
+                attempt=attempt, model=model, outcome=outcome, error_type=type(exc).__name__,
+                status=_status_code(exc) if isinstance(exc, Exception) else None,
+                elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+                extra_secrets=(self.api_key,),
+            )
+            raise
+        diagnostics.emit(
+            "provider.response", direction="inbound", operation="live.connect",
+            attempt=attempt, model=model, outcome="success",
+            elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+            actions=[action.model_dump(mode="json") for action in actions],
+            extra_secrets=(self.api_key,),
+        )
+        return actions
+
+    async def generate(self, messages: list[dict[str, str]]) -> list[Action]:
+        try:
+            async with asyncio.timeout(self.timeout_seconds):
+                try:
+                    return await self._complete(self.model, messages)
+                except Exception as exc:
+                    if (
+                        isinstance(exc, ProviderError)
+                        or _status_code(exc) != 429
+                        or not self.fallback_model
+                        or self.fallback_model == self.model
+                    ):
+                        raise
+                    logger.warning("LLM primary model rate limited; trying configured fallback once")
+                    return await self._complete(self.fallback_model, messages)
+        except TimeoutError:
+            ctx = diagnostics.context.get()
+            if ctx is not None:
+                ctx["provider_outcome"] = "provider_timeout"
+            raise ProviderError("Live API request timed out") from None
+        except ProviderError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - SDK and websocket failures must fail closed.
+            raise ProviderError(
+                f"Live API request failed ({type(exc).__name__}, status={_status_code(exc)})"
+            ) from None
+
+
 class OpenAICompatibleProvider:
     def __init__(
         self,
@@ -101,7 +299,7 @@ class OpenAICompatibleProvider:
     def from_environment(cls) -> "OpenAICompatibleProvider":
         return cls(
             base_url=os.getenv("LLM_BASE_URL", DEFAULT_BASE_URL),
-            model=os.getenv("LLM_MODEL", DEFAULT_MODEL),
+            model=os.getenv("LLM_MODEL", ""),
             api_key=os.getenv("LLM_API_KEY") or None,
             timeout_seconds=duration_from_environment(
                 "LLM_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS

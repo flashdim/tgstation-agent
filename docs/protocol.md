@@ -10,7 +10,8 @@ this file, the schemas, and the matching DM issues.
 - Every request carries `Authorization: Bearer <AGENT_TOKEN>` and `Content-Type: application/json`.
   Missing or wrong token: `401`. The token is never logged.
 - One request in flight at a time (DM lock). The response is the result of that single request; DM polls
-  it with `rustg_http_check_request`. No server push, no websockets.
+  it with `rustg_http_check_request`. No server push or WebSocket is used between DM and the agent.
+  The agent may independently use an outbound WebSocket for Gemini Live inference.
 
 | Endpoint | Request | Response |
 |---|---|---|
@@ -38,12 +39,14 @@ this file, the schemas, and the matching DM issues.
 | `snapshot.entities` | 60 (`truncated: true` if cut) | DM |
 | `laws[].text`, `events[].text`, action `message` fields | 500 chars each | both |
 | `actions` per response | 3 | agent output validation and DM dispatcher |
-| DM request timeout | ~10 s | DM; the agent enforces a 9 s absolute generation deadline |
+| DM request timeout | Configurable, default 10 s | DM; must exceed the agent generation deadline with transport margin |
 
 The 500-character limit applies only to the fields listed above, not every string. Names, jobs,
 channels, area labels and entity state strings have no per-field length limit in v1. Non-null reference
 fields (`ref`, `camera_ref`, `target_ref`, `mob_ref`, `door_ref`) must contain 1–64 characters.
 The request-body byte limit applies to the whole request independently of these field limits.
+The agent defaults to a 9 s provider timeout and a 10 s absolute generation deadline. Configure
+the DM timeout above 10 s with transport margin when using those defaults.
 
 ## Tick request
 
