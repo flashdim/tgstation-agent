@@ -15,9 +15,9 @@ _SENSITIVE_KEY = re.compile(
 )
 _URL = re.compile(r"https?://[^\s\"'<>\\]+", re.IGNORECASE)
 _INLINE_SECRET = re.compile(
-    r"(?i)\b(authorization|proxy-authorization|[\w-]*api[_-]?key|"
-    r"[\w-]*token|password|secret|credential)\s*[:=]\s*"
-    r"(?:bearer\s+)?[^\s,;\"'&}]+"
+    r"""(?i)\b(authorization|proxy-authorization|[\w-]*api[_-]?key|"""
+    r"""[\w-]*token|password|secret|credential)["']?\s*[:=]\s*"""
+    r"""(?:"[^"]*"|'[^']*'|(?:bearer|basic)\s+[^\s,;\"'&}]+|[^\s,;\"'&}]+)"""
 )
 
 

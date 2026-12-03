@@ -62,6 +62,7 @@ See [docs/protocol.md](docs/protocol.md) for the wire protocol and `docs/schema/
 | `LLM_TIMEOUT_SECONDS` | Positive finite request timeout, default `8` |
 | `LLM_DEADLINE_SECONDS` | Positive finite total generation deadline, default `9` |
 | `LLM_FALLBACK_MODEL` | Optional different model on the same endpoint, attempted once after HTTP 429 |
+| `LLM_DIAGNOSTICS` | Application diagnostics: `on` (default), or `off`, `false`, or `0` to disable |
 
 The agent currently uses OpenAI-compatible chat completions with tool calling. Ollama, vLLM,
 llama.cpp server and compatible hosted APIs can be configured through `LLM_BASE_URL`, `LLM_MODEL`
@@ -77,6 +78,32 @@ upstream messages. Do not enable HTTP debug logging with production credentials.
 Each round ID has isolated, in-memory conversation context, retaining at most 12 request/response
 turns. `/reset` clears one round when given a `round_id`, or all rounds when omitted. Context is lost
 when the container restarts; durable summaries are tracked separately in issue #5.
+
+## Diagnostics and privacy
+
+The agent writes JSON diagnostic records to container stdout by default. To inspect recent local logs:
+
+```bash
+docker compose logs --tail=100 tgstation-agent
+docker compose logs -f tgstation-agent
+```
+
+Match `request_id` across `http.request`, `provider.dispatch`, `provider.response`,
+`generation.result`, and `http.response` records. The request and response include round/tick IDs
+when available; dispatches include messages, tool definitions, model and primary/fallback attempt;
+results include validated actions and elapsed time. `provider_timeout`, `generation_deadline`, and
+`provider_error` explain empty actions on an HTTP 200 response; `success` with empty actions means
+the model returned no actions. Error records omit upstream error text. Container access logs are
+disabled, including routine `/health` polls.
+
+Records are sanitized for configured credentials, sensitive fields, and URL userinfo and query
+strings. Oversized records include a `truncated` marker and a partial preview. Redaction is
+defense-in-depth, not a guarantee that arbitrary sensitive player content will be recognized.
+Prompts and responses can contain player speech and station observations. Restrict log access,
+use appropriate retention/rotation for the Docker logging driver, and review or remove sensitive
+content before sharing logs. Set `LLM_DIAGNOSTICS=off` and recreate the container to disable these
+verbose application records; ordinary warnings remain. Never enable raw OpenAI/httpx debug logging,
+which can bypass the application sanitizer.
 
 ## Optional local llama.cpp
 

@@ -112,10 +112,13 @@ def test_nested_sensitive_fields_and_bounded_output(monkeypatch, capsys):
             "nested": {"Authorization": "Bearer " + TOKEN, "X-API-Key": "other-key"},
             "encoded": json.dumps({"proxy-authorization": "other-auth", "message": KEY}),
             "url": "https://" + "username:pass@" + "example.com/path?credential=unknown",
+            "text": 'embedded {"Authorization": "Bearer ' + "another-secret" + '"}',
         },
     )
     output = capsys.readouterr().out
-    for secret in (KEY, TOKEN, "other-key", "other-auth", "username", "pass", "unknown"):
+    for secret in (
+        KEY, TOKEN, "other-key", "other-auth", "username", "pass", "unknown", "another-secret"
+    ):
         assert secret not in output
     assert "[REDACTED]" in output
     diagnostics.emit("large", body="x" * 100000)
