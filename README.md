@@ -130,6 +130,12 @@ passed its three synthetic `/tick` cases on commit `2dbe04ff0e1e75b964bbc5cd90a9
 with 9s/10s budgets and a configured fallback. That is a different environment and does not establish
 which model served each request, production reliability, or in-game readiness.
 
+On the PR branch, a later [Live provider probe](https://github.com/flashdim/tgstation-agent/actions/runs/47204664237)
+exercised each requested Live model independently with fallback disabled. Each returned validated
+radio actions for six synthetic ticks across three two-tick rounds under 9s/10s budgets. These are
+small CI samples, not a diagnosis of the original chat 503 or evidence of in-game reliability.
+The Live migration remains part of the PR until merged and deployed.
+
 Before changing models or retry behavior, collect a bounded sample with the operator:
 
 1. Record the deployed commit and image digest, plus the *effective* container endpoint (only after
