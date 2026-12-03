@@ -43,7 +43,7 @@ class BodySizeLimitMiddleware:
         if content_length:
             try:
                 if int(content_length) > self.max_bytes:
-                    await self._reject(send)
+                    await self._reject(scope, send, body_bytes=int(content_length))
                     return
             except ValueError:
                 pass
@@ -56,7 +56,9 @@ class BodySizeLimitMiddleware:
             if message["type"] == "http.request":
                 body.extend(message.get("body", b""))
                 if len(body) > self.max_bytes:
-                    await self._reject(send)
+                    body_bytes = len(body)
+                    body.clear()
+                    await self._reject(scope, send, body_bytes=body_bytes)
                     return
                 if not message.get("more_body", False):
                     break
@@ -120,19 +122,47 @@ class BodySizeLimitMiddleware:
             )
             diagnostics.context.reset(token)
 
-    async def _reject(self, send: Send) -> None:
+    async def _reject(self, scope: Scope, send: Send, *, body_bytes: int) -> None:
         body = b'{"detail":"request body too large"}'
-        await send(
-            {
-                "type": "http.response.start",
-                "status": 413,
-                "headers": [
-                    (b"content-type", b"application/json"),
-                    (b"content-length", str(len(body)).encode("ascii")),
-                ],
-            }
-        )
-        await send({"type": "http.response.body", "body": body})
+        trace = scope["method"] == "POST" and scope["path"] in {"/tick", "/reset"}
+        context_token = None
+        started = time.monotonic()
+        if trace:
+            context_token = diagnostics.context.set(
+                {"request_id": uuid.uuid4().hex, "round_id": None, "tick_id": None}
+            )
+            diagnostics.emit(
+                "http.request",
+                direction="inbound",
+                route=scope["path"],
+                body="[request body omitted: too large]",
+                body_bytes=body_bytes,
+            )
+        try:
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 413,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(body)).encode("ascii")),
+                    ],
+                }
+            )
+            await send({"type": "http.response.body", "body": body})
+            if trace:
+                diagnostics.emit(
+                    "http.response",
+                    direction="outbound",
+                    route=scope["path"],
+                    status=413,
+                    elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+                    outcome="payload_too_large",
+                    body={"detail": "request body too large"},
+                )
+        finally:
+            if context_token is not None:
+                diagnostics.context.reset(context_token)
 
 
 app.add_middleware(BodySizeLimitMiddleware, max_bytes=MAX_PAYLOAD_BYTES)

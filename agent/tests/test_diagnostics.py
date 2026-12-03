@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 from unittest.mock import AsyncMock
 
 import httpx
@@ -9,7 +10,8 @@ from openai import APITimeoutError, RateLimitError
 from openai.types.chat import ChatCompletion
 
 from app import diagnostics
-from app.main import app
+from app.main import BodySizeLimitMiddleware, app
+from app.protocol import TickRequest
 from app.provider import OpenAICompatibleProvider
 from app.service import AgentService, SessionStore
 
@@ -147,6 +149,92 @@ def test_escaped_secrets_and_ordinary_bracketed_text(monkeypatch, capsys):
     assert "[REDACTED]" in record["prompt"]
     assert record["messages"] == ["[Common] Engine room needs help", "{station} is on fire"]
     assert record["escaped"] == "[embedded escaped sensitive data omitted]"
+
+
+def test_url_credentials_with_apostrophes_and_linear_sensitive_key_scan():
+    url = "https://" + "username:alpha" + "'omega@" + "example.com/path"
+    safe = diagnostics.sanitize({"url": url})
+    assert "username" not in json.dumps(safe)
+    assert "alpha" not in json.dumps(safe)
+    assert "omega" not in json.dumps(safe)
+    assert safe["url"].startswith("https://[REDACTED]@example.com/")
+
+    text = "a-" * 12_000
+    started = time.perf_counter()
+    assert diagnostics.sanitize(text) == text
+    assert time.perf_counter() - started < 1
+
+
+def test_html_escaped_crew_message_credentials_are_redacted():
+    payload = TickRequest.model_validate(
+        {
+            **TICK,
+            "events": [{
+                **TICK["events"][0],
+                "text": json.dumps(
+                    {"Authorization": "Bearer " + "header" + "-sentinel"}
+                ),
+            }],
+        }
+    )
+    message = AgentService(None)._user_message(payload)
+    safe = diagnostics.sanitize({"messages": [{"content": message}]})
+
+    assert "header" + "-sentinel" not in json.dumps(safe)
+    assert "[REDACTED]" in json.dumps(safe)
+
+
+def test_deeply_nested_round_id_does_not_break_reset(monkeypatch, capsys):
+    monkeypatch.setenv("AGENT_TOKEN", TOKEN)
+    round_id = "[" * 600 + "0" + "]" * 600
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/reset",
+            json={"version": 1, "round_id": round_id},
+            headers={"Authorization": "Bearer " + TOKEN},
+        )
+
+    assert response.status_code == 200
+    logs = records(capsys)
+    assert "[maximum diagnostic depth exceeded]" in json.dumps(logs)
+
+
+@pytest.mark.parametrize("content_length_header", [True, False])
+def test_oversized_request_rejections_are_traced_without_body(
+    capsys, content_length_header
+):
+    middleware = BodySizeLimitMiddleware(app=None, max_bytes=16)
+    oversized_body = b"oversized-body-secret" + b"x" * 32
+    headers = (
+        [(b"content-length", str(len(oversized_body)).encode("ascii"))]
+        if content_length_header
+        else []
+    )
+    messages = [{"type": "http.request", "body": oversized_body, "more_body": False}]
+    sent = []
+
+    async def receive():
+        return messages.pop(0)
+
+    async def send(message):
+        sent.append(message)
+
+    asyncio.run(
+        middleware(
+            {"type": "http", "method": "POST", "path": "/tick", "headers": headers},
+            receive,
+            send,
+        )
+    )
+
+    logs = records(capsys)
+    assert [record["event"] for record in logs] == ["http.request", "http.response"]
+    assert logs[0]["body"] == "[request body omitted: too large]"
+    assert logs[1]["status"] == 413
+    assert logs[1]["outcome"] == "payload_too_large"
+    assert "oversized-body-secret" not in json.dumps(logs)
+    assert sent[0]["status"] == 413
 
 
 @pytest.mark.parametrize("failure", ["timeout", "deadline", "fallback"])

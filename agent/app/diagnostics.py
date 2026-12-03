@@ -9,20 +9,22 @@ from urllib.parse import quote, quote_plus, urlsplit, urlunsplit
 
 context: contextvars.ContextVar[dict | None] = contextvars.ContextVar("diagnostics", default=None)
 MAX_RECORD_CHARS = 32768
+MAX_DEPTH = 64
 REDACTED = "[REDACTED]"
 _SENSITIVE_KEY = re.compile(
     r"authorization|api[_-]?key|token|password|passwd|secret|credential", re.IGNORECASE
 )
-_URL = re.compile(r"https?://[^\s\"'<>\\]+", re.IGNORECASE)
+_SECRET_FIELD = (
+    r"[\w-]*(?:authorization|api[_-]?key|token|password|passwd|secret|credential)"
+)
+_URL = re.compile(r"https?://[^\s\"<>\\]+", re.IGNORECASE)
 _INLINE_SECRET = re.compile(
-    r"""(?i)\b(authorization|proxy-authorization|[\w-]*api[_-]?key|"""
-    r"""[\w-]*token|password|secret|credential)["']?\s*[:=]\s*"""
+    rf"""(?i)(?<![\w-])({_SECRET_FIELD})["']?\s*[:=]\s*"""
     r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"""
     r"""(?:bearer|basic)\s+[^\s,;\"'&}]+|[^\s,;\"'&}]+)"""
 )
 _ESCAPED_SENSITIVE_FIELD = re.compile(
-    r"""(?i)\\["'](?:authorization|proxy-authorization|[\w-]*api[_-]?key|"""
-    r"""[\w-]*token|password|secret|credential)\\["']\s*:"""
+    rf"""(?i)\\["']({_SECRET_FIELD})\\["']\s*:"""
 )
 
 
@@ -49,14 +51,18 @@ def sanitize(value: object, extra_secrets: tuple[str, ...] = ()) -> object:
                 variants.add(json.dumps(form, ensure_ascii=True)[1:-1])
                 variants.add(json.dumps(form, ensure_ascii=False)[1:-1])
 
-    def clean(item: object) -> object:
+    def clean(item: object, depth: int = 0) -> object:
+        if depth > MAX_DEPTH:
+            return "[maximum diagnostic depth exceeded]"
         if isinstance(item, dict):
             return {
-                clean(str(key)): REDACTED if _SENSITIVE_KEY.search(str(key)) else clean(val)
+                clean(str(key), depth + 1): REDACTED
+                if _SENSITIVE_KEY.search(str(key))
+                else clean(val, depth + 1)
                 for key, val in item.items()
             }
         if isinstance(item, (list, tuple)):
-            return [clean(val) for val in item]
+            return [clean(val, depth + 1) for val in item]
         if isinstance(item, str):
             # Prompts and tool arguments often contain JSON encoded inside a string.
             if item.lstrip().startswith(("{", "[")):
@@ -66,10 +72,13 @@ def sanitize(value: object, extra_secrets: tuple[str, ...] = ()) -> object:
                     pass
                 else:
                     if isinstance(nested, (dict, list)):
-                        return json.dumps(clean(nested), ensure_ascii=True, separators=(",", ":"))
+                        return json.dumps(
+                            clean(nested, depth + 1), ensure_ascii=True, separators=(",", ":")
+                        )
             text = item
             for secret in sorted(variants, key=len, reverse=True):
                 text = text.replace(secret, REDACTED)
+            text = html.unescape(text)
             text = _URL.sub(_sanitize_url, text)
             if _ESCAPED_SENSITIVE_FIELD.search(text):
                 return "[embedded escaped sensitive data omitted]"
