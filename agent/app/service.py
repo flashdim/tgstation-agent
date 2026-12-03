@@ -14,7 +14,7 @@ from app.provider import ActionProvider, ProviderError
 logger = logging.getLogger(__name__)
 
 MAX_HISTORY_TURNS = 12
-GENERATION_DEADLINE_SECONDS = 9.0
+GENERATION_DEADLINE_SECONDS = 10.0
 CREW_EVENT_TYPES = {"radio": "crew_radio", "speech": "crew_speech"}
 
 

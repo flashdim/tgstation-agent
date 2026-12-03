@@ -15,6 +15,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app import diagnostics
 from app.protocol import MAX_PAYLOAD_BYTES, ResetRequest, ResetResponse, TickRequest, TickResponse
 from app.provider import (
+    DEFAULT_TIMEOUT_SECONDS,
     OpenAICompatibleProvider,
     ProviderConfigurationError,
     duration_from_environment,
@@ -197,7 +198,7 @@ async def require_agent_token(
 def create_service() -> AgentService:
     try:
         deadline = duration_from_environment("LLM_DEADLINE_SECONDS", GENERATION_DEADLINE_SECONDS)
-        timeout = duration_from_environment("LLM_TIMEOUT_SECONDS", 8.0)
+        timeout = duration_from_environment("LLM_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS)
         if timeout >= deadline:
             raise ProviderConfigurationError(
                 "LLM_TIMEOUT_SECONDS must be shorter than LLM_DEADLINE_SECONDS"

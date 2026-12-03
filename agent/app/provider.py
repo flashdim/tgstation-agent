@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 _ACTION_ADAPTER = TypeAdapter(Action)
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_TIMEOUT_SECONDS = 9.0
 
 
 class ProviderError(Exception):
@@ -75,7 +76,7 @@ class OpenAICompatibleProvider:
         base_url: str,
         model: str,
         api_key: str | None = None,
-        timeout_seconds: float = 8.0,
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         fallback_model: str | None = None,
     ) -> None:
         if not model.strip():
@@ -102,7 +103,9 @@ class OpenAICompatibleProvider:
             base_url=os.getenv("LLM_BASE_URL", DEFAULT_BASE_URL),
             model=os.getenv("LLM_MODEL", DEFAULT_MODEL),
             api_key=os.getenv("LLM_API_KEY") or None,
-            timeout_seconds=duration_from_environment("LLM_TIMEOUT_SECONDS", 8.0),
+            timeout_seconds=duration_from_environment(
+                "LLM_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS
+            ),
             fallback_model=os.getenv("LLM_FALLBACK_MODEL") or None,
         )
 

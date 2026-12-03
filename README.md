@@ -59,8 +59,8 @@ See [docs/protocol.md](docs/protocol.md) for the wire protocol and `docs/schema/
 | `LLM_BASE_URL` | OpenAI-compatible endpoint; defaults to Gemini |
 | `LLM_MODEL` | Model name; defaults to `gemini-3.5-flash-lite` |
 | `LLM_API_KEY` | Required for the default cloud provider; optional for unauthenticated local servers |
-| `LLM_TIMEOUT_SECONDS` | Positive finite request timeout, default `8` |
-| `LLM_DEADLINE_SECONDS` | Positive finite total generation deadline, default `9` |
+| `LLM_TIMEOUT_SECONDS` | Positive finite request timeout, default `9` |
+| `LLM_DEADLINE_SECONDS` | Positive finite total generation deadline, default `10` |
 | `LLM_FALLBACK_MODEL` | Optional different model on the same endpoint, attempted once after HTTP 429 |
 | `LLM_DIAGNOSTICS` | Application diagnostics: `on` (default), or `off`, `false`, or `0` to disable |
 
@@ -69,7 +69,8 @@ llama.cpp server and compatible hosted APIs can be configured through `LLM_BASE_
 and `LLM_API_KEY`. Choose a model that supports function/tool calling. The model endpoint must be
 reachable from the container.
 
-Keep **provider timeout < agent deadline < DM `AI_AGENT_TIMEOUT_SECONDS`** (default `10`).
+Keep **provider timeout < agent deadline < DM `AI_AGENT_TIMEOUT_SECONDS`**. With the agent defaults
+of 9s/10s, configure the game timeout to greater than 10s (its current default is 10s).
 Fallback shares the original deadline, not a fresh generation budget. It is not a switch to a local
 server, and may also be rate limited. Provider errors log only exception type/status, not arbitrary
 upstream messages. Do not enable HTTP debug logging with production credentials.
@@ -180,7 +181,7 @@ cd agent
 TGAGENT_LIVE_LLM=1 pytest -q -s --log-cli-level=WARNING tests/test_live_llm.py
 ```
 
-The tests do not load `.env` automatically. With no timeout overrides they use production 8s/9s
+The tests do not load `.env` automatically. With no timeout overrides they use production 9s/10s
 budgets; slower isolated CPU runs must explicitly export their longer values.
 The **LLM integration probes** workflow validates cloud/CPU/GPU Compose configurations, downloads and
 cache failures. It starts CPU models through the actual Compose profile and separately probes Gemini
