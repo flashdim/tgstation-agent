@@ -25,8 +25,7 @@ jobs:
         include:
           - alias: gemma3-4b
             experimental: true
-            # Empty sha256 skips verification; pin it from the "model sha256" output.
-            sha256: ""
+            sha256: 882e8d2db44dc554fb0ea5077cb7e4bc49e7342a1f0da57901c0802ea21a0863
             url: https://huggingface.co/ggml-org/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q4_K_M.gguf
           - alias: gemma4-e2b
             experimental: true
