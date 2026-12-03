@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app, create_service
 from app.protocol import TickResponse
+from app.provider import OpenAICompatibleProvider
 from app.service import SessionStore
 
 pytestmark = pytest.mark.skipif(
@@ -42,13 +43,20 @@ def test_real_model_returns_radio_action(monkeypatch, attempt):
     }
     try:
         with TestClient(app) as client:
-            started = time.monotonic()
-            response = client.post(
-                "/tick",
-                json=payload,
-                headers={"Authorization": "Bearer local-integration-test"},
-            )
-            elapsed = time.monotonic() - started
+            provider = create_service().provider
+            assert isinstance(provider, OpenAICompatibleProvider)
+            try:
+                started = time.monotonic()
+                response = client.post(
+                    "/tick",
+                    json=payload,
+                    headers={"Authorization": "Bearer local-integration-test"},
+                )
+                elapsed = time.monotonic() - started
+            finally:
+                # Close pooled connections before TestClient shuts down their event loop.
+                assert client.portal is not None
+                client.portal.call(provider.client.close)
         print(f"model tick {attempt}: {elapsed:.3f}s")
         response.raise_for_status()
         tick = TickResponse.model_validate(response.json())
