@@ -1,0 +1,68 @@
+name: Local LLM probe
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/local-llm-probe.yml
+      - agent/tests/test_live_llm.py
+      - agent/app/provider.py
+      - agent/app/service.py
+      - agent/app/protocol.py
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MODEL_SHA256: 74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db
+      MODEL_URL: https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/6dd44a1fb35d11b5d1b28902876ce3cc9e882d0e/qwen2.5-0.5b-instruct-q4_k_m.gguf
+      LLM_BASE_URL: http://127.0.0.1:8081/v1
+      LLM_MODEL: qwen25-05b
+      TGAGENT_LIVE_LLM: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install agent dependencies
+        run: pip install -r agent/requirements-dev.txt
+      - name: Cache pinned model
+        uses: actions/cache@v4
+        with:
+          path: .cache/local-llm
+          key: local-llm-qwen25-05b-${{ env.MODEL_SHA256 }}
+      - name: Download and verify model
+        run: |
+          mkdir -p .cache/local-llm
+          model=.cache/local-llm/model.gguf
+          if [ ! -f "$model" ]; then
+            curl --fail --location --retry 3 --max-time 300 "$MODEL_URL" -o "$model"
+          fi
+          echo "$MODEL_SHA256  $model" | sha256sum --check
+      - name: Start CPU model server
+        run: |
+          docker run -d --name local-llm-probe \
+            --cpus=3 --memory=4g \
+            -p 127.0.0.1:8081:8080 \
+            -v "$PWD/.cache/local-llm:/models:ro" \
+            ghcr.io/ggml-org/llama.cpp:server@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373 \
+            -m /models/model.gguf --alias "$LLM_MODEL" --jinja \
+            --host 0.0.0.0 --port 8080 --ctx-size 8192 --parallel 1 --threads 3
+          for _ in $(seq 1 120); do
+            if curl -fsS http://127.0.0.1:8081/health >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs local-llm-probe
+          exit 1
+      - name: Probe actual agent tool calls
+        working-directory: agent
+        run: pytest -q -s tests/test_live_llm.py
+      - name: Show model server logs on failure
+        if: failure()
+        run: docker logs local-llm-probe || true
