@@ -6,7 +6,7 @@ from copy import deepcopy
 import pytest
 from fastapi.testclient import TestClient
 
-from app.main import BodySizeLimitMiddleware, app
+from app.main import BodySizeLimitMiddleware, app, create_service
 from app.protocol import TickRequest
 from app.service import AgentService, SessionStore
 
@@ -283,3 +283,81 @@ def test_tick_returns_no_actions_and_logs_provider_errors(client, monkeypatch):
 
     assert response.status_code == 200
     assert response.json() == {"version": 1, "tick_id": 1, "actions": []}
+
+
+@pytest.mark.parametrize("name", ["LLM_TIMEOUT_SECONDS", "LLM_DEADLINE_SECONDS"])
+@pytest.mark.parametrize("value", ["invalid", "nan", "inf", "0", "-1"])
+def test_invalid_duration_configuration_returns_503(monkeypatch, name, value):
+    monkeypatch.setenv("AGENT_TOKEN", TOKEN)
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "8")
+    monkeypatch.setenv("LLM_DEADLINE_SECONDS", "9")
+    monkeypatch.setenv(name, value)
+    create_service.cache_clear()
+    try:
+        with TestClient(app) as test_client:
+            response = test_client.post(
+                "/tick", json=TICK, headers={"Authorization": f"Bearer {TOKEN}"}
+            )
+        assert response.status_code == 503
+        assert name in response.json()["detail"]
+    finally:
+        create_service.cache_clear()
+
+
+def test_request_timeout_must_be_less_than_generation_deadline(monkeypatch):
+    monkeypatch.setenv("AGENT_TOKEN", TOKEN)
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "9")
+    monkeypatch.setenv("LLM_DEADLINE_SECONDS", "9")
+    create_service.cache_clear()
+    try:
+        with TestClient(app) as test_client:
+            response = test_client.post(
+                "/tick", json=TICK, headers={"Authorization": f"Bearer {TOKEN}"}
+            )
+        assert response.status_code == 503
+        assert "shorter than" in response.json()["detail"]
+    finally:
+        create_service.cache_clear()
+
+
+def test_fallback_is_cancelled_at_original_generation_deadline(caplog):
+    from unittest.mock import AsyncMock
+
+    import httpx
+    from openai import RateLimitError
+
+    from app.provider import OpenAICompatibleProvider
+
+    async def exercise():
+        request = httpx.Request("POST", "http://localhost")
+        rate_limit = RateLimitError(
+            "sensitive upstream message",
+            response=httpx.Response(429, request=request),
+            body=None,
+        )
+        fallback_cancelled = asyncio.Event()
+
+        async def complete(**kwargs):
+            if kwargs["model"] == "primary":
+                raise rate_limit
+            try:
+                await asyncio.sleep(10)
+            finally:
+                fallback_cancelled.set()
+
+        provider = OpenAICompatibleProvider(
+            base_url="http://localhost/v1", model="primary", fallback_model="backup"
+        )
+        provider.client.chat.completions.create = AsyncMock(side_effect=complete)
+        service = AgentService(provider, generation_deadline_seconds=0.05)
+        sessions = SessionStore()
+        with caplog.at_level(logging.WARNING):
+            response = await service.process_tick(TickRequest.model_validate(TICK), sessions)
+        assert response.actions == []
+        assert fallback_cancelled.is_set()
+        assert provider.client.chat.completions.create.await_count == 2
+        assert not sessions.get("round-a").lock.locked()
+        assert "trying configured fallback once" in caplog.text
+        assert "sensitive upstream message" not in caplog.text
+
+    asyncio.run(exercise())

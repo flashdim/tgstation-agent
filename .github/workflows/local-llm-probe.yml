@@ -1,4 +1,4 @@
-name: Local LLM probe
+name: LLM integration probes
 
 on:
   workflow_dispatch:
@@ -7,13 +7,68 @@ on:
       - .github/workflows/local-llm-probe.yml
       - agent/tests/test_live_llm.py
       - agent/app/provider.py
+      - agent/app/main.py
       - agent/app/service.py
       - agent/app/protocol.py
+      - compose*.yaml
+      - .env.example
+      - tools/download-local-model.sh
 
 permissions:
   contents: read
 
 jobs:
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate cloud default and optional local profiles
+        run: |
+          set -eu
+          cp .env.example .env
+          test "$(docker compose config --services)" = tgstation-agent
+          docker compose config --format json > /tmp/cloud.json
+          docker compose --profile local-llm config --format json > /tmp/local.json
+          docker compose -f compose.yaml -f compose.vulkan.yaml --profile local-llm config --quiet
+          docker compose -f compose.yaml -f compose.cuda.yaml --profile local-llm config --quiet
+          python - <<'PY'
+          import json
+          cloud = json.load(open("/tmp/cloud.json"))["services"]["tgstation-agent"]
+          assert cloud["environment"]["LLM_BASE_URL"].startswith("https://")
+          assert cloud["environment"]["LLM_MODEL"]
+          local = json.load(open("/tmp/local.json"))["services"]["tgstation-agent-llm"]
+          assert not local.get("ports"), "Do not publish the inference server"
+          assert not local.get("devices"), "CPU profile must not require GPU hardware"
+          assert any(v["target"] == "/models" and v["read_only"] for v in local["volumes"])
+          PY
+      - name: Verify model download failures are explicit
+        run: |
+          set -eu
+          test_dir=$(mktemp -d)
+          printf 'small test artifact' > "$test_dir/source"
+          checksum=$(sha256sum "$test_dir/source" | cut -d' ' -f1)
+          MODEL_URL="file://$test_dir/source" MODEL_SHA256="$checksum" \
+            MODEL_DIRECTORY="$test_dir/models" sh tools/download-local-model.sh
+          MODEL_URL="file://$test_dir/source" MODEL_SHA256="$checksum" \
+            MODEL_DIRECTORY="$test_dir/models" sh tools/download-local-model.sh
+          printf 'corrupted' > "$test_dir/models/model.gguf"
+          if MODEL_SHA256="$checksum" MODEL_DIRECTORY="$test_dir/models" sh tools/download-local-model.sh; then
+            echo "::error::Corrupt cached model was accepted"
+            exit 1
+          fi
+          if MODEL_URL="file://$test_dir/missing" MODEL_DIRECTORY="$test_dir/failed" \
+            sh tools/download-local-model.sh; then
+            echo "::error::Failed download was accepted"
+            exit 1
+          fi
+          test ! -f "$test_dir/failed/model.gguf"
+          if MODEL_URL="file://$test_dir/source" MODEL_SHA256="$(printf '%064d' 0)" \
+            MODEL_DIRECTORY="$test_dir/mismatch" sh tools/download-local-model.sh; then
+            echo "::error::Downloaded checksum mismatch was accepted"
+            exit 1
+          fi
+          test ! -f "$test_dir/mismatch/model.gguf"
+
   probe:
     name: probe (${{ matrix.alias }})
     runs-on: ubuntu-latest
@@ -37,6 +92,9 @@ jobs:
       LLM_BASE_URL: http://127.0.0.1:8081/v1
       LLM_MODEL: ${{ matrix.alias }}
       TGAGENT_LIVE_LLM: "1"
+      LLM_LOCAL_ALIAS: ${{ matrix.alias }}
+      LLM_TIMEOUT_SECONDS: "180"
+      LLM_DEADLINE_SECONDS: "185"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -48,30 +106,18 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache/local-llm
-          key: local-llm-${{ matrix.alias }}-q4km-v1
+          key: local-llm-${{ matrix.alias }}-${{ matrix.sha256 }}
       - name: Download and verify model
         run: |
-          mkdir -p .cache/local-llm
-          model=.cache/local-llm/model.gguf
-          if [ ! -f "$model" ]; then
-            curl --fail --location --retry 3 --max-time 540 "$MODEL_URL" -o "$model"
-          fi
-          actual=$(sha256sum "$model" | cut -d' ' -f1)
-          echo "model sha256: $actual"
-          if [ -n "$MODEL_SHA256" ]; then
-            echo "$MODEL_SHA256  $model" | sha256sum --check
-          else
-            echo "::warning::MODEL_SHA256 is not pinned; set it to $actual"
-          fi
+          set -eu
+          MODEL_DIRECTORY=.cache/local-llm sh tools/download-local-model.sh
+          ln -s .cache/local-llm models
+          cp .env.example .env
       - name: Start CPU model server
         run: |
-          docker run -d --name local-llm-probe \
-            --cpus=4 --memory=6g \
+          docker compose --profile local-llm run -d --no-deps --name local-llm-probe \
             -p 127.0.0.1:8081:8080 \
-            -v "$PWD/.cache/local-llm:/models:ro" \
-            ghcr.io/ggml-org/llama.cpp:server@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373 \
-            -m /models/model.gguf --alias "$LLM_MODEL" --jinja \
-            --host 0.0.0.0 --port 8080 --ctx-size 8192 --parallel 1 --threads 4
+            tgstation-agent-llm
           for _ in $(seq 1 240); do
             if curl -fsS http://127.0.0.1:8081/health >/dev/null; then
               exit 0
@@ -81,11 +127,19 @@ jobs:
           docker logs local-llm-probe
           exit 1
       - name: Probe actual agent tool calls
+        id: probe
         working-directory: agent
         run: pytest -q -s tests/test_live_llm.py
       - name: Show model server logs on failure
         if: failure()
         run: docker logs local-llm-probe || true
+      - name: Record experimental result
+        if: always()
+        run: |
+          echo 'CPU model ${{ matrix.alias }}: ${{ steps.probe.outcome }} (180s/185s experimental budget, not production readiness).' >> "$GITHUB_STEP_SUMMARY"
+      - name: Stop probe server
+        if: always()
+        run: docker rm -f local-llm-probe || true
 
   probe-gemini:
     # Free-tier hosted model; rate limits or outages must not block merges.
@@ -98,6 +152,8 @@ jobs:
       LLM_FALLBACK_MODEL: gemini-3.1-flash-lite
       LLM_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       TGAGENT_LIVE_LLM: "1"
+      LLM_TIMEOUT_SECONDS: "8"
+      LLM_DEADLINE_SECONDS: "9"
     steps:
       - name: Check for API key
         id: key
@@ -117,6 +173,11 @@ jobs:
         if: steps.key.outputs.present == 'true'
         run: pip install -r agent/requirements-dev.txt
       - name: Probe actual agent tool calls
+        id: probe
         if: steps.key.outputs.present == 'true'
         working-directory: agent
-        run: pytest -q -s tests/test_live_llm.py
+        run: pytest -q -s --log-cli-level=WARNING tests/test_live_llm.py
+      - name: Record hosted result
+        if: always()
+        run: |
+          echo 'Cloud probe: ${{ steps.probe.outcome }} (production 8s/9s budget; skipped if no key). Rate-limit fallback use is reported in test logs.' >> "$GITHUB_STEP_SUMMARY"

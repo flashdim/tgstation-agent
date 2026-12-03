@@ -7,25 +7,35 @@ rounds, so human players can interact with it.
 
 ```text
 tgstation (DM)  --rustg async HTTP POST /tick-->  tgstation-agent (FastAPI)  -->  LLM
-SSllm_ai        <--JSON actions (polled)--------                                 (Ollama/vLLM/cloud)
+SSai_agent     <--JSON actions (polled)--------                                 (cloud / optional local)
 ```
 
 BYOND only makes outbound requests, so no inbound ports are opened on the game server.
 
 1. **Buffer** (DM): radio messages, alerts and law changes are queued on the AI mob.
-2. **Tick** (DM -> agent): `SSllm_ai` sends laws, camera location and events, with a single in-flight request.
+2. **Tick** (DM -> agent): `SSai_agent` sends laws, camera location and events, with a single in-flight request.
 3. **Inference** (agent): history is updated and the LLM is called with tool calling / structured output.
 4. **Execute** (agent -> DM): the polled response is validated in DM and dispatched to AI procs.
 
-## Quick start
+## Quick start (cloud API)
+
+The default provider is Gemini's OpenAI-compatible API with `gemini-3.5-flash-lite`.
+Obtain an API key from the provider and set `LLM_API_KEY` in `.env`, along with a random
+`AGENT_TOKEN` shared with the game server. Provider access, billing and rate limits depend on your account.
+Do not commit either credential. Cloud inference sends the tick's laws and observations to that provider.
 
 ```bash
-cp .env.example .env   # set AGENT_TOKEN and LLM_MODEL
-docker compose up --build
-curl http://localhost:8000/health   # only if you publish the port
+cp .env.example .env
+# Edit .env BEFORE starting: set AGENT_TOKEN and LLM_API_KEY.
+docker compose up -d --build
+docker compose ps
 ```
 
 The service is only exposed on the compose network (`http://tgstation-agent:8000`).
+No local model container starts by default. Existing `.env` files are not changed automatically:
+set `LLM_BASE_URL`, `LLM_MODEL` and `LLM_API_KEY` explicitly to migrate, or retain your existing provider.
+After editing `.env`, run `docker compose up -d --force-recreate tgstation-agent`.
+BYOND still connects only to the agent; it never contacts the cloud provider directly.
 
 ## Images
 
@@ -45,20 +55,113 @@ See [docs/protocol.md](docs/protocol.md) for the wire protocol and `docs/schema/
 
 | Variable | Purpose |
 |---|---|
-| `AGENT_TOKEN` | Shared bearer token; must match the tgstation config |
-| `LLM_BASE_URL` | OpenAI-compatible LLM endpoint |
-| `LLM_MODEL` | Required model name exposed by the endpoint |
-| `LLM_API_KEY` | API key, if required |
+| `AGENT_TOKEN` | Shared bearer token; must match the game server's environment |
+| `LLM_BASE_URL` | OpenAI-compatible endpoint; defaults to Gemini |
+| `LLM_MODEL` | Model name; defaults to `gemini-3.5-flash-lite` |
+| `LLM_API_KEY` | Required for the default cloud provider; optional for unauthenticated local servers |
+| `LLM_TIMEOUT_SECONDS` | Positive finite request timeout, default `8` |
+| `LLM_DEADLINE_SECONDS` | Positive finite total generation deadline, default `9` |
+| `LLM_FALLBACK_MODEL` | Optional different model on the same endpoint, attempted once after HTTP 429 |
 
 The agent currently uses OpenAI-compatible chat completions with tool calling. Ollama, vLLM,
 llama.cpp server and compatible hosted APIs can be configured through `LLM_BASE_URL`, `LLM_MODEL`
 and `LLM_API_KEY`. Choose a model that supports function/tool calling. The model endpoint must be
 reachable from the container.
 
+Keep **provider timeout < agent deadline < DM `AI_AGENT_TIMEOUT_SECONDS`** (default `10`).
+Fallback shares the original deadline, not a fresh generation budget. It is not a switch to a local
+server, and may also be rate limited. Provider errors log only exception type/status, not arbitrary
+upstream messages. Do not enable HTTP debug logging with production credentials.
+
 `POST /tick` and `POST /reset` require `Authorization: Bearer $AGENT_TOKEN`; `GET /health` is public.
 Each round ID has isolated, in-memory conversation context, retaining at most 12 request/response
 turns. `/reset` clears one round when given a `round_id`, or all rounds when omitted. Context is lost
 when the container restarts; durable summaries are tracked separately in issue #5.
+
+## Optional local llama.cpp
+
+The `local-llm` profile uses a pinned CPU image and a persistent, read-only `./models` mount.
+Download the default **Qwen3-4B-Instruct-2507 Q4_K_M** GGUF first:
+
+```bash
+sh tools/download-local-model.sh
+```
+
+The script requires `curl` and `sha256sum`. It verifies the pinned SHA-256 before installing the model
+atomically as `models/model.gguf`, and rechecks cached files. Interrupted or corrupt downloads fail
+explicitly. The checksum pins the content even though the download URL uses a mutable branch.
+The [source model](https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507) is Apache-2.0;
+the [quantized artifact](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF)
+is distributed separately. Check license terms before substituting models.
+To substitute one, pass **both** `MODEL_URL` and `MODEL_SHA256` to the script and move the old
+`models/model.gguf` out of the way first. No model weights are committed or bundled in the image.
+
+Set these in `.env` **before** creating the agent:
+
+```dotenv
+LLM_BASE_URL=http://tgstation-agent-llm:8080/v1
+LLM_MODEL=local
+LLM_API_KEY=
+LLM_FALLBACK_MODEL=
+```
+
+Then start the optional server:
+
+```bash
+docker compose --profile local-llm up -d --build
+docker compose logs tgstation-agent-llm
+```
+
+Allow at least 3 GB disk for the GGUF, additional image space, and roughly 6 GB available RAM for the
+4B model plus an 8192-token context; actual usage varies. `LLM_LOCAL_THREADS` defaults to `4`;
+`LLM_LOCAL_ALIAS` defaults to `local` and must match `LLM_MODEL`. Missing weights prevent model startup.
+The server publishes no host port. Recreating it retains weights; after downloading the model and
+pulling the images, inference needs no network download. Remove the specific model file manually when
+you want to reclaim its disk space; `docker compose down` does not delete it.
+
+**CPU results are experimental, not real-time defaults.** In an earlier 4-vCPU GitHub runner sample,
+Qwen3 took approximately 40s/9s/9s for three isolated tool-call requests. Gemma 4 E2B took 28s/14s/18s;
+Gemini took 0.5–0.8s. These are tiny samples, not compliance or long-round benchmarks.
+The CPU probes explicitly use 180s request / 185s generation budgets, which are unsuitable for the
+game's default 10s HTTP timeout. For isolated CPU experiments, set those agent values explicitly;
+before any in-game use, measure realistic context and set a longer game timeout too.
+Do not increase production budgets just to make a smoke test pass.
+
+GPU overrides are provided but **not hardware-validated in CI**. Vulkan requires `/dev/dri` and
+compatible host drivers; CUDA requires an NVIDIA GPU and NVIDIA Container Toolkit:
+
+```bash
+docker compose -f compose.yaml -f compose.vulkan.yaml --profile local-llm up -d --build
+# Or, instead of Vulkan:
+docker compose -f compose.yaml -f compose.cuda.yaml --profile local-llm up -d --build
+```
+
+When combining with the tgstation Compose deployment, place both agent services on the same
+`private_tg` network as the game; preserve the model mount and profile. Relative paths resolve from
+the primary Compose file. No inbound game-server port is added.
+
+## Real-model smoke tests
+
+`/health` checks the HTTP process, not provider configuration, model readiness or tool calling.
+The opt-in test below sends synthetic data through `/tick` and requires a valid, nonempty
+`say_radio` action on Common. It never executes a game action. Each call uses a separate round ID.
+
+```bash
+cd agent
+# With dependencies installed, export LLM_BASE_URL, LLM_MODEL and LLM_API_KEY as needed.
+# The endpoint must be reachable from this shell; Compose service DNS works only inside its network.
+TGAGENT_LIVE_LLM=1 pytest -q -s --log-cli-level=WARNING tests/test_live_llm.py
+```
+
+The tests do not load `.env` automatically. With no timeout overrides they use production 8s/9s
+budgets; slower isolated CPU runs must explicitly export their longer values.
+The **LLM integration probes** workflow validates cloud/CPU/GPU Compose configurations, downloads and
+cache failures. It starts CPU models through the actual Compose profile and separately probes Gemini
+under production deadlines. Cloud CI needs the `GEMINI_API_KEY` repository secret and reports skips
+when absent; fallback use appears as a warning. Network/model probes are non-blocking experiments;
+check their step results and summaries, not just the overall green workflow.
+Normal unit tests skip live inference and use mocks. Full DM end-to-end testing remains tracked in #8,
+and representative context growth, law compliance and latency evaluation in #5.
 
 ## Security
 

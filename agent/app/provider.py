@@ -2,16 +2,20 @@
 
 import json
 import logging
+import math
 import os
 from typing import Protocol
 
 from openai import APIError, AsyncOpenAI, RateLimitError
+from openai.types.chat import ChatCompletion
 from pydantic import TypeAdapter, ValidationError
 
 from app.protocol import MAX_ACTIONS, Action, TickResponse
 
 logger = logging.getLogger(__name__)
 _ACTION_ADAPTER = TypeAdapter(Action)
+DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 
 
 class ProviderError(Exception):
@@ -20,6 +24,16 @@ class ProviderError(Exception):
 
 class ProviderConfigurationError(Exception):
     """The model endpoint or model name is missing or invalid."""
+
+
+def duration_from_environment(name: str, default: float) -> float:
+    try:
+        value = float(os.getenv(name, str(default)))
+    except ValueError:
+        raise ProviderConfigurationError(f"{name} must be a positive finite number") from None
+    if not math.isfinite(value) or value <= 0:
+        raise ProviderConfigurationError(f"{name} must be a positive finite number")
+    return value
 
 
 class ActionProvider(Protocol):
@@ -65,6 +79,10 @@ class OpenAICompatibleProvider:
             raise ProviderConfigurationError("LLM_MODEL must be configured")
         if not base_url.strip():
             raise ProviderConfigurationError("LLM_BASE_URL must be configured")
+        if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+            raise ProviderConfigurationError("LLM_TIMEOUT_SECONDS must be a positive finite number")
+        if base_url.rstrip("/") == DEFAULT_BASE_URL.rstrip("/") and not (api_key or "").strip():
+            raise ProviderConfigurationError("LLM_API_KEY is required for the default cloud provider")
         self.model = model
         self.fallback_model = (fallback_model or "").strip() or None
         self.client = AsyncOpenAI(
@@ -77,14 +95,14 @@ class OpenAICompatibleProvider:
     @classmethod
     def from_environment(cls) -> "OpenAICompatibleProvider":
         return cls(
-            base_url=os.getenv("LLM_BASE_URL", "http://host.docker.internal:11434/v1"),
-            model=os.getenv("LLM_MODEL", ""),
+            base_url=os.getenv("LLM_BASE_URL", DEFAULT_BASE_URL),
+            model=os.getenv("LLM_MODEL", DEFAULT_MODEL),
             api_key=os.getenv("LLM_API_KEY") or None,
-            timeout_seconds=float(os.getenv("LLM_TIMEOUT_SECONDS", "8.0")),
+            timeout_seconds=duration_from_environment("LLM_TIMEOUT_SECONDS", 8.0),
             fallback_model=os.getenv("LLM_FALLBACK_MODEL") or None,
         )
 
-    async def _complete(self, model: str, messages: list[dict[str, str]]):
+    async def _complete(self, model: str, messages: list[dict[str, str]]) -> ChatCompletion:
         return await self.client.chat.completions.create(
             model=model,
             messages=messages,
@@ -98,14 +116,15 @@ class OpenAICompatibleProvider:
             try:
                 completion = await self._complete(self.model, messages)
             except RateLimitError:
-                if not self.fallback_model:
+                if not self.fallback_model or self.fallback_model == self.model:
                     raise
-                logger.warning(
-                    "Rate limited on %s; retrying with %s", self.model, self.fallback_model
-                )
+                logger.warning("LLM primary model rate limited; trying configured fallback once")
                 completion = await self._complete(self.fallback_model, messages)
         except APIError as exc:
-            raise ProviderError(f"LLM request failed: {exc!r}") from exc
+            status = getattr(exc, "status_code", None)
+            raise ProviderError(
+                f"LLM request failed ({type(exc).__name__}, status={status})"
+            ) from None
 
         if not completion.choices:
             raise ProviderError("LLM returned an empty completion")

@@ -2,7 +2,9 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
+from openai import BadRequestError, RateLimitError
 from pydantic import TypeAdapter
 
 from app.protocol import Action
@@ -84,9 +86,6 @@ def test_provider_rejects_malformed_tool_call_arguments():
 
 
 def _rate_limit_error():
-    import httpx
-    from openai import RateLimitError
-
     request = httpx.Request("POST", "http://localhost/v1/chat/completions")
     return RateLimitError("rate limited", response=httpx.Response(429, request=request), body=None)
 
@@ -120,3 +119,44 @@ def test_provider_rate_limit_without_fallback_is_provider_error():
 
     with pytest.raises(ProviderError):
         asyncio.run(provider.generate([{"role": "user", "content": "hi"}]))
+
+
+def test_provider_does_not_repeat_a_rate_limited_fallback():
+    provider = OpenAICompatibleProvider(
+        base_url="http://localhost/v1", model="primary", fallback_model="backup"
+    )
+    create = AsyncMock(side_effect=_rate_limit_error())
+    provider.client.chat.completions.create = create
+
+    with pytest.raises(ProviderError, match="RateLimitError, status=429"):
+        asyncio.run(provider.generate([]))
+    assert create.await_count == 2
+
+
+def test_provider_errors_do_not_include_upstream_text():
+    provider = OpenAICompatibleProvider(base_url="http://localhost/v1", model="primary")
+    response = httpx.Response(400, request=httpx.Request("POST", "http://localhost"))
+    provider.client.chat.completions.create = AsyncMock(
+        side_effect=BadRequestError("sensitive echoed request", response=response, body=None)
+    )
+
+    with pytest.raises(ProviderError) as raised:
+        asyncio.run(provider.generate([]))
+    assert str(raised.value) == "LLM request failed (BadRequestError, status=400)"
+    assert raised.value.__suppress_context__
+
+
+def test_cloud_defaults_require_api_key_but_custom_local_endpoint_does_not(monkeypatch):
+    for name in ("LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY", "LLM_TIMEOUT_SECONDS"):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(ProviderConfigurationError, match="LLM_API_KEY"):
+        OpenAICompatibleProvider.from_environment()
+    monkeypatch.setenv("LLM_API_KEY", "test-cloud-key")
+    cloud = OpenAICompatibleProvider.from_environment()
+    assert cloud.client.base_url.host == "generativelanguage.googleapis.com"
+    assert cloud.model == "gemini-3.5-flash-lite"
+    monkeypatch.setenv("LLM_BASE_URL", "http://localhost:8080/v1")
+    monkeypatch.setenv("LLM_MODEL", "local")
+    monkeypatch.delenv("LLM_API_KEY")
+    local = OpenAICompatibleProvider.from_environment()
+    assert local.model == "local"
