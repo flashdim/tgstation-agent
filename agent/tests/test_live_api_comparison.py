@@ -51,6 +51,13 @@ def _status_code(error):
     return None
 
 
+def _websocket_close_code(error):
+    value = getattr(getattr(error, "rcvd", None), "code", None)
+    if isinstance(value, int) and 1000 <= value <= 4999:
+        return value
+    return None
+
+
 def _is_gemini_https_endpoint(base_url):
     try:
         parts = urlsplit(base_url)
@@ -153,6 +160,13 @@ def test_websocket_http_status_is_reported():
     assert _status_code(InvalidStatus(Response(404, "Not Found", Headers()))) == 404
 
 
+def test_websocket_close_code_is_reported_without_reason():
+    from websockets.exceptions import ConnectionClosedError
+    from websockets.frames import Close
+
+    assert _websocket_close_code(ConnectionClosedError(Close(1008, "private"), None)) == 1008
+
+
 @pytest.mark.parametrize(
     ("base_url", "expected"),
     [
@@ -235,6 +249,7 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
                         action_count = 0
                         error_type = None
                         status_code = None
+                        close_code = None
                         try:
                             if provider_name == "chat_completions":
                                 provider.last_error_status = None
@@ -288,6 +303,7 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
                                 if provider_name == "chat_completions"
                                 else _status_code(exc)
                             )
+                            close_code = _websocket_close_code(exc)
 
                         result = {
                             "attempt": attempt,
@@ -301,6 +317,8 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
                             result["error_type"] = error_type
                         if status_code is not None:
                             result["status"] = status_code
+                        if close_code is not None:
+                            result["websocket_close_code"] = close_code
                         results.append(result)
                         print(json.dumps(result, separators=(",", ":")))
         except (GeminiAPIError, TimeoutError, ValueError, WebSocketException, OSError) as exc:
@@ -315,6 +333,9 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
             status_code = _status_code(exc)
             if status_code is not None:
                 result["status"] = status_code
+            close_code = _websocket_close_code(exc)
+            if close_code is not None:
+                result["websocket_close_code"] = close_code
             results.append(result)
             print(json.dumps(result, separators=(",", ":")))
         finally:
@@ -323,10 +344,11 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
         return results
 
     results = asyncio.run(run_attempts())
+    output = capsys.readouterr().out
+    if api_key in output:
+        pytest.fail("comparison output contained a credential and was suppressed", pytrace=False)
+    print(output, end="")
     assert all(
         result["outcome"] == "success" and result["validated_actions"] > 0
         for result in results
-    ), results
-    output = capsys.readouterr().out
-    assert api_key not in output
-    print(output, end="")
+    ), "one or more comparison attempts failed; see results above"
