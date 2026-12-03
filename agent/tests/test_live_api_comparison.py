@@ -27,6 +27,23 @@ from app.service import AgentService
 
 _ACTION_ADAPTER = TypeAdapter(Action)
 _MAX_TRANSCRIPTION_CHARS = 2048
+_LIVE_SCHEMA_KEYS = {
+    "description",
+    "enum",
+    "format",
+    "items",
+    "maxItems",
+    "maxLength",
+    "maximum",
+    "minItems",
+    "minLength",
+    "minimum",
+    "nullable",
+    "properties",
+    "required",
+    "type",
+}
+_UNSUPPORTED_LIVE_SCHEMA_KEYS = {"$defs", "$ref", "allOf", "anyOf", "oneOf"}
 
 
 def _live_client(api_key):
@@ -37,9 +54,27 @@ def _live_client(api_key):
 
 def _live_function_declarations():
     return [
-        {key: value for key, value in tool["function"].items() if key != "strict"}
+        {
+            "name": tool["function"]["name"],
+            "description": tool["function"]["description"],
+            "parameters": _live_schema(tool["function"]["parameters"]),
+        }
         for tool in _function_tools()
     ]
+
+
+def _live_schema(schema):
+    unsupported = _UNSUPPORTED_LIVE_SCHEMA_KEYS.intersection(schema)
+    if unsupported:
+        raise ValueError(f"unsupported Live schema keywords: {sorted(unsupported)}")
+    result = {key: value for key, value in schema.items() if key in _LIVE_SCHEMA_KEYS}
+    if "properties" in result:
+        result["properties"] = {
+            name: _live_schema(value) for name, value in result["properties"].items()
+        }
+    if "items" in result:
+        result["items"] = _live_schema(result["items"])
+    return result
 
 
 def _live_config(system_message):
@@ -167,6 +202,22 @@ def test_generated_action_tools_are_accepted_by_the_live_sdk():
     assert len(config.tools[0].function_declarations) == len(_function_tools())
     assert config.response_modalities == [types.Modality.AUDIO]
     assert config.output_audio_transcription is not None
+
+
+def test_live_declarations_strip_openai_only_schema_keywords():
+    declarations = _live_function_declarations()
+    encoded = json.dumps(declarations)
+
+    for keyword in ("additionalProperties", "strict", "title", "$schema", "default"):
+        assert f'"{keyword}"' not in encoded
+    parameters = declarations[0]["parameters"]
+    assert parameters["required"]
+    assert parameters["properties"]["type"]["enum"] == [declarations[0]["name"]]
+
+
+def test_live_schema_rejects_unsupported_composition():
+    with pytest.raises(ValueError, match=r"\$ref"):
+        _live_schema({"type": "object", "properties": {"x": {"$ref": "#/$defs/X"}}})
 
 
 def test_live_response_collects_transcription_without_fabricating_actions():
