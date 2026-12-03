@@ -268,7 +268,15 @@ actions; it disables application diagnostic payload logging and does not execute
 The Live request uses the model's supported audio response modality, but ignores audio output and
 only measures returned function calls. `LLM_TIMEOUT_SECONDS` bounds each request and must remain
 shorter than `LLM_DEADLINE_SECONDS`. The chat side uses only the primary model, with no fallback or
-SDK retries. The test is skipped unless explicitly enabled and is not part of routine CI.
+SDK retries. Normal unit tests skip the comparison unless explicitly enabled.
+
+The **LLM integration probes** workflow also includes a non-blocking `live-comparison` cloud matrix
+entry on matching pull requests and manual runs. It requires the `GEMINI_API_KEY` Actions secret and
+the `GEMINI_LIVE_MODEL` Actions variable, uses 10s/11s budgets, and skips if either is unavailable
+(including fork PRs without access to secrets). The existing `chat` entry uses 9s/10s and retains
+its 429 fallback. Check each entry's step result and job summary for success, failure, or skip;
+the overall workflow may succeed even if a cloud probe fails. Each comparison sends up to six
+requests and can consume provider quota.
 
 This is not a controlled comparison of API transport: the Live and chat models are different, so
 model capability and service behavior are confounders. It does not measure cost, sustained load,
