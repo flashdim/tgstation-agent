@@ -130,6 +130,25 @@ def test_nested_sensitive_fields_and_bounded_output(monkeypatch, capsys):
     assert capsys.readouterr().out == ""
 
 
+def test_escaped_secrets_and_ordinary_bracketed_text(monkeypatch, capsys):
+    key = 'key\\with"quotes'
+    monkeypatch.setenv("LLM_API_KEY", key)
+    diagnostics.emit(
+        "test",
+        prompt="laws: " + json.dumps([{"text": key}]),
+        text='ordinary {"password": "prefix\\\"suffix"}',
+        escaped='nested {\\"authorization\\":\\"not-configured\\"}',
+        messages=["[Common] Engine room needs help", "{station} is on fire"],
+    )
+    output = capsys.readouterr().out
+    for secret in (key, json.dumps(key)[1:-1], "prefix", "suffix", "not-configured"):
+        assert secret not in output
+    record = json.loads(output)
+    assert "[REDACTED]" in record["prompt"]
+    assert record["messages"] == ["[Common] Engine room needs help", "{station} is on fire"]
+    assert record["escaped"] == "[embedded escaped sensitive data omitted]"
+
+
 @pytest.mark.parametrize("failure", ["timeout", "deadline", "fallback"])
 def test_failures_and_fallback_are_correlated_and_safe(monkeypatch, capsys, failure):
     monkeypatch.setenv("AGENT_TOKEN", TOKEN)

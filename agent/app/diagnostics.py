@@ -17,7 +17,12 @@ _URL = re.compile(r"https?://[^\s\"'<>\\]+", re.IGNORECASE)
 _INLINE_SECRET = re.compile(
     r"""(?i)\b(authorization|proxy-authorization|[\w-]*api[_-]?key|"""
     r"""[\w-]*token|password|secret|credential)["']?\s*[:=]\s*"""
-    r"""(?:"[^"]*"|'[^']*'|(?:bearer|basic)\s+[^\s,;\"'&}]+|[^\s,;\"'&}]+)"""
+    r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"""
+    r"""(?:bearer|basic)\s+[^\s,;\"'&}]+|[^\s,;\"'&}]+)"""
+)
+_ESCAPED_SENSITIVE_FIELD = re.compile(
+    r"""(?i)\\["'](?:authorization|proxy-authorization|[\w-]*api[_-]?key|"""
+    r"""[\w-]*token|password|secret|credential)\\["']\s*:"""
 )
 
 
@@ -38,7 +43,11 @@ def sanitize(value: object, extra_secrets: tuple[str, ...] = ()) -> object:
     variants = set()
     for secret in secrets:
         if secret:
-            variants.update((secret, quote(secret, safe=""), quote_plus(secret), html.escape(secret)))
+            forms = (secret, quote(secret, safe=""), quote_plus(secret), html.escape(secret))
+            for form in forms:
+                variants.add(form)
+                variants.add(json.dumps(form, ensure_ascii=True)[1:-1])
+                variants.add(json.dumps(form, ensure_ascii=False)[1:-1])
 
     def clean(item: object) -> object:
         if isinstance(item, dict):
@@ -54,7 +63,7 @@ def sanitize(value: object, extra_secrets: tuple[str, ...] = ()) -> object:
                 try:
                     nested = json.loads(item)
                 except (ValueError, RecursionError):
-                    return "[invalid JSON omitted]"
+                    pass
                 else:
                     if isinstance(nested, (dict, list)):
                         return json.dumps(clean(nested), ensure_ascii=True, separators=(",", ":"))
@@ -62,6 +71,8 @@ def sanitize(value: object, extra_secrets: tuple[str, ...] = ()) -> object:
             for secret in sorted(variants, key=len, reverse=True):
                 text = text.replace(secret, REDACTED)
             text = _URL.sub(_sanitize_url, text)
+            if _ESCAPED_SENSITIVE_FIELD.search(text):
+                return "[embedded escaped sensitive data omitted]"
             return _INLINE_SECRET.sub(lambda m: f"{m.group(1)}={REDACTED}", text)
         if item is None or isinstance(item, (bool, int, float)):
             return item
