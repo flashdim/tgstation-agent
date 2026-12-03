@@ -23,14 +23,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Empty sha256 skips verification; pin it from the "model sha256" output.
           - alias: smollm3-3b
             experimental: true
-            sha256: ""
+            sha256: 8334b850b7bd46238c16b0c550df2138f0889bf433809008cc17a8b05761863e
             url: https://huggingface.co/ggml-org/SmolLM3-3B-GGUF/resolve/main/SmolLM3-Q4_K_M.gguf
           - alias: granite-4.0-micro
             experimental: true
-            sha256: ""
+            sha256: 97c417dcc0534b0737c74016fb2af083cb17c3b51eaac621192d23961b7024eb
             url: https://huggingface.co/ibm-granite/granite-4.0-micro-GGUF/resolve/main/granite-4.0-micro-Q4_K_M.gguf
     env:
       MODEL_SHA256: ${{ matrix.sha256 }}
