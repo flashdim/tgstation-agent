@@ -52,7 +52,10 @@ def _status_code(error):
 
 
 def _websocket_close_code(error):
-    value = getattr(getattr(error, "rcvd", None), "code", None)
+    if isinstance(error, GeminiAPIError):
+        value = error.code
+    else:
+        value = getattr(getattr(error, "rcvd", None), "code", None)
     if isinstance(value, int) and 1000 <= value <= 4999:
         return value
     return None
@@ -165,6 +168,7 @@ def test_websocket_close_code_is_reported_without_reason():
     from websockets.frames import Close
 
     assert _websocket_close_code(ConnectionClosedError(Close(1008, "private"), None)) == 1008
+    assert _websocket_close_code(GeminiAPIError(1008, "private")) == 1008
 
 
 @pytest.mark.parametrize(
