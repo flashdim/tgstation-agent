@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 import pytest
 from google.genai.errors import APIError as GeminiAPIError
+from openai import APIError
 from pydantic import TypeAdapter, ValidationError
 
 from app.protocol import MAX_ACTIONS, Action, TickRequest, TickResponse
@@ -23,6 +24,47 @@ from app.provider import (
 from app.service import AgentService
 
 _ACTION_ADAPTER = TypeAdapter(Action)
+
+
+def _live_function_declarations():
+    return [
+        {key: value for key, value in tool["function"].items() if key != "strict"}
+        for tool in _function_tools()
+    ]
+
+
+def _status_code(error):
+    for attribute in ("status_code", "code"):
+        value = getattr(error, attribute, None)
+        if isinstance(value, int) and 100 <= value <= 599:
+            return value
+    return None
+
+
+def _is_gemini_https_endpoint(base_url):
+    try:
+        parts = urlsplit(base_url)
+    except ValueError:
+        return False
+    return (
+        parts.scheme == "https"
+        and parts.hostname == "generativelanguage.googleapis.com"
+        and parts.username is None
+        and parts.password is None
+        and not parts.query
+        and not parts.fragment
+    )
+
+
+class _ComparisonProvider(OpenAICompatibleProvider):
+    last_error_status = None
+
+    async def _complete(self, model, messages):
+        try:
+            return await super()._complete(model, messages)
+        except APIError as exc:
+            self.last_error_status = _status_code(exc)
+            raise
 
 
 def _validated_live_actions(function_calls):
@@ -65,6 +107,33 @@ def test_live_action_name_must_match_the_validated_type():
         _validated_live_actions([FunctionCall()])
 
 
+def test_generated_action_tools_are_accepted_by_the_live_sdk():
+    from google.genai import types
+
+    config = types.LiveConnectConfig.model_validate(
+        {
+            "response_modalities": ["TEXT"],
+            "system_instruction": "Follow the laws.",
+            "tools": [{"function_declarations": _live_function_declarations()}],
+        }
+    )
+
+    assert len(config.tools[0].function_declarations) == len(_function_tools())
+
+
+@pytest.mark.parametrize(
+    ("base_url", "expected"),
+    [
+        ("https://generativelanguage.googleapis.com/v1beta/openai/", True),
+        ("http://generativelanguage.googleapis.com/v1beta/openai/", False),
+        ("https://example.com/v1beta/openai/", False),
+        ("https://user@generativelanguage.googleapis.com/v1beta/openai/", False),
+    ],
+)
+def test_comparison_requires_credential_safe_gemini_https_endpoint(base_url, expected):
+    assert _is_gemini_https_endpoint(base_url) is expected
+
+
 @pytest.mark.skipif(
     os.getenv("TGAGENT_LIVE_COMPARE") != "1",
     reason="set TGAGENT_LIVE_COMPARE=1 to run the synthetic Gemini comparison",
@@ -78,8 +147,8 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
     assert live_model, "GEMINI_LIVE_MODEL must identify an available Live API model"
 
     base_url = os.getenv("LLM_BASE_URL", DEFAULT_BASE_URL)
-    if urlsplit(base_url).hostname != "generativelanguage.googleapis.com":
-        pytest.fail("The comparison requires the Gemini Developer API endpoint")
+    if not _is_gemini_https_endpoint(base_url):
+        pytest.fail("The comparison requires the credential-free Gemini Developer API HTTPS URL")
 
     chat_model = os.getenv("LLM_MODEL", DEFAULT_MODEL)
     timeout = duration_from_environment("LLM_TIMEOUT_SECONDS", 9.0)
@@ -89,7 +158,7 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
     assert 1 <= repeats <= 5, "TGAGENT_COMPARE_REPEATS must be between 1 and 5"
 
     monkeypatch.setenv("LLM_DIAGNOSTICS", "off")
-    provider = OpenAICompatibleProvider(
+    provider = _ComparisonProvider(
         base_url=base_url,
         model=chat_model,
         api_key=api_key,
@@ -120,10 +189,7 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
         {"role": "system", "content": message_builder._system_message(payload)},
         {"role": "user", "content": message_builder._user_message(payload)},
     ]
-    function_declarations = [
-        {key: value for key, value in tool["function"].items() if key != "strict"}
-        for tool in _function_tools()
-    ]
+    function_declarations = _live_function_declarations()
 
     async def run_attempts():
         results = []
@@ -138,8 +204,10 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
                         outcome = "success"
                         action_count = 0
                         error_type = None
+                        status_code = None
                         try:
                             if provider_name == "chat_completions":
+                                provider.last_error_status = None
                                 async with asyncio.timeout(timeout):
                                     actions = await provider.generate(messages)
                             else:
@@ -147,7 +215,7 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
                                     async with live_client.live.connect(
                                         model=live_model,
                                         config={
-                                            "response_modalities": ["TEXT"],
+                                            "response_modalities": ["AUDIO"],
                                             "system_instruction": messages[0]["content"],
                                             "tools": [
                                                 {"function_declarations": function_declarations}
@@ -178,6 +246,11 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
                         except (GeminiAPIError, ProviderError, TimeoutError, ValueError) as exc:
                             outcome = "error"
                             error_type = type(exc).__name__
+                            status_code = (
+                                provider.last_error_status
+                                if provider_name == "chat_completions"
+                                else _status_code(exc)
+                            )
 
                         result = {
                             "attempt": attempt,
@@ -189,6 +262,8 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
                         }
                         if error_type:
                             result["error_type"] = error_type
+                        if status_code is not None:
+                            result["status"] = status_code
                         results.append(result)
                         print(json.dumps(result, separators=(",", ":")))
         except (GeminiAPIError, TimeoutError, ValueError) as exc:
@@ -212,4 +287,6 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
         result["outcome"] == "success" and result["validated_actions"] > 0
         for result in results
     ), results
-    assert api_key not in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert api_key not in output
+    print(output, end="")

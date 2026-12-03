@@ -263,11 +263,12 @@ pytest -q -s tests/test_live_api_comparison.py
 
 The probe sends three synthetic radio-action requests to each API by default (set
 `TGAGENT_COMPARE_REPEATS` from 1 to 5 to change this). It prints only each model name, elapsed
-milliseconds, outcome, error type, and count of protocol-validated actions; it disables application
-diagnostic payload logging and does not execute proposed actions. `LLM_TIMEOUT_SECONDS` bounds each
-request and must remain shorter than `LLM_DEADLINE_SECONDS`. The chat side uses only the primary
-model, with no fallback or SDK retries. The test is skipped unless explicitly enabled and is not
-part of routine CI.
+milliseconds, outcome, error type, HTTP status when available, and count of protocol-validated
+actions; it disables application diagnostic payload logging and does not execute proposed actions.
+The Live request uses the model's supported audio response modality, but ignores audio output and
+only measures returned function calls. `LLM_TIMEOUT_SECONDS` bounds each request and must remain
+shorter than `LLM_DEADLINE_SECONDS`. The chat side uses only the primary model, with no fallback or
+SDK retries. The test is skipped unless explicitly enabled and is not part of routine CI.
 
 This is not a controlled comparison of API transport: the Live and chat models are different, so
 model capability and service behavior are confounders. It does not measure cost, sustained load,
