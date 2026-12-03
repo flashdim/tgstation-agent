@@ -112,7 +112,7 @@ def test_generated_action_tools_are_accepted_by_the_live_sdk():
 
     config = types.LiveConnectConfig.model_validate(
         {
-            "response_modalities": ["TEXT"],
+            "response_modalities": ["AUDIO"],
             "system_instruction": "Follow the laws.",
             "tools": [{"function_declarations": _live_function_declarations()}],
         }
