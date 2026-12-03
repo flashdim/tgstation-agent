@@ -14,6 +14,23 @@ services:
     networks:
       - private_tg
 
+  # Optional CPU server. Download the model and configure .env BEFORE starting (see README).
+  tgstation-agent-llm:
+    profiles: ["local-llm"]
+    image: ghcr.io/ggml-org/llama.cpp:server@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373
+    container_name: tgstation-agent-llm
+    restart: unless-stopped
+    command: >
+      -m /models/model.gguf
+      --alias ${LLM_LOCAL_ALIAS:-local} --jinja --host 0.0.0.0 --port 8080
+      --ctx-size 8192 --parallel 1 --threads ${LLM_LOCAL_THREADS:-4}
+    volumes:
+      - ./models:/models:ro
+    expose:
+      - "8080"
+    networks:
+      - private_tg
+
 networks:
   private_tg:
     name: private_tg

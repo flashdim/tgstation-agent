@@ -10,8 +10,12 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.protocol import MAX_PAYLOAD_BYTES, ResetRequest, ResetResponse, TickRequest, TickResponse
-from app.provider import OpenAICompatibleProvider, ProviderConfigurationError
-from app.service import AgentService, SessionStore
+from app.provider import (
+    OpenAICompatibleProvider,
+    ProviderConfigurationError,
+    duration_from_environment,
+)
+from app.service import GENERATION_DEADLINE_SECONDS, AgentService, SessionStore
 
 app = FastAPI(title="tgstation-agent")
 app.state.sessions = SessionStore()
@@ -112,13 +116,19 @@ async def require_agent_token(
 @lru_cache
 def create_service() -> AgentService:
     try:
+        deadline = duration_from_environment("LLM_DEADLINE_SECONDS", GENERATION_DEADLINE_SECONDS)
+        timeout = duration_from_environment("LLM_TIMEOUT_SECONDS", 8.0)
+        if timeout >= deadline:
+            raise ProviderConfigurationError(
+                "LLM_TIMEOUT_SECONDS must be shorter than LLM_DEADLINE_SECONDS"
+            )
         provider = OpenAICompatibleProvider.from_environment()
     except ProviderConfigurationError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="LLM provider is not configured",
+            detail=f"LLM provider is not configured: {exc}",
         ) from exc
-    return AgentService(provider)
+    return AgentService(provider, generation_deadline_seconds=deadline)
 
 
 @app.get("/health")
