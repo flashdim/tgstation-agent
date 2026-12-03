@@ -106,6 +106,59 @@ content before sharing logs. Set `LLM_DIAGNOSTICS=off` and recreate the containe
 verbose application records; ordinary warnings remain. Never enable raw OpenAI/httpx debug logging,
 which can bypass the application sanitizer.
 
+### Investigating cloud 503s
+
+The 2026-12-03 report in [#55](https://github.com/flashdim/tgstation-agent/issues/55) contains one
+correlated primary request to `gemini-3.5-flash-lite`: `InternalServerError`, HTTP 503, in 290.6ms,
+followed by `provider_error` and empty actions. Its 12 history turns and lack of crew events are not
+established causes. One failure is not a failure rate: deployed image/configuration, account access,
+frequency and upstream cause remain unverified. It was not a local timeout or a 429.
+
+An earlier [cloud CI probe](https://github.com/flashdim/tgstation-agent/actions/runs/47162738681/job/144486121198)
+passed its three synthetic `/tick` cases on commit `2dbe04ff0e1e75b964bbc5cd90a90b2884803f93`
+with 9s/10s budgets and a configured fallback. That is a different environment and does not establish
+which model served each request, production reliability, or in-game readiness.
+
+Before changing models or retry behavior, collect a bounded sample with the operator:
+
+1. Record the deployed commit and image digest, plus the *effective* container endpoint (only after
+   removing any userinfo, query and fragment), model, fallback model, provider timeout and generation
+   deadline. Verify values inside the running deployment, not just `.env`; do not dump the environment
+   or publish credentials. Record the game timeout, tick interval and observed concurrent requests.
+   The reported 10s/11s provider/deadline values require a game HTTP timeout **greater than 11s**
+   with transport margin. A 10s game timeout is a separate risk, not the cause of the 291ms 503.
+2. Select a finite time window and count all attempted ticks, not just failures. Correlate records by
+   `request_id`: record primary/fallback model, status and error type when present, provider and total
+   latency, `generation.result` outcome, and whether validated actions were nonempty. Count successful
+   quiet ticks separately from errors and from successful nonempty actions. Report counts and sample
+   size, including missing or truncated records; do not infer success from `/health` or HTTP 200.
+   Review summaries for sensitive data before sharing; never share raw prompts, player data, keys,
+   authorization headers or upstream error bodies.
+3. Check the [Gemini model documentation](https://ai.google.dev/gemini-api/docs/models),
+   [OpenAI compatibility](https://ai.google.dev/gemini-api/docs/openai), provider status, and the
+   account's model access, quota and billing. Published support does not prove access for this account,
+   and a 503 alone does not establish overload or model unavailability.
+4. On the same endpoint, model, account and production budgets, compare synthetic requests in stages:
+   a minimal chat completion without tools; the existing opt-in `/tick` probe below with generated
+   tools; then a synthetic same-round sequence retaining up to 12 user/assistant turns followed by
+   a synthetic observation. The existing probe uses separate rounds and does **not** test this history.
+   Record the request shape, status and latency for each stage; for tool-enabled stages also record
+   validated nonempty actions. A quiet completion is not proof of working tool calls. Do not send
+   captured game content. A skipped probe is not a pass. These comparisons have not yet been run
+   against the reported deployment.
+5. Compare a bounded sample at the normal game cadence with isolated synthetic requests; record
+   overlap and repeated unchanged history rather than assuming either is responsible. Stop or reduce
+   testing on sustained failures or provider rate limits. Keep long-round evaluation in #5 and the
+   actual game smoke test in #8.
+
+The SDK has retries disabled; the optional fallback is tried once **only on 429**, within the original
+generation deadline, not on 503. Google's [troubleshooting guide](https://ai.google.dev/gemini-api/docs/troubleshooting)
+recommends exponential backoff for retryable 503s, but the available evidence does not justify an
+automatic per-tick retry or model change. Do not extend timeouts to address a fast 503. Any later
+retry policy needs a bounded shared deadline, outage protection and coordinated game timeout, and
+must preserve visible failures and empty actions. The provider-side failure remains unresolved until
+the deployment evidence and representative success/failure counts are available.
+
 ## Optional local llama.cpp
 
 The `local-llm` profile uses a pinned CPU image and a persistent, read-only `./models` mount.
