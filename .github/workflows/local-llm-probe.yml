@@ -18,8 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      # SHA-256 is empty until pinned from the first run's "Download and verify model" output.
-      MODEL_SHA256: ""
+      MODEL_SHA256: 0f1a91a281de002438842f54b4a186d7ea913be290c22ba2d10314e67e0e193a
       MODEL_URL: https://huggingface.co/axteam/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-GGUF-Q4_K_M.gguf
       LLM_BASE_URL: http://127.0.0.1:8081/v1
       LLM_MODEL: gemma4-e2b
