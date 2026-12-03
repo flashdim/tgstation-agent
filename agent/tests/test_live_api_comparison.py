@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import re
 import time
 from contextlib import suppress
 from urllib.parse import urlsplit
@@ -44,6 +45,8 @@ _LIVE_SCHEMA_KEYS = {
     "type",
 }
 _UNSUPPORTED_LIVE_SCHEMA_KEYS = {"$defs", "$ref", "allOf", "anyOf", "oneOf"}
+_ERROR_FIELD = re.compile(r"\bat '((?:setup|client_content|realtime_input)[\w.\[\]]{0,160})'")
+_ERROR_FIELD_PATH = re.compile(r"(?:setup|client_content|realtime_input)[\w.\[\]]{0,160}")
 
 
 def _live_client(api_key):
@@ -126,6 +129,20 @@ def _websocket_close_code(error):
     if isinstance(value, int) and 1000 <= value <= 4999:
         return value
     return None
+
+
+def _websocket_error_field(error, secrets=()):
+    if isinstance(error, GeminiAPIError):
+        reason = error.message if isinstance(error.message, str) else str(error)
+    else:
+        reason = getattr(getattr(error, "rcvd", None), "reason", "")
+    match = _ERROR_FIELD.search(reason or "")
+    if not match:
+        return None
+    field = match.group(1)
+    if diagnostics.sanitize(field, extra_secrets=tuple(secrets)) != field:
+        return None
+    return field if _ERROR_FIELD_PATH.fullmatch(field) else None
 
 
 def _is_gemini_https_endpoint(base_url):
@@ -323,6 +340,27 @@ def test_websocket_close_code_is_reported_without_reason():
 
     assert _websocket_close_code(ConnectionClosedError(Close(1008, "private"), None)) == 1008
     assert _websocket_close_code(GeminiAPIError(1008, "private")) == 1008
+    assert _websocket_error_field(GeminiAPIError(1008, "private")) is None
+
+
+def test_websocket_error_field_reports_only_the_request_field_path():
+    from websockets.exceptions import ConnectionClosedError
+    from websockets.frames import Close
+
+    reason = (
+        "Invalid JSON payload received. Unknown name \"additionalProperties\" at "
+        "'setup.tools[0].function_declarations[0].parameters': Cannot find field. secret-text"
+    )
+    expected = "setup.tools[0].function_declarations[0].parameters"
+    assert _websocket_error_field(ConnectionClosedError(Close(1007, reason), None)) == expected
+    assert _websocket_error_field(GeminiAPIError(1007, {"error": {"message": reason}})) == expected
+    assert _websocket_error_field(GeminiAPIError(1007, "at 'other.secret-text'")) is None
+    assert (
+        _websocket_error_field(
+            GeminiAPIError(1007, "at 'setup.model_key123'"), secrets=("key123",)
+        )
+        is None
+    )
 
 
 @pytest.mark.parametrize(
@@ -406,6 +444,8 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
                         error_type = None
                         status_code = None
                         close_code = None
+                        error_field = None
+                        connect_ms = None
                         transcription = ""
                         try:
                             if provider_name == "chat_completions":
@@ -418,6 +458,9 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
                                         model=live_model,
                                         config=_live_config(messages[0]["content"]),
                                     ) as session:
+                                        connect_ms = round(
+                                            (time.monotonic() - started) * 1000, 2
+                                        )
                                         await session.send_client_content(
                                             turns={
                                                 "role": "user",
@@ -457,6 +500,7 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
                                 else _status_code(exc)
                             )
                             close_code = _websocket_close_code(exc)
+                            error_field = _websocket_error_field(exc, (api_key,))
 
                         result = {
                             "attempt": attempt,
@@ -466,12 +510,16 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
                             "elapsed_ms": round((time.monotonic() - started) * 1000, 2),
                             "validated_actions": action_count,
                         }
+                        if connect_ms is not None:
+                            result["connect_ms"] = connect_ms
                         if error_type:
                             result["error_type"] = error_type
                         if status_code is not None:
                             result["status"] = status_code
                         if close_code is not None:
                             result["websocket_close_code"] = close_code
+                        if error_field:
+                            result["error_field"] = error_field
                         if transcription:
                             result["transcription"] = _safe_transcription(transcription, api_key)
                         results.append(result)
@@ -491,6 +539,9 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
             close_code = _websocket_close_code(exc)
             if close_code is not None:
                 result["websocket_close_code"] = close_code
+            error_field = _websocket_error_field(exc, (api_key,))
+            if error_field:
+                result["error_field"] = error_field
             results.append(result)
             print(json.dumps(result, separators=(",", ":")))
         finally:

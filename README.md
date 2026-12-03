@@ -265,6 +265,10 @@ The probe sends three synthetic radio-action requests to each API by default (se
 `TGAGENT_COMPARE_REPEATS` from 1 to 5 to change this). It prints only each model name, elapsed
 milliseconds, outcome, error type, HTTP status when available, and count of protocol-validated
 actions, plus a WebSocket close code and a bounded, sanitized output transcription when available.
+For Live attempts, `connect_ms` reports WebSocket and session setup time; `elapsed_ms` remains
+end-to-end because each attempt opens a new session. When a Live close reason names an invalid
+request field (for example `setup.tools[0].function_declarations[0].parameters`), only that
+restricted field path is reported as `error_field`; other close-reason text is discarded.
 It disables application diagnostic payload logging and does not execute proposed actions. The Live
 request explicitly selects the `AUDIO` response modality and enables output audio transcription. Its
 tool declarations use an allowlisted Gemini schema subset, omitting OpenAI-only keywords such as
