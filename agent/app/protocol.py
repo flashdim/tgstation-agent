@@ -137,12 +137,14 @@ class ActionResult(_Model):
         Literal[
             "unknown_type",
             "invalid_args",
+            "invalid_channel",
             "invalid_ref",
             "not_visible",
             "dead",
             "cooldown",
             "rate_limited",
             "disabled",
+            "network_unavailable",
             "failed",
         ]
         | None
