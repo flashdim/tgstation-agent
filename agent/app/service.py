@@ -4,10 +4,12 @@ import asyncio
 import html
 import json
 import logging
+import secrets
 import time
 from dataclasses import dataclass, field
 
 from app import diagnostics
+from app.personality import PersonalityProfile, profile_for_round
 from app.protocol import TickRequest, TickResponse
 from app.provider import ActionProvider, ProviderError
 
@@ -22,6 +24,7 @@ CREW_EVENT_TYPES = {"radio": "crew_radio", "speech": "crew_speech"}
 class RoundSession:
     messages: list[dict[str, str]] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    personality: PersonalityProfile | None = None
 
 
 class SessionStore:
@@ -51,9 +54,13 @@ class AgentService:
         self,
         provider: ActionProvider,
         generation_deadline_seconds: float = GENERATION_DEADLINE_SECONDS,
+        personality_seed: bytes | None = None,
     ):
         self.provider = provider
         self.generation_deadline_seconds = generation_deadline_seconds
+        self._personality_seed = (
+            secrets.token_bytes(32) if personality_seed is None else personality_seed
+        )
 
     async def process_tick(self, payload: TickRequest, sessions: SessionStore) -> TickResponse:
         while True:
@@ -61,6 +68,11 @@ class AgentService:
             async with session.lock:
                 if sessions.get(payload.round_id) is not session:
                     continue
+
+                if session.personality is None:
+                    session.personality = profile_for_round(
+                        self._personality_seed, payload.round_id
+                    )
 
                 system_message = self._system_message(payload)
                 user_message = self._user_message(payload)

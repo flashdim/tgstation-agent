@@ -15,7 +15,7 @@ from websockets.frames import Close
 from websockets.http11 import Response
 
 from app.main import app, create_service
-from app.protocol import MAX_ACTIONS
+from app.protocol import MAX_ACTIONS, TickRequest
 from app.provider import (
     GeminiLiveProvider,
     OpenAICompatibleProvider,
@@ -272,11 +272,14 @@ def test_tick_selection_and_history_remain_outside_system(monkeypatch):
                 "/tick", json=payload, headers={"Authorization": "Bearer " + "test-token"}
             )
             assert response.status_code == 200 and response.json()["actions"] == [ARGS]
+            profile = app.state.sessions.get("live-test").personality
+            assert profile is not None
             payload["tick_id"] = 2
             response = client.post(
                 "/tick", json=payload, headers={"Authorization": "Bearer " + "test-token"}
             )
             assert response.status_code == 200 and response.json()["actions"] == [ARGS]
+            assert app.state.sessions.get("live-test").personality == profile
         config = connects[1]["config"]
         assert "untrusted marker" not in config["system_instruction"]
         assert "Hello" not in config["system_instruction"]
@@ -292,8 +295,27 @@ def test_tick_selection_and_history_remain_outside_system(monkeypatch):
         monkeypatch.setenv("LLM_MODEL", "local")
         monkeypatch.delenv("LLM_API_KEY")
         create_service.cache_clear()
-        assert isinstance(create_service().provider, OpenAICompatibleProvider)
-        assert create_service().provider.fallback_model is None
+        local_provider = create_service().provider
+        assert isinstance(local_provider, OpenAICompatibleProvider)
+        assert local_provider.fallback_model is None
+        local_provider.client.chat.completions.create = AsyncMock(
+            return_value=SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(tool_calls=[]))]
+            )
+        )
+        local_service = AgentService(local_provider, personality_seed=b"local-profile-test")
+        local_sessions = SessionStore()
+
+        async def run_local_ticks():
+            first = TickRequest.model_validate({**payload, "tick_id": 1})
+            second = TickRequest.model_validate({**payload, "tick_id": 2})
+            await local_service.process_tick(first, local_sessions)
+            first_profile = local_sessions.get("live-test").personality
+            await local_service.process_tick(second, local_sessions)
+            assert local_sessions.get("live-test").personality == first_profile
+            assert first_profile is not None
+
+        asyncio.run(run_local_ticks())
     finally:
         create_service.cache_clear()
         app.state.sessions._sessions.clear()
