@@ -25,8 +25,8 @@ this file, the schemas, and the matching DM issues.
 - Additive, optional fields do not bump the version. Anything else (rename, removal, new required field,
   changed meaning) bumps it. The agent rejects unknown versions with `422`; DM treats a non-2xx or
   unparsable response as "no actions".
-- Models use `extra="forbid"`, so unknown fields are rejected rather than ignored. Add fields to both
-  sides in the same release.
+- Models use `extra="forbid"`, so unknown fields are rejected rather than ignored. Deploy receiving
+  support before a sender emits a new optional field.
 - Failure reasons are a closed set: an unknown reason rejects the tick request. Coordinate new codes
   across both sides and version them as needed.
 
@@ -38,11 +38,13 @@ this file, the schemas, and the matching DM issues.
 | `events` per tick | 50 (oldest dropped, count in `dropped_events`) | DM buffer |
 | `snapshot.entities` | 60 (`truncated: true` if cut) | DM |
 | `laws[].text`, `events[].text`, action `message` fields | 500 chars each | both |
+| `station_name` | 80 Unicode code points | DM truncates; agent rejects longer values (`422`) |
 | `actions` per response | 3 | agent output validation and DM dispatcher |
 | DM request timeout | Configurable, default 10 s | DM; must exceed the agent generation deadline with transport margin |
 
-The 500-character limit applies only to the fields listed above, not every string. Names, jobs,
-channels, area labels and entity state strings have no per-field length limit in v1. Non-null reference
+The 500-character limit applies only to the fields listed above, not every string. Apart from
+`station_name`, names, jobs, channels, area labels and entity state strings have no per-field length
+limit in v1; the request body limit still bounds them. Non-null reference
 fields (`ref`, `camera_ref`, `target_ref`, `mob_ref`, `door_ref`) must contain 1–64 characters.
 The request-body byte limit applies to the whole request independently of these field limits.
 The agent defaults to a 9 s provider timeout and a 10 s absolute generation deadline. Configure
@@ -55,6 +57,7 @@ the DM timeout above 10 s with transport margin when using those defaults.
   "version": 1,
   "tick_id": 42,
   "round_id": "r1234",
+  "station_name": "Example Station",
   "laws": [{"kind": "inherent", "number": 1, "text": "You may not injure a human being."}],
   "status": {"name": "Ada", "health": 100, "max_health": 100, "power": "normal"},
   "camera": {"area": "Bridge", "camera_ref": "[0x2000123]", "x": 120, "y": 130, "z": 2},
@@ -76,6 +79,16 @@ Rules:
 - `laws` is the full current lawset every tick. The agent puts it in the system prompt only.
 - `status.name` is the AI's current in-game name, including after a rename. It is an untrusted
   observation, HTML-escaped in the agent's user message; the latest status supersedes earlier names.
+- `station_name` is an optional top-level string in v1. DM reads the current `GLOB.station_name`
+  without invoking its lazy initializer, strips BYOND markup and control characters, and truncates to
+  80 Unicode code points before UTF-8 JSON serialization. It omits the field if the name is not
+  initialized or is empty after sanitization. The agent accepts `null` as unavailable and accepts an
+  empty string without inventing a substitute. On each tick the current value replaces earlier
+  observations, including after `set_station_name()` renames it. Both identity names are untrusted
+  observations, escaped in the user message, not laws or system instructions.
+- Rollout: deploy the agent accepting `station_name` before enabling a TG serializer that sends it.
+  Existing TG clients can omit it indefinitely. An older agent rejects ticks containing the field;
+  disable sending it before rolling the agent back. This additive optional field retains version `1`.
 - `events[].source`, `job` and `text` are crew-controlled and untrusted. The agent wraps and escapes them
   (`<crew_radio speaker="...">`); DM only strips BYOND markup and control characters.
 - `time` is world time in seconds. `tick_id` is monotonic within a round and echoed back.

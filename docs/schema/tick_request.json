@@ -400,6 +400,19 @@
       ],
       "default": null
     },
+    "station_name": {
+      "anyOf": [
+        {
+          "maxLength": 80,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Station Name"
+    },
     "status": {
       "$ref": "#/$defs/Status"
     },
