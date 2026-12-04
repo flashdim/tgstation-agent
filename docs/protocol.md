@@ -30,8 +30,11 @@ this file, the schemas, and the matching DM issues.
 - `human_arrival` is an additive event variant in v1. Deploy an agent that accepts it before enabling
   the TG sender. An older agent rejects a tick containing this unknown event type with `422`; disable
   sending it before rolling the agent back. Existing senders that do not emit it remain compatible.
-- Failure reasons are a closed set: an unknown reason rejects the tick request. Coordinate new codes
-  across both sides and version them as needed.
+- `ActionResult.reason` is a closed set. The additive `invalid_channel` and `network_unavailable`
+  values retain protocol version 1 because they add accepted values without changing existing
+  meanings or request shape. An older agent still rejects either unknown value with `422`; deploy
+  receiver support before TG emits them, and disable the new values before rolling the agent back.
+  TG may continue using existing reason codes until its dispatcher is updated.
 
 ## Limits
 
@@ -73,7 +76,11 @@ the DM timeout above 10 s with transport margin when using those defaults.
      "arrival_kind": "late_join", "arrival_name": "Ada", "arrival_job": "Engineer"}
   ],
   "dropped_events": 0,
-  "action_results": [{"action_index": 0, "type": "toggle_door_bolt", "ok": false, "reason": "cooldown"}],
+  "action_results": [
+    {"action_index": 0, "type": "toggle_door_bolt", "ok": false, "reason": "cooldown"},
+    {"action_index": 1, "type": "say_radio", "ok": false, "reason": "invalid_channel"},
+    {"action_index": 2, "type": "pda_message", "ok": false, "reason": "network_unavailable"}
+  ],
   "snapshot": {"entities": [
     {"ref": "[0x2000456]", "kind": "airlock", "name": "Vault Door", "x": 121, "y": 130,
      "state": ["closed", "bolted"]}
@@ -101,8 +108,19 @@ Rules:
 - `time` is world time in seconds. `tick_id` is monotonic within a round and echoed back.
 - `ref` values are opaque BYOND `REF()` strings. The agent must only echo refs it received.
 - `action_results` reports the outcome of the previous response's actions, indexed by position.
-  `reason` is one of: `unknown_type`, `invalid_args`, `invalid_ref`, `not_visible`, `dead`, `cooldown`,
-  `rate_limited`, `disabled`, `failed`.
+  `reason` is one of: `unknown_type`, `invalid_args`, `invalid_channel`, `invalid_ref`, `not_visible`,
+  `dead`, `cooldown`, `rate_limited`, `disabled`, `network_unavailable`, `failed`. It is omitted or
+  null for success.
+- `invalid_channel` means the requested communication channel is unsupported or unavailable to the
+  AI's current communication device; it is not evidence that another channel is authorized.
+  `network_unavailable` means the game could not dispatch the communication through the required
+  network at that time. Neither code guarantees that a message was or was not seen by its intended
+  recipient. Both report a prior dispatch and can be delayed or absent.
+- A known game-side content-filter rejection remains the existing coarse `invalid_args` reason;
+  when the handler cannot identify the cause of a dispatch failure, it may report `failed`. There is
+  deliberately no filter-specific code or detail. Do not retry or paraphrase rejected communication
+  content to bypass filtering. `invalid_args` may also describe other invalid action arguments; do
+  not infer a particular filter or its rules.
 - Concealed voices stay concealed: `source` is `Unknown` and `job` is omitted.
 - Events and `snapshot` must not contain information a human AI could not see.
 

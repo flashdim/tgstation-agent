@@ -225,6 +225,31 @@ def test_human_arrival_identity_is_escaped_as_untrusted_data(client):
     assert "Protect humans." in provider.calls[0][0]["content"]
 
 
+def test_communication_action_results_have_safe_retry_guidance(client):
+    test_client, provider = client
+    result = {
+        "action_index": 0,
+        "type": "say_radio",
+        "ok": False,
+        "reason": "network_unavailable",
+    }
+
+    response = test_client.post(
+        "/tick",
+        json={**TICK, "action_results": [result]},
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+
+    assert response.status_code == 200
+    system_message = provider.calls[0][0]["content"]
+    user_message = json.loads(provider.calls[0][-1]["content"])
+    assert user_message["action_results"] == [result]
+    assert "does not prove a player received a communication" in system_message
+    assert "switch to an unverified channel" in system_message
+    assert "do not repeat or rephrase the same content" in system_message
+    assert "do not immediately retry" in system_message
+
+
 def test_reset_clears_only_the_requested_round(client):
     test_client, provider = client
     headers = {"Authorization": f"Bearer {TOKEN}"}

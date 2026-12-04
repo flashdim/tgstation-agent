@@ -185,12 +185,14 @@ def test_action_cap():
     [
         "unknown_type",
         "invalid_args",
+        "invalid_channel",
         "invalid_ref",
         "not_visible",
         "dead",
         "cooldown",
         "rate_limited",
         "disabled",
+        "network_unavailable",
         "failed",
     ],
 )
@@ -213,6 +215,25 @@ def test_action_result_accepts_null_or_omitted_reason_and_rejects_unknown():
         )
     with pytest.raises(ValidationError):
         TickRequest.model_validate({**REQ, "action_results": [{**result, "reason": "typo"}]})
+
+
+def test_action_result_schema_lists_only_documented_reasons():
+    schema = TickRequest.model_json_schema()
+    reason_schema = schema["$defs"]["ActionResult"]["properties"]["reason"]["anyOf"][0]
+
+    assert reason_schema["enum"] == [
+        "unknown_type",
+        "invalid_args",
+        "invalid_channel",
+        "invalid_ref",
+        "not_visible",
+        "dead",
+        "cooldown",
+        "rate_limited",
+        "disabled",
+        "network_unavailable",
+        "failed",
+    ]
 
 
 def test_committed_schemas_are_current():
