@@ -185,6 +185,12 @@
           },
           "then": {
             "properties": {
+              "arrival_id": {
+                "type": "string"
+              },
+              "arrival_kind": {
+                "type": "string"
+              },
               "channel": {
                 "type": "null"
               },
@@ -230,6 +236,7 @@
             {
               "maxLength": 80,
               "minLength": 1,
+              "pattern": "\\S",
               "type": "string"
             },
             {
@@ -261,6 +268,7 @@
             {
               "maxLength": 80,
               "minLength": 1,
+              "pattern": "\\S",
               "type": "string"
             },
             {
