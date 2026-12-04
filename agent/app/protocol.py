@@ -19,7 +19,9 @@ Ref = Annotated[str, Field(min_length=1, max_length=64)]
 ArrivalId = Annotated[
     str, Field(min_length=1, max_length=MAX_ARRIVAL_ID, pattern=r"^[A-Za-z0-9_-]+$")
 ]
-ArrivalLabel = Annotated[str, Field(min_length=1, max_length=MAX_ARRIVAL_LABEL)]
+ArrivalLabel = Annotated[
+    str, Field(min_length=1, max_length=MAX_ARRIVAL_LABEL, pattern=r"\S")
+]
 
 
 class _Model(BaseModel):
@@ -65,6 +67,8 @@ class Event(_Model):
                     "then": {
                         "required": ["arrival_id", "arrival_kind"],
                         "properties": {
+                            "arrival_id": {"type": "string"},
+                            "arrival_kind": {"type": "string"},
                             "source": {"type": "null"},
                             "job": {"type": "null"},
                             "channel": {"type": "null"},
