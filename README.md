@@ -60,7 +60,9 @@ services:
 Compose reads this value from the project's `.env` for interpolation. Keep it out of tracked
 Compose and config files. For an existing tgstation config directory, copy the new sample
 `config/ai_agent.txt` if needed and add `$include ai_agent.txt` to `config/config.txt`. The
-integration is disabled by default; enabling it alone does not spawn an AI or send requests.
+integration is disabled by default; enabling it schedules `/reset` at round start and can fill an unclaimed
+AI job when credentials and job/spawn requirements are satisfied. Perception and action execution remain
+under development.
 
 ## Images
 
