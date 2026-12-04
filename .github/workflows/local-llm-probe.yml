@@ -1,0 +1,237 @@
+name: LLM integration probes
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/local-llm-probe.yml
+      - agent/tests/test_live_llm.py
+      - agent/tests/test_live_api_comparison.py
+      - agent/app/provider.py
+      - agent/app/main.py
+      - agent/app/service.py
+      - agent/app/protocol.py
+      - agent/requirements.txt
+      - agent/requirements-dev.txt
+      - compose*.yaml
+      - .env.example
+      - tools/download-local-model.sh
+
+permissions:
+  contents: read
+
+jobs:
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate cloud default and optional local profiles
+        run: |
+          set -eu
+          cp .env.example .env
+          test "$(docker compose config --services)" = tgstation-agent
+          docker compose config --format json > /tmp/cloud.json
+          docker compose --profile local-llm config --format json > /tmp/local.json
+          docker compose -f compose.yaml -f compose.vulkan.yaml --profile local-llm config --quiet
+          docker compose -f compose.yaml -f compose.cuda.yaml --profile local-llm config --quiet
+          python - <<'PY'
+          import json
+          cloud = json.load(open("/tmp/cloud.json"))["services"]["tgstation-agent"]
+          assert cloud["environment"]["LLM_BASE_URL"].startswith("https://")
+          assert cloud["environment"]["LLM_MODEL"] == "gemini-4-live"
+          assert cloud["environment"]["LLM_FALLBACK_MODEL"] == "gemini-3.8-live"
+          local = json.load(open("/tmp/local.json"))["services"]["tgstation-agent-llm"]
+          assert not local.get("ports"), "Do not publish the inference server"
+          assert not local.get("devices"), "CPU profile must not require GPU hardware"
+          assert any(v["target"] == "/models" and v["read_only"] for v in local["volumes"])
+          PY
+      - name: Verify model download failures are explicit
+        run: |
+          set -eu
+          test_dir=$(mktemp -d)
+          printf 'small test artifact' > "$test_dir/source"
+          checksum=$(sha256sum "$test_dir/source" | cut -d' ' -f1)
+          MODEL_URL="file://$test_dir/source" MODEL_SHA256="$checksum" \
+            MODEL_DIRECTORY="$test_dir/models" sh tools/download-local-model.sh
+          MODEL_URL="file://$test_dir/source" MODEL_SHA256="$checksum" \
+            MODEL_DIRECTORY="$test_dir/models" sh tools/download-local-model.sh
+          printf 'corrupted' > "$test_dir/models/model.gguf"
+          if MODEL_SHA256="$checksum" MODEL_DIRECTORY="$test_dir/models" sh tools/download-local-model.sh; then
+            echo "::error::Corrupt cached model was accepted"
+            exit 1
+          fi
+          if MODEL_URL="file://$test_dir/missing" MODEL_DIRECTORY="$test_dir/failed" \
+            sh tools/download-local-model.sh; then
+            echo "::error::Failed download was accepted"
+            exit 1
+          fi
+          test ! -f "$test_dir/failed/model.gguf"
+          if MODEL_URL="file://$test_dir/source" MODEL_SHA256="$(printf '%064d' 0)" \
+            MODEL_DIRECTORY="$test_dir/mismatch" sh tools/download-local-model.sh; then
+            echo "::error::Downloaded checksum mismatch was accepted"
+            exit 1
+          fi
+          test ! -f "$test_dir/mismatch/model.gguf"
+
+  probe:
+    name: probe (${{ matrix.alias }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - alias: qwen3-4b-instruct-2507
+            experimental: true
+            sha256: 3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597
+            url: https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf
+          - alias: gemma4-e2b
+            experimental: true
+            sha256: 0f1a91a281de002438842f54b4a186d7ea913be290c22ba2d10314e67e0e193a
+            url: https://huggingface.co/axteam/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-GGUF-Q4_K_M.gguf
+    env:
+      MODEL_SHA256: ${{ matrix.sha256 }}
+      MODEL_URL: ${{ matrix.url }}
+      LLM_BASE_URL: http://127.0.0.1:8081/v1
+      LLM_MODEL: ${{ matrix.alias }}
+      LLM_FALLBACK_MODEL: ""
+      TGAGENT_LIVE_LLM: "1"
+      TGAGENT_PROBE_PROVIDER: openai
+      LLM_LOCAL_ALIAS: ${{ matrix.alias }}
+      LLM_TIMEOUT_SECONDS: "180"
+      LLM_DEADLINE_SECONDS: "185"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install agent dependencies
+        run: pip install -r agent/requirements-dev.txt
+      - name: Cache pinned model
+        uses: actions/cache@v4
+        with:
+          path: .cache/local-llm
+          key: local-llm-${{ matrix.alias }}-${{ matrix.sha256 }}
+      - name: Download and verify model
+        run: |
+          set -eu
+          MODEL_DIRECTORY=.cache/local-llm sh tools/download-local-model.sh
+          ln -s .cache/local-llm models
+          cp .env.example .env
+      - name: Start CPU model server
+        run: |
+          docker compose --profile local-llm run -d --no-deps --name local-llm-probe \
+            -p 127.0.0.1:8081:8080 \
+            tgstation-agent-llm
+          for _ in $(seq 1 240); do
+            if curl -fsS http://127.0.0.1:8081/health >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs local-llm-probe
+          exit 1
+      - name: Probe actual agent tool calls
+        id: probe
+        working-directory: agent
+        run: pytest -q -s tests/test_live_llm.py
+      - name: Show model server logs on failure
+        if: failure()
+        run: docker logs local-llm-probe || true
+      - name: Record experimental result
+        if: always()
+        run: |
+          echo 'CPU model ${{ matrix.alias }}: ${{ steps.probe.outcome }} (180s/185s experimental budget, not production readiness).' >> "$GITHUB_STEP_SUMMARY"
+      - name: Stop probe server
+        if: always()
+        run: docker rm -f local-llm-probe || true
+
+  probe-gemini:
+    # Free-tier hosted model; rate limits or outages must not block merges.
+    name: probe-gemini (${{ matrix.probe }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - probe: live-primary
+            timeout: "9"
+            deadline: "10"
+            model: gemini-4-live
+          - probe: live-fallback-model
+            timeout: "9"
+            deadline: "10"
+            model: gemini-3.8-live
+          - probe: live-comparison
+            timeout: "10"
+            deadline: "11"
+    env:
+      LLM_TIMEOUT_SECONDS: ${{ matrix.timeout }}
+      LLM_DEADLINE_SECONDS: ${{ matrix.deadline }}
+    steps:
+      - name: Check probe configuration
+        id: config
+        env:
+          LLM_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$LLM_API_KEY" ]; then
+            echo "::notice::GEMINI_API_KEY secret is not set; skipping Gemini probe"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.config.outputs.ready == 'true'
+      - uses: actions/setup-python@v5
+        if: steps.config.outputs.ready == 'true'
+        with:
+          python-version: "3.12"
+      - name: Install agent dependencies
+        if: steps.config.outputs.ready == 'true'
+        run: pip install -r agent/requirements-dev.txt
+      - name: Probe production Gemini Live provider through /tick
+        id: live
+        if: steps.config.outputs.ready == 'true' && matrix.probe != 'live-comparison'
+        env:
+          LLM_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          LLM_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai/
+          LLM_MODEL: ${{ matrix.model }}
+          LLM_FALLBACK_MODEL: ""
+          TGAGENT_LIVE_LLM: "1"
+          TGAGENT_PROBE_PROVIDER: gemini-live
+        working-directory: agent
+        run: pytest -q -s --log-cli-level=WARNING tests/test_live_llm.py
+      - name: Compare chat completions and Live API
+        id: comparison
+        if: steps.config.outputs.ready == 'true' && matrix.probe == 'live-comparison'
+        env:
+          LLM_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          LLM_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai/
+          TGAGENT_COMPARE_CHAT_MODEL: gemini-3.5-flash-lite
+          GEMINI_LIVE_MODEL: gemini-4-live
+          TGAGENT_LIVE_COMPARE: "1"
+        working-directory: agent
+        run: pytest -q -s tests/test_live_api_comparison.py::test_gemini_live_api_comparison
+      - name: Record hosted result
+        if: always()
+        env:
+          PROBE: ${{ matrix.probe }}
+          READY: ${{ steps.config.outputs.ready }}
+          LIVE_OUTCOME: ${{ steps.live.outcome }}
+          COMPARISON_OUTCOME: ${{ steps.comparison.outcome }}
+          JOB_STATUS: ${{ job.status }}
+          TIMEOUT: ${{ matrix.timeout }}
+          DEADLINE: ${{ matrix.deadline }}
+        run: |
+          if [ "$READY" != "true" ] && [ "$JOB_STATUS" = "success" ]; then
+            result=skipped
+          elif [ "$JOB_STATUS" != "success" ]; then
+            result="$JOB_STATUS"
+          elif [ "$PROBE" = "live-comparison" ]; then
+            result="$COMPARISON_OUTCOME"
+          else
+            result="$LIVE_OUTCOME"
+          fi
+          echo "Cloud $PROBE: $result (${TIMEOUT}s/${DEADLINE}s budget). See probe logs for details." >> "$GITHUB_STEP_SUMMARY"

@@ -1,7 +1,10 @@
 """HTTP API for the tgstation LLM agent."""
 
+import json
 import os
 import secrets
+import time
+import uuid
 from functools import lru_cache
 from typing import Annotated
 
@@ -9,9 +12,17 @@ from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app import diagnostics
 from app.protocol import MAX_PAYLOAD_BYTES, ResetRequest, ResetResponse, TickRequest, TickResponse
-from app.provider import OpenAICompatibleProvider, ProviderConfigurationError
-from app.service import AgentService, SessionStore
+from app.provider import (
+    DEFAULT_BASE_URL,
+    DEFAULT_TIMEOUT_SECONDS,
+    GeminiLiveProvider,
+    OpenAICompatibleProvider,
+    ProviderConfigurationError,
+    duration_from_environment,
+)
+from app.service import GENERATION_DEADLINE_SECONDS, AgentService, SessionStore
 
 app = FastAPI(title="tgstation-agent")
 app.state.sessions = SessionStore()
@@ -35,7 +46,7 @@ class BodySizeLimitMiddleware:
         if content_length:
             try:
                 if int(content_length) > self.max_bytes:
-                    await self._reject(send)
+                    await self._reject(scope, send, body_bytes=int(content_length))
                     return
             except ValueError:
                 pass
@@ -48,7 +59,9 @@ class BodySizeLimitMiddleware:
             if message["type"] == "http.request":
                 body.extend(message.get("body", b""))
                 if len(body) > self.max_bytes:
-                    await self._reject(send)
+                    body_bytes = len(body)
+                    body.clear()
+                    await self._reject(scope, send, body_bytes=body_bytes)
                     return
                 if not message.get("more_body", False):
                     break
@@ -64,21 +77,95 @@ class BodySizeLimitMiddleware:
             sent = True
             return {"type": "http.request", "body": bytes(body), "more_body": False}
 
-        await self.application(scope, replay_receive, send)
+        if scope["path"] not in {"/tick", "/reset"} or scope["method"] != "POST":
+            await self.application(scope, replay_receive, send)
+            return
 
-    async def _reject(self, send: Send) -> None:
-        body = b'{"detail":"request body too large"}'
-        await send(
+        try:
+            request_body = json.loads(body)
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            request_body = "[invalid JSON omitted]"
+        ids = request_body if isinstance(request_body, dict) else {}
+        token = diagnostics.context.set(
             {
-                "type": "http.response.start",
-                "status": 413,
-                "headers": [
-                    (b"content-type", b"application/json"),
-                    (b"content-length", str(len(body)).encode("ascii")),
-                ],
+                "request_id": uuid.uuid4().hex,
+                "round_id": ids.get("round_id"),
+                "tick_id": ids.get("tick_id"),
             }
         )
-        await send({"type": "http.response.body", "body": body})
+        started = time.monotonic()
+        response_body = bytearray()
+        response_status = None
+
+        async def capture_send(message: Message) -> None:
+            nonlocal response_status
+            if message["type"] == "http.response.start":
+                response_status = message["status"]
+            elif message["type"] == "http.response.body":
+                response_body.extend(message.get("body", b""))
+            await send(message)
+
+        diagnostics.emit("http.request", direction="inbound", route=scope["path"], body=request_body)
+        try:
+            await self.application(scope, replay_receive, capture_send)
+        finally:
+            try:
+                body_json = json.loads(response_body)
+            except (ValueError, UnicodeDecodeError, RecursionError):
+                body_json = "[non-JSON response omitted]"
+            ctx = diagnostics.context.get() or {}
+            diagnostics.emit(
+                "http.response",
+                direction="outbound",
+                route=scope["path"],
+                status=response_status,
+                elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+                outcome=ctx.get("outcome", "success" if response_status == 200 else "http_error"),
+                body=body_json,
+            )
+            diagnostics.context.reset(token)
+
+    async def _reject(self, scope: Scope, send: Send, *, body_bytes: int) -> None:
+        body = b'{"detail":"request body too large"}'
+        trace = scope["method"] == "POST" and scope["path"] in {"/tick", "/reset"}
+        context_token = None
+        started = time.monotonic()
+        if trace:
+            context_token = diagnostics.context.set(
+                {"request_id": uuid.uuid4().hex, "round_id": None, "tick_id": None}
+            )
+            diagnostics.emit(
+                "http.request",
+                direction="inbound",
+                route=scope["path"],
+                body="[request body omitted: too large]",
+                body_bytes=body_bytes,
+            )
+        try:
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 413,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(body)).encode("ascii")),
+                    ],
+                }
+            )
+            await send({"type": "http.response.body", "body": body})
+            if trace:
+                diagnostics.emit(
+                    "http.response",
+                    direction="outbound",
+                    route=scope["path"],
+                    status=413,
+                    elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+                    outcome="payload_too_large",
+                    body={"detail": "request body too large"},
+                )
+        finally:
+            if context_token is not None:
+                diagnostics.context.reset(context_token)
 
 
 app.add_middleware(BodySizeLimitMiddleware, max_bytes=MAX_PAYLOAD_BYTES)
@@ -112,13 +199,23 @@ async def require_agent_token(
 @lru_cache
 def create_service() -> AgentService:
     try:
-        provider = OpenAICompatibleProvider.from_environment()
+        deadline = duration_from_environment("LLM_DEADLINE_SECONDS", GENERATION_DEADLINE_SECONDS)
+        timeout = duration_from_environment("LLM_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS)
+        if timeout >= deadline:
+            raise ProviderConfigurationError(
+                "LLM_TIMEOUT_SECONDS must be shorter than LLM_DEADLINE_SECONDS"
+            )
+        base_url = os.getenv("LLM_BASE_URL", DEFAULT_BASE_URL)
+        if base_url.rstrip("/") == DEFAULT_BASE_URL.rstrip("/"):
+            provider = GeminiLiveProvider.from_environment()
+        else:
+            provider = OpenAICompatibleProvider.from_environment()
     except ProviderConfigurationError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="LLM provider is not configured",
+            detail=f"LLM provider is not configured: {exc}",
         ) from exc
-    return AgentService(provider)
+    return AgentService(provider, generation_deadline_seconds=deadline)
 
 
 @app.get("/health")

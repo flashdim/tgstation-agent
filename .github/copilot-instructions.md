@@ -57,7 +57,7 @@ compose.yaml            # agent service on private_tg
 ```bash
 cd agent && pip install -r requirements-dev.txt
 ruff check . && pytest        # lint + tests (run from agent/)
-docker build agent            # image build
+docker build .                # image build
 ```
 
 ## Conventions

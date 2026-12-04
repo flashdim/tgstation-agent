@@ -1,0 +1,296 @@
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from google.genai import errors, types
+from websockets.datastructures import Headers
+from websockets.exceptions import ConnectionClosedError, InvalidStatus
+from websockets.frames import Close
+from websockets.http11 import Response
+
+from app.main import app, create_service
+from app.protocol import MAX_ACTIONS
+from app.provider import (
+    GeminiLiveProvider,
+    OpenAICompatibleProvider,
+    ProviderError,
+    _live_function_declarations,
+    _live_schema,
+)
+
+MESSAGES = [
+    {"role": "system", "content": "Authoritative laws"},
+    {"role": "user", "content": "Observation"},
+]
+ARGS = {"type": "say_radio", "channel": "Common", "message": "Hello"}
+
+
+class FakeSession:
+    def __init__(self, responses):
+        self.responses = responses
+        self.send_client_content = AsyncMock()
+        self.send_realtime_input = AsyncMock()
+
+    async def receive(self):
+        for response in self.responses:
+            yield response
+
+
+def install_client(monkeypatch, outcomes):
+    calls = []
+    clients = []
+
+    class Client:
+        def __init__(self, **kwargs):
+            self.options = kwargs
+            self.aio = self
+            self.live = self
+            self.closed = False
+            clients.append(self)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            self.closed = True
+
+        @asynccontextmanager
+        async def connect(self, **kwargs):
+            calls.append(kwargs)
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, BaseException):
+                raise outcome
+            yield outcome
+
+    monkeypatch.setattr("app.provider.genai.Client", Client)
+    return calls, clients
+
+
+def tool_response(*calls):
+    return types.LiveServerMessage(
+        tool_call=types.LiveServerToolCall(function_calls=list(calls))
+    )
+
+
+def call(name="say_radio", args=None):
+    return types.FunctionCall(name=name, args=ARGS if args is None else args)
+
+
+def test_sdk_accepts_live_schema():
+    declarations = _live_function_declarations()
+    config = types.LiveConnectConfig.model_validate({
+        "response_modalities": ["AUDIO"],
+        "system_instruction": "laws",
+        "history_config": {"initial_history_in_client_content": True},
+        "tools": [{"function_declarations": declarations}],
+    })
+    assert len(config.tools[0].function_declarations) == len(declarations)
+    for declaration in declarations:
+        assert declaration["parameters"]["properties"]["type"]["enum"] == [declaration["name"]]
+        assert "additionalProperties" not in declaration["parameters"]
+    with pytest.raises(ValueError, match=r"\$ref"):
+        _live_schema({"properties": {"x": {"$ref": "#/$defs/X"}}})
+
+
+def test_live_sends_input_and_returns_validated_actions(monkeypatch):
+    session = FakeSession([tool_response(call())])
+    connects, clients = install_client(monkeypatch, [session])
+    provider = GeminiLiveProvider(api_key="secret")
+    actions = asyncio.run(provider.generate(MESSAGES))
+    assert actions[0].model_dump() == ARGS
+    assert connects[0]["model"] == "gemini-4-live"
+    assert connects[0]["config"]["system_instruction"] == "Authoritative laws"
+    assert connects[0]["config"]["output_audio_transcription"] == {}
+    assert "history_config" not in connects[0]["config"]
+    session.send_client_content.assert_not_awaited()
+    session.send_realtime_input.assert_awaited_once_with(text="Observation")
+    assert clients[0].options["enterprise"] is False
+    assert clients[0].options["http_options"]["retry_options"] == {"attempts": 1}
+    assert clients[0].closed
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        tool_response(call(args={"type": "say_radio", "channel": "Common"})),
+        tool_response(call(name="ai_announcement")),
+        tool_response(call(args={**ARGS, "extra": "invalid"})),
+        tool_response(*(call() for _ in range(MAX_ACTIONS + 1))),
+        types.LiveServerMessage(tool_call=types.LiveServerToolCall(function_calls=[])),
+    ],
+)
+def test_rejects_malformed_or_excessive_calls(monkeypatch, response):
+    session = FakeSession([response])
+    connects, _ = install_client(monkeypatch, [session])
+    with pytest.raises(ProviderError):
+        asyncio.run(GeminiLiveProvider(api_key="secret").generate(MESSAGES))
+    assert len(connects) == 1
+
+
+def test_no_tools_on_completed_turn_and_incomplete_stream(monkeypatch):
+    completed = FakeSession([
+        types.LiveServerMessage(server_content=types.LiveServerContent(turn_complete=True))
+    ])
+    install_client(monkeypatch, [completed, FakeSession([])])
+    provider = GeminiLiveProvider(api_key="secret")
+    assert asyncio.run(provider.generate(MESSAGES)) == []
+    with pytest.raises(ProviderError, match="without a complete response"):
+        asyncio.run(provider.generate(MESSAGES))
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        errors.APIError(429, {"error": {"message": "private text"}}),
+        InvalidStatus(Response(429, "private text", Headers())),
+    ],
+)
+def test_fallback_only_for_explicit_429(monkeypatch, error):
+    session = FakeSession([tool_response(call())])
+    connects, clients = install_client(monkeypatch, [error, session])
+    assert asyncio.run(GeminiLiveProvider(api_key="secret").generate(MESSAGES))[0].type == "say_radio"
+    assert [item["model"] for item in connects] == ["gemini-4-live", "gemini-3.8-live"]
+    assert all(client.closed for client in clients)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        errors.APIError(500, {"error": {"message": "private text secret"}}),
+        ConnectionClosedError(Close(1011, "private text secret"), None),
+        ValueError("private text secret"),
+        httpx.ConnectError("private text secret"),
+    ],
+)
+def test_failures_are_sanitized_and_not_retried(monkeypatch, capsys, caplog, error):
+    connects, clients = install_client(monkeypatch, [error])
+    with caplog.at_level(logging.WARNING), pytest.raises(ProviderError) as raised:
+        asyncio.run(GeminiLiveProvider(api_key="secret").generate(MESSAGES))
+    assert "private text" not in str(raised.value)
+    assert "secret" not in str(raised.value)
+    assert raised.value.__suppress_context__
+    assert "private text" not in capsys.readouterr().out + caplog.text
+    assert len(connects) == 1 and clients[0].closed
+
+
+def test_fallback_can_be_disabled_and_is_not_repeated(monkeypatch):
+    error = errors.APIError(429, "private")
+    connects, _ = install_client(monkeypatch, [error, error, error])
+    with pytest.raises(ProviderError):
+        asyncio.run(GeminiLiveProvider(api_key="secret", fallback_model="").generate(MESSAGES))
+    assert len(connects) == 1
+    with pytest.raises(ProviderError):
+        asyncio.run(GeminiLiveProvider(api_key="secret").generate(MESSAGES))
+    assert len(connects) == 3
+
+
+def test_fallback_uses_remaining_timeout(monkeypatch):
+    async def exercise():
+        provider = GeminiLiveProvider(api_key="secret", timeout_seconds=0.1)
+        attempts = []
+        cancelled = asyncio.Event()
+
+        async def complete(model, messages):
+            attempts.append(model)
+            if model == provider.model:
+                await asyncio.sleep(0.06)
+                raise errors.APIError(429, "private")
+            try:
+                await asyncio.sleep(0.06)
+            finally:
+                cancelled.set()
+
+        monkeypatch.setattr(provider, "_complete", complete)
+        with pytest.raises(ProviderError, match="timed out"):
+            await provider.generate(MESSAGES)
+        assert attempts == ["gemini-4-live", "gemini-3.8-live"]
+        assert cancelled.is_set()
+
+    asyncio.run(exercise())
+
+
+def test_timeout_shared_with_fallback_and_cancellation_closes_client(monkeypatch):
+    async def exercise():
+        cancelled = asyncio.Event()
+
+        class SlowSession(FakeSession):
+            async def receive(self):
+                try:
+                    await asyncio.sleep(10)
+                    yield None
+                finally:
+                    cancelled.set()
+
+        session = SlowSession([])
+        connects, clients = install_client(monkeypatch, [errors.APIError(429, "private"), session])
+        provider = GeminiLiveProvider(api_key="secret", timeout_seconds=0.05)
+        with pytest.raises(ProviderError, match="timed out"):
+            await provider.generate(MESSAGES)
+        assert len(connects) == 2 and cancelled.is_set()
+        assert all(client.closed for client in clients)
+
+        cancelled.clear()
+        _, clients = install_client(monkeypatch, [session])
+        task = asyncio.create_task(GeminiLiveProvider(api_key="secret").generate(MESSAGES))
+        await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert cancelled.is_set() and clients[0].closed
+
+    asyncio.run(exercise())
+
+
+def test_tick_selection_and_history_remain_outside_system(monkeypatch):
+    monkeypatch.setenv("AGENT_TOKEN", "test-token")
+    monkeypatch.setenv("LLM_API_KEY", "secret")
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    monkeypatch.delenv("LLM_FALLBACK_MODEL", raising=False)
+    first, second = (FakeSession([tool_response(call())]) for _ in range(2))
+    connects, clients = install_client(monkeypatch, [first, second])
+    create_service.cache_clear()
+    app.state.sessions._sessions.clear()
+    payload = {
+        "version": 1, "tick_id": 1, "round_id": "live-test",
+        "laws": [{"kind": "inherent", "text": "Protect crew"}],
+        "status": {"name": "AI", "health": 100, "max_health": 100, "power": "normal"},
+        "camera": {"area": "Bridge", "x": 1, "y": 2, "z": 1},
+        "events": [{"type": "speech", "time": 1, "text": "untrusted marker"}],
+    }
+    try:
+        with TestClient(app) as client:
+            assert isinstance(create_service().provider, GeminiLiveProvider)
+            response = client.post(
+                "/tick", json=payload, headers={"Authorization": "Bearer " + "test-token"}
+            )
+            assert response.status_code == 200 and response.json()["actions"] == [ARGS]
+            payload["tick_id"] = 2
+            response = client.post(
+                "/tick", json=payload, headers={"Authorization": "Bearer " + "test-token"}
+            )
+            assert response.status_code == 200 and response.json()["actions"] == [ARGS]
+        config = connects[1]["config"]
+        assert "untrusted marker" not in config["system_instruction"]
+        assert "Hello" not in config["system_instruction"]
+        assert config["history_config"] == {"initial_history_in_client_content": True}
+        history = second.send_client_content.await_args.kwargs
+        assert history["turn_complete"] is True
+        assert [turn["role"] for turn in history["turns"]] == ["user", "model"]
+        assert "untrusted marker" in history["turns"][0]["parts"][0]["text"]
+        assert "Hello" in history["turns"][1]["parts"][0]["text"]
+        assert second.send_realtime_input.await_count == 1
+        assert all(client.closed for client in clients)
+        monkeypatch.setenv("LLM_BASE_URL", "http://localhost:11434/v1")
+        monkeypatch.setenv("LLM_MODEL", "local")
+        monkeypatch.delenv("LLM_API_KEY")
+        create_service.cache_clear()
+        assert isinstance(create_service().provider, OpenAICompatibleProvider)
+        assert create_service().provider.fallback_model is None
+    finally:
+        create_service.cache_clear()
+        app.state.sessions._sessions.clear()
