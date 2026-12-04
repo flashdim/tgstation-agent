@@ -225,6 +225,69 @@ def test_human_arrival_identity_is_escaped_as_untrusted_data(client):
     assert "Protect humans." in provider.calls[0][0]["content"]
 
 
+def test_arrival_replay_round_isolation_and_reset(client):
+    test_client, provider = client
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    arrival = {
+        "type": "human_arrival",
+        "time": 1,
+        "arrival_id": "arrival_1",
+        "arrival_kind": "round_start",
+    }
+    original = {**TICK, "events": [arrival]}
+    replay = {**original, "tick_id": 2}
+
+    assert test_client.post("/tick", json=original, headers=headers).status_code == 200
+    assert test_client.post("/tick", json=replay, headers=headers).status_code == 200
+    replay_messages = provider.calls[1]
+    assert json.loads(replay_messages[1]["content"])["events"][0]["arrival_id"] == "arrival_1"
+    assert json.loads(replay_messages[-1]["content"])["events"][0]["arrival_id"] == "arrival_1"
+    assert json.loads(replay_messages[-1]["content"])["events"][0]["arrival_name"] is None
+
+    other_round = {**original, "round_id": "round-b"}
+    assert test_client.post("/tick", json=other_round, headers=headers).status_code == 200
+    assert len(provider.calls[2]) == 2
+    assert test_client.post(
+        "/reset", json={"version": 1, "round_id": "round-a"}, headers=headers
+    ).status_code == 200
+    assert test_client.post("/tick", json=replay, headers=headers).status_code == 200
+    assert len(provider.calls[3]) == 2
+    assert test_client.post(
+        "/tick", json={**other_round, "tick_id": 2}, headers=headers
+    ).status_code == 200
+    assert len(provider.calls[4]) == 4
+    assert test_client.post("/reset", json={"version": 1}, headers=headers).status_code == 200
+    assert test_client.post("/tick", json=other_round, headers=headers).status_code == 200
+    assert len(provider.calls[5]) == 2
+
+
+def test_arrival_tick_limits_and_invalid_payloads_fail_before_provider(client):
+    test_client, provider = client
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    arrival = {
+        "type": "human_arrival",
+        "time": 1,
+        "arrival_id": "arrival_1",
+        "arrival_kind": "late_join",
+    }
+    assert test_client.post(
+        "/tick", json={**TICK, "events": [arrival] * 50, "dropped_events": 3},
+        headers=headers,
+    ).status_code == 200
+    observed = json.loads(provider.calls[0][-1]["content"])
+    assert len(observed["events"]) == 50
+    assert observed["dropped_events"] == 3
+
+    for payload in (
+        {**TICK, "events": [arrival] * 51},
+        {**TICK, "events": [{**arrival, "arrival_id": None}]},
+        {**TICK, "events": [{**arrival, "type": "future_arrival"}]},
+        {**TICK, "events": [arrival], "version": 2},
+    ):
+        assert test_client.post("/tick", json=payload, headers=headers).status_code == 422
+    assert len(provider.calls) == 1
+
+
 def test_communication_action_results_have_safe_retry_guidance(client):
     test_client, provider = client
     result = {
