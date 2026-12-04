@@ -74,6 +74,8 @@ the DM timeout above 10 s with transport margin when using those defaults.
 Rules:
 
 - `laws` is the full current lawset every tick. The agent puts it in the system prompt only.
+- `status.name` is the AI's current in-game name, including after a rename. It is an untrusted
+  observation, HTML-escaped in the agent's user message; the latest status supersedes earlier names.
 - `events[].source`, `job` and `text` are crew-controlled and untrusted. The agent wraps and escapes them
   (`<crew_radio speaker="...">`); DM only strips BYOND markup and control characters.
 - `time` is world time in seconds. `tick_id` is monotonic within a round and echoed back.
