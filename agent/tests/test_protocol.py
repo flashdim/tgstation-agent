@@ -1,5 +1,7 @@
+from typing import Literal
+
 import pytest
-from pydantic import TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from app.export_schema import OUT, render
 from app.protocol import MAX_ACTIONS, MAX_STATION_NAME, Action, TickRequest, TickResponse
@@ -128,6 +130,29 @@ def test_unknown_event_type_is_rejected():
 
     with pytest.raises(ValidationError):
         TickRequest.model_validate({**REQ, "events": [event]})
+
+
+def test_pre_arrival_v1_receiver_rejects_new_event():
+    class LegacyEvent(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        type: Literal["radio", "speech", "alert", "law_change", "action_result", "system"]
+        time: float
+        source: str | None = None
+        job: str | None = None
+        channel: str | None = None
+        ref: str | None = None
+        text: str = ""
+
+    assert LegacyEvent.model_validate(REQ["events"][0]).type == "radio"
+    arrival = {
+        "type": "human_arrival",
+        "time": 1,
+        "arrival_id": "arrival_1",
+        "arrival_kind": "round_start",
+    }
+    assert TickRequest.model_validate({**REQ, "round_id": "r1", "events": [arrival]})
+    with pytest.raises(ValidationError):
+        LegacyEvent.model_validate(arrival)
 
 
 def test_arrival_conditional_requirements_are_exported_in_schema():
