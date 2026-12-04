@@ -2,7 +2,7 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from app.export_schema import OUT, render
-from app.protocol import MAX_ACTIONS, Action, TickRequest, TickResponse
+from app.protocol import MAX_ACTIONS, MAX_STATION_NAME, Action, TickRequest, TickResponse
 
 REQ = {
     "version": 1,
@@ -16,6 +16,21 @@ REQ = {
 
 def test_request_roundtrip():
     assert TickRequest.model_validate(REQ).events[0].channel == "Common"
+
+
+@pytest.mark.parametrize("name", [None, "", "Station", "🚀" * MAX_STATION_NAME])
+def test_optional_station_name_accepts_bounded_values(name):
+    assert TickRequest.model_validate({**REQ, "station_name": name}).station_name == name
+
+
+def test_station_name_is_optional_for_existing_clients():
+    assert TickRequest.model_validate(REQ).station_name is None
+
+
+@pytest.mark.parametrize("name", ["🚀" * (MAX_STATION_NAME + 1), 123, ["Station"]])
+def test_station_name_rejects_invalid_values(name):
+    with pytest.raises(ValidationError):
+        TickRequest.model_validate({**REQ, "station_name": name})
 
 
 def test_unknown_field_rejected():

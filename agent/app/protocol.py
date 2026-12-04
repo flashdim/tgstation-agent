@@ -9,6 +9,7 @@ MAX_EVENTS = 50
 MAX_ENTITIES = 60
 MAX_ACTIONS = 3
 MAX_TEXT = 500
+MAX_STATION_NAME = 80
 MAX_PAYLOAD_BYTES = 64 * 1024
 
 Text = Annotated[str, Field(max_length=MAX_TEXT)]
@@ -97,6 +98,7 @@ class TickRequest(_Model):
     version: Literal[1] = PROTOCOL_VERSION
     tick_id: int = Field(ge=1, description="Monotonic per round; echoed in the response")
     round_id: str | None = None
+    station_name: str | None = Field(default=None, max_length=MAX_STATION_NAME)
     laws: list[Law]
     status: Status
     camera: Camera
