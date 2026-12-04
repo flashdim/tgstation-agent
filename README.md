@@ -44,6 +44,26 @@ model and set its fallback to a compatible model or explicitly empty.
 After editing `.env`, run `docker compose up -d --force-recreate tgstation-agent`.
 BYOND still connects only to the agent; it never contacts the cloud provider directly.
 
+### Connecting tgstation
+
+The DM-side integration is still in development (flashdim/tgstation#45 and flashdim/tgstation#47).
+The agent service's `env_file` does not set variables in the tgstation container. When combining
+the services in one Compose project, also pass the same token to the game server:
+
+```yaml
+services:
+  tgstation:
+    environment:
+      AGENT_TOKEN: ${AGENT_TOKEN:?Set AGENT_TOKEN in .env}
+```
+
+Compose reads this value from the project's `.env` for interpolation. Keep it out of tracked
+Compose and config files. For an existing tgstation config directory, copy the new sample
+`config/ai_agent.txt` if needed and add `$include ai_agent.txt` to `config/config.txt`. The
+integration is disabled by default; enabling it schedules `/reset` at round start and can fill an unclaimed
+AI job when credentials and job/spawn requirements are satisfied. Perception and action execution remain
+under development.
+
 ## Images
 
 CI publishes `ghcr.io/flashdim/tgstation-agent:dev` for `main` and `dev-pr<number>` for pull requests from this
