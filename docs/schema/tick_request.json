@@ -155,7 +155,122 @@
     },
     "Event": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "else": {
+            "properties": {
+              "arrival_id": {
+                "type": "null"
+              },
+              "arrival_job": {
+                "type": "null"
+              },
+              "arrival_kind": {
+                "type": "null"
+              },
+              "arrival_name": {
+                "type": "null"
+              }
+            }
+          },
+          "if": {
+            "properties": {
+              "type": {
+                "const": "human_arrival"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "channel": {
+                "type": "null"
+              },
+              "job": {
+                "type": "null"
+              },
+              "ref": {
+                "type": "null"
+              },
+              "source": {
+                "type": "null"
+              },
+              "text": {
+                "const": ""
+              }
+            },
+            "required": [
+              "arrival_id",
+              "arrival_kind"
+            ]
+          }
+        }
+      ],
       "properties": {
+        "arrival_id": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Opaque, round-scoped identity for deduplicating delivery of an arrival event",
+          "title": "Arrival Id"
+        },
+        "arrival_job": {
+          "anyOf": [
+            {
+              "maxLength": 80,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "AI-visible job label; untrusted observation data",
+          "title": "Arrival Job"
+        },
+        "arrival_kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "round_start",
+                "late_join"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Arrival Kind"
+        },
+        "arrival_name": {
+          "anyOf": [
+            {
+              "maxLength": 80,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "AI-visible display name; untrusted player-controlled data",
+          "title": "Arrival Name"
+        },
         "channel": {
           "anyOf": [
             {
@@ -226,7 +341,8 @@
             "alert",
             "law_change",
             "action_result",
-            "system"
+            "system",
+            "human_arrival"
           ],
           "title": "Type",
           "type": "string"
@@ -344,6 +460,41 @@
     }
   },
   "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "events": {
+            "contains": {
+              "properties": {
+                "type": {
+                  "const": "human_arrival"
+                }
+              },
+              "required": [
+                "type"
+              ]
+            }
+          }
+        },
+        "required": [
+          "events"
+        ]
+      },
+      "then": {
+        "properties": {
+          "round_id": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          }
+        },
+        "required": [
+          "round_id"
+        ]
+      }
+    }
+  ],
   "properties": {
     "action_results": {
       "description": "Outcomes of the previous response's actions",
