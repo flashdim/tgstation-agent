@@ -18,6 +18,128 @@ def test_request_roundtrip():
     assert TickRequest.model_validate(REQ).events[0].channel == "Common"
 
 
+def test_human_arrival_event_requires_round_scoped_identity():
+    arrival = {
+        "type": "human_arrival",
+        "time": 12.5,
+        "arrival_id": "arrival_1",
+        "arrival_kind": "late_join",
+        "arrival_name": "Ada",
+        "arrival_job": "Engineer",
+    }
+
+    request = TickRequest.model_validate(
+        {**REQ, "round_id": "round-a", "events": [arrival, arrival]}
+    )
+
+    assert request.events[0].arrival_id == request.events[1].arrival_id
+    assert request.events[0].arrival_kind == "late_join"
+
+
+@pytest.mark.parametrize(
+    "arrival",
+    [
+        {"type": "human_arrival", "time": 1, "arrival_kind": "late_join"},
+        {"type": "human_arrival", "time": 1, "arrival_id": "arrival_1"},
+        {
+            "type": "human_arrival",
+            "time": 1,
+            "arrival_id": "arrival_1",
+            "arrival_kind": "respawn",
+        },
+        {
+            "type": "human_arrival",
+            "time": 1,
+            "arrival_id": "arrival_1",
+            "arrival_kind": "late_join",
+            "source": "Account",
+        },
+        {
+            "type": "human_arrival",
+            "time": 1,
+            "arrival_id": "arrival_1",
+            "arrival_kind": "late_join",
+            "text": "extra event text",
+        },
+        {
+            "type": "human_arrival",
+            "time": 1,
+            "arrival_id": "arrival_1",
+            "arrival_kind": "late_join",
+            "arrival_name": " ",
+        },
+        {
+            "type": "human_arrival",
+            "time": 1,
+            "arrival_id": "arrival!1",
+            "arrival_kind": "late_join",
+        },
+        {
+            "type": "human_arrival",
+            "time": 1,
+            "arrival_id": "a" * 65,
+            "arrival_kind": "late_join",
+        },
+        {
+            "type": "human_arrival",
+            "time": 1,
+            "arrival_id": "arrival_1",
+            "arrival_kind": "late_join",
+            "arrival_name": "A" * 81,
+        },
+    ],
+)
+def test_invalid_human_arrival_event_is_rejected(arrival):
+    with pytest.raises(ValidationError):
+        TickRequest.model_validate(
+            {**REQ, "round_id": "round-a", "events": [arrival]}
+        )
+
+
+def test_human_arrival_requires_round_id():
+    arrival = {
+        "type": "human_arrival",
+        "time": 1,
+        "arrival_id": "arrival_1",
+        "arrival_kind": "round_start",
+    }
+
+    with pytest.raises(ValidationError):
+        TickRequest.model_validate({**REQ, "events": [arrival]})
+    with pytest.raises(ValidationError):
+        TickRequest.model_validate({**REQ, "round_id": " ", "events": [arrival]})
+
+
+def test_arrival_fields_are_rejected_on_other_event_types():
+    event = {
+        "type": "radio",
+        "time": 1,
+        "source": "Crew",
+        "text": "Hello",
+        "arrival_id": "arrival_1",
+    }
+
+    with pytest.raises(ValidationError):
+        TickRequest.model_validate({**REQ, "events": [event]})
+
+
+def test_unknown_event_type_is_rejected():
+    event = {"type": "unknown_arrival_type", "time": 1}
+
+    with pytest.raises(ValidationError):
+        TickRequest.model_validate({**REQ, "events": [event]})
+
+
+def test_arrival_conditional_requirements_are_exported_in_schema():
+    schema = TickRequest.model_json_schema()
+    event_condition = schema["$defs"]["Event"]["allOf"][0]
+    tick_condition = schema["allOf"][0]
+
+    assert event_condition["then"]["required"] == ["arrival_id", "arrival_kind"]
+    assert event_condition["then"]["properties"]["text"] == {"const": ""}
+    assert tick_condition["then"]["required"] == ["round_id"]
+
+
 @pytest.mark.parametrize("name", [None, "", "Station", "🚀" * MAX_STATION_NAME])
 def test_optional_station_name_accepts_bounded_values(name):
     assert TickRequest.model_validate({**REQ, "station_name": name}).station_name == name

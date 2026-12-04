@@ -1,8 +1,8 @@
 """DM <-> agent wire protocol, version 1. Keep docs/protocol.md in sync."""
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 PROTOCOL_VERSION = 1
 MAX_EVENTS = 50
@@ -10,10 +10,18 @@ MAX_ENTITIES = 60
 MAX_ACTIONS = 3
 MAX_TEXT = 500
 MAX_STATION_NAME = 80
+MAX_ARRIVAL_ID = 64
+MAX_ARRIVAL_LABEL = 80
 MAX_PAYLOAD_BYTES = 64 * 1024
 
 Text = Annotated[str, Field(max_length=MAX_TEXT)]
 Ref = Annotated[str, Field(min_length=1, max_length=64)]
+ArrivalId = Annotated[
+    str, Field(min_length=1, max_length=MAX_ARRIVAL_ID, pattern=r"^[A-Za-z0-9_-]+$")
+]
+ArrivalLabel = Annotated[
+    str, Field(min_length=1, max_length=MAX_ARRIVAL_LABEL, pattern=r"\S")
+]
 
 
 class _Model(BaseModel):
@@ -47,13 +55,78 @@ class Camera(_Model):
 
 
 class Event(_Model):
-    type: Literal["radio", "speech", "alert", "law_change", "action_result", "system"]
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "allOf": [
+                {
+                    "if": {
+                        "properties": {"type": {"const": "human_arrival"}},
+                        "required": ["type"],
+                    },
+                    "then": {
+                        "required": ["arrival_id", "arrival_kind"],
+                        "properties": {
+                            "arrival_id": {"type": "string"},
+                            "arrival_kind": {"type": "string"},
+                            "source": {"type": "null"},
+                            "job": {"type": "null"},
+                            "channel": {"type": "null"},
+                            "ref": {"type": "null"},
+                            "text": {"const": ""},
+                        },
+                    },
+                    "else": {
+                        "properties": {
+                            "arrival_id": {"type": "null"},
+                            "arrival_kind": {"type": "null"},
+                            "arrival_name": {"type": "null"},
+                            "arrival_job": {"type": "null"},
+                        }
+                    },
+                }
+            ]
+        },
+    )
+    type: Literal[
+        "radio", "speech", "alert", "law_change", "action_result", "system", "human_arrival"
+    ]
     time: float = Field(description="World time in seconds")
     source: str | None = Field(default=None, description="Speaker name; untrusted crew data")
     job: str | None = None
     channel: str | None = Field(default=None, description="Radio channel name when applicable")
     ref: Ref | None = None
     text: Text = ""
+    arrival_id: ArrivalId | None = Field(
+        default=None,
+        description="Opaque, round-scoped identity for deduplicating delivery of an arrival event",
+    )
+    arrival_kind: Literal["round_start", "late_join"] | None = None
+    arrival_name: ArrivalLabel | None = Field(
+        default=None, description="AI-visible display name; untrusted player-controlled data"
+    )
+    arrival_job: ArrivalLabel | None = Field(
+        default=None, description="AI-visible job label; untrusted observation data"
+    )
+
+    @model_validator(mode="after")
+    def validate_arrival_fields(self) -> Self:
+        arrival_fields = (self.arrival_id, self.arrival_kind, self.arrival_name, self.arrival_job)
+        if self.type == "human_arrival":
+            if self.arrival_id is None or self.arrival_kind is None:
+                raise ValueError("human_arrival requires arrival_id and arrival_kind")
+            if any(value is not None for value in (self.source, self.job, self.channel, self.ref)):
+                raise ValueError("human_arrival must use arrival-specific identity fields")
+            if self.text:
+                raise ValueError("human_arrival cannot include generic event text")
+            if any(
+                value is not None and not value.strip()
+                for value in (self.arrival_name, self.arrival_job)
+            ):
+                raise ValueError("arrival labels must not be blank")
+        elif any(value is not None for value in arrival_fields):
+            raise ValueError("arrival-specific fields are only valid for human_arrival")
+        return self
 
 
 class ActionResult(_Model):
@@ -95,6 +168,32 @@ class Snapshot(_Model):
 
 
 class TickRequest(_Model):
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "allOf": [
+                {
+                    "if": {
+                        "properties": {
+                            "events": {
+                                "contains": {
+                                    "properties": {"type": {"const": "human_arrival"}},
+                                    "required": ["type"],
+                                }
+                            }
+                        },
+                        "required": ["events"],
+                    },
+                    "then": {
+                        "required": ["round_id"],
+                        "properties": {
+                            "round_id": {"type": "string", "minLength": 1, "pattern": r"\S"}
+                        },
+                    },
+                }
+            ]
+        },
+    )
     version: Literal[1] = PROTOCOL_VERSION
     tick_id: int = Field(ge=1, description="Monotonic per round; echoed in the response")
     round_id: str | None = None
@@ -108,6 +207,14 @@ class TickRequest(_Model):
         default_factory=list, description="Outcomes of the previous response's actions"
     )
     snapshot: Snapshot | None = None
+
+    @model_validator(mode="after")
+    def validate_arrival_round(self) -> Self:
+        if any(event.type == "human_arrival" for event in self.events) and (
+            self.round_id is None or not self.round_id.strip()
+        ):
+            raise ValueError("round_id is required when events include human_arrival")
+        return self
 
 
 # ---- agent -> DM (response to /tick) ----

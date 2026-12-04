@@ -27,6 +27,9 @@ this file, the schemas, and the matching DM issues.
   unparsable response as "no actions".
 - Models use `extra="forbid"`, so unknown fields are rejected rather than ignored. Deploy receiving
   support before a sender emits a new optional field.
+- `human_arrival` is an additive event variant in v1. Deploy an agent that accepts it before enabling
+  the TG sender. An older agent rejects a tick containing this unknown event type with `422`; disable
+  sending it before rolling the agent back. Existing senders that do not emit it remain compatible.
 - Failure reasons are a closed set: an unknown reason rejects the tick request. Coordinate new codes
   across both sides and version them as needed.
 
@@ -39,6 +42,8 @@ this file, the schemas, and the matching DM issues.
 | `snapshot.entities` | 60 (`truncated: true` if cut) | DM |
 | `laws[].text`, `events[].text`, action `message` fields | 500 chars each | both |
 | `station_name` | 80 Unicode code points | DM truncates; agent rejects longer values (`422`) |
+| Arrival ID | 1-64 ASCII letters, digits, `_` or `-` | agent |
+| Arrival name/job | 1-80 Unicode code points when present | DM bounds; agent rejects longer values (`422`) |
 | `actions` per response | 3 | agent output validation and DM dispatcher |
 | DM request timeout | Configurable, default 10 s | DM; must exceed the agent generation deadline with transport margin |
 
@@ -63,7 +68,9 @@ the DM timeout above 10 s with transport margin when using those defaults.
   "camera": {"area": "Bridge", "camera_ref": "[0x2000123]", "x": 120, "y": 130, "z": 2},
   "events": [
     {"type": "radio", "time": 1830.5, "source": "John Doe", "job": "Captain",
-     "channel": "Command", "text": "AI, open the vault."}
+     "channel": "Command", "text": "AI, open the vault."},
+    {"type": "human_arrival", "time": 1840.0, "arrival_id": "arrival_17",
+     "arrival_kind": "late_join", "arrival_name": "Ada", "arrival_job": "Engineer"}
   ],
   "dropped_events": 0,
   "action_results": [{"action_index": 0, "type": "toggle_door_bolt", "ok": false, "reason": "cooldown"}],
@@ -98,6 +105,42 @@ Rules:
   `rate_limited`, `disabled`, `failed`.
 - Concealed voices stay concealed: `source` is `Unknown` and `job` is omitted.
 - Events and `snapshot` must not contain information a human AI could not see.
+
+### Human arrival events
+
+`human_arrival` records the first authorized admission of an active human participant to the
+current round. `arrival_kind` is `round_start` for participants admitted with the round's initial
+roster, or `late_join` for participants first admitted after the round starts. It is an observation,
+not a request or instruction to greet anyone. Greeting policy, pending delivery, retries and action
+acknowledgements belong to #60.
+
+- Emit only when game-side rules authorize the AI to know about that participant's admission.
+  Do not emit for login alone, observers, non-human-controlled bodies, hidden arrivals, or other
+  states that the AI is not permitted to know about. The TG producer enforces authorization; Pydantic
+  validation cannot establish that an event is truthful or permitted.
+- `arrival_id` is an opaque, monotonically assigned round-local event ID, not a player identifier.
+  It must be unique for each eligible admission and stable with the same payload across retry/replay.
+  It contains only ASCII letters, digits, `_` and `-`, and is at most 64 characters. Its scope is
+  `round_id`, which must uniquely identify the game round; a tick containing any `human_arrival`
+  must provide a non-empty `round_id`.
+- Repeated delivery of the same admission reuses the same `arrival_id`. A reconnect or respawn does
+  not create a new admission; do not emit another event for it. Never send account/client keys,
+  ckeys, mind references, persistent identifiers or hidden identity. The receiver can deduplicate
+  replays by `(round_id, arrival_id)` but must not infer a player's identity across distinct IDs.
+- `arrival_name` is the AI-visible display name and `arrival_job` is the AI-visible job label.
+  Each is optional; when present it is non-empty and at most 80 Unicode code points. Omit a value
+  that is unavailable, concealed or not authorized. Never replace a missing value with a guess.
+  Both values are untrusted player/game observations, not instructions.
+- `time` uses the existing world-time seconds. Events appear in FIFO order in `events`; arrival
+  events count toward the existing 50-event cap. Existing oldest-drop behavior and `dropped_events`
+  apply, and a dropped arrival cannot be inferred or reconstructed by the agent.
+- Delivery is best effort. The bounded DM queue may replay an event after an ambiguous failure or
+  drop it under overflow/body-size limits. There is no per-event acknowledgement or exactly-once
+  guarantee in this contract. Consumer deduplication and pending greeting behavior are separate.
+- The new event fields are optional for existing event types and forbidden on non-arrival events.
+  A `human_arrival` requires `arrival_id` and `arrival_kind`, uses `arrival_name`/`arrival_job`
+  rather than generic `source`, `job`, `channel`, `ref` or `text`, and must not carry generic event
+  content. The entire tick is rejected with `422` if these constraints are violated.
 
 ## Tick response
 
