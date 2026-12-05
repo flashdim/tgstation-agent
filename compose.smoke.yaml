@@ -1,0 +1,45 @@
+# Test-only services. Do not connect real rounds or production credentials.
+services:
+  tgstation-agent:
+    build: ./agent
+    environment:
+      AGENT_TOKEN: smoke-test-token
+      LLM_BASE_URL: http://mock-provider:8080/v1
+      LLM_MODEL: smoke
+      LLM_DIAGNOSTICS: "off"
+    depends_on:
+      mock-provider:
+        condition: service_healthy
+    networks:
+      - smoke
+
+  mock-provider:
+    build: ./agent
+    user: agent
+    command: ["python", "/smoke/mock_provider.py"]
+    volumes:
+      - ./tools/smoke/mock_provider.py:/smoke/mock_provider.py:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+    networks:
+      - smoke
+
+  probe:
+    profiles: ["probe"]
+    build: ./agent
+    user: agent
+    command: ["python", "/smoke/check_agent.py"]
+    volumes:
+      - ./tools/smoke/check_agent.py:/smoke/check_agent.py:ro
+    depends_on:
+      tgstation-agent:
+        condition: service_healthy
+    networks:
+      - smoke
+
+networks:
+  smoke:
+    internal: true
