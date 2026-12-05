@@ -9,9 +9,8 @@ override the current game-supplied AI laws.
 
 Profile selection is deterministic for a service seed and `round_id`. AI and station names do not
 influence profile selection: they are game-provided, potentially changing observations and must
-remain data rather than instructions. Personality prompt integration may use the latest names as
-flavor only; that work belongs to #57. The profile itself is session state and does not add a model
-call or alter the protocol.
+remain data rather than instructions. The profile is session state and does not add a model call or
+alter the protocol.
 
 Production creates an unpredictable in-memory seed when the agent service starts. A service restart
 clears sessions and chooses a new seed, so a round may get a different profile after restart;
@@ -23,8 +22,13 @@ seed deterministically selects the same profile.
 Profiles are immutable and may coincide across different rounds. Round isolation applies to profile
 and conversation session state; it does not promise every round has a unique personality.
 
-## Scope boundary
+## Prompt behavior
 
-This document covers profile selection and lifecycle. #57 integrates the profile into model prompts
-while preserving authoritative laws and untrusted-data boundaries. No personality text is included
-in the model prompt until that separate integration is implemented.
+Each tick includes the selected profile as trusted, style-only guidance in the system prompt. The
+complete current game-supplied laws take precedence over every trait, and conversation history
+and summaries are not authoritative. The AI may remain quiet, should avoid unsolicited radio spam
+and repeated catchphrases to express its personality, and should prioritize clear, concise
+emergency communication. Names and other observations remain untrusted user-message data.
+
+Prompt guidance cannot guarantee model behavior or replace game-side action validation. Evaluating
+recognizable speech and name-aware style guidance remains separate work in #61 and #82.
