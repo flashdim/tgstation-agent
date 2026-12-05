@@ -11,6 +11,8 @@ docker compose -p tg-agent-smoke -f compose.smoke.yaml --profile probe run --rm 
 docker compose -p tg-agent-smoke -f compose.smoke.yaml --profile probe down
 ```
 
+The CI `smoke` job builds and runs this same probe and cleans up the services, including on failure.
+
 The probe makes real HTTP requests to `/reset` and `/tick`. A radio event containing exactly
 `[smoke] respond` produces a `say_radio` action with `[smoke] acknowledged`; unrelated ticks are
 quiet. It also checks that the agent accepts `invalid_channel` and `network_unavailable` in later

@@ -18,6 +18,21 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: ruff check .
       - run: pytest
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run agent and mock-provider smoke test
+        run: docker compose -p tg-agent-smoke -f compose.smoke.yaml --profile probe run --build --rm probe
+      - name: Show smoke service logs
+        if: failure()
+        run: docker compose -p tg-agent-smoke -f compose.smoke.yaml --profile probe logs
+      - name: Clean up smoke services
+        if: always()
+        run: docker compose -p tg-agent-smoke -f compose.smoke.yaml --profile probe down --remove-orphans
   docker:
     runs-on: ubuntu-latest
     permissions:
