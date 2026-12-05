@@ -143,6 +143,26 @@ def test_untrusted_event_fields_are_escaped_and_delimited(client):
     assert retained_user_content["events"][0]["text"] == event["text"]
 
 
+def test_speech_event_id_is_rendered_as_safe_crew_wrapper_attribute(client):
+    test_client, provider = client
+    speech = {
+        **TICK,
+        "events": [
+            {"type": "speech", "time": 1, "text": "Hello", "event_id": "utterance_7-A"}
+        ],
+    }
+
+    response = test_client.post("/tick", json=speech, headers={"Authorization": f"Bearer {TOKEN}"})
+
+    assert response.status_code == 200
+    event = json.loads(provider.calls[0][-1]["content"])["events"][0]
+    assert event["text"] == (
+        '<crew_speech event_id="utterance_7-A" speaker="Unknown" job="" channel="">'
+        "Hello</crew_speech>"
+    )
+    assert response.json() == {"version": 1, "tick_id": 1, "actions": []}
+
+
 def test_ai_name_is_escaped_observation_and_tracks_renames(client):
     test_client, provider = client
     headers = {"Authorization": "Bearer " + TOKEN}
@@ -306,7 +326,7 @@ def test_communication_action_results_have_safe_retry_guidance(client):
     assert response.status_code == 200
     system_message = provider.calls[0][0]["content"]
     user_message = json.loads(provider.calls[0][-1]["content"])
-    assert user_message["action_results"] == [result]
+    assert user_message["action_results"] == [{**result, "response_tick_id": None}]
     assert "does not prove a player received a communication" in system_message
     assert "switch to an unverified channel" in system_message
     assert "do not repeat or rephrase the same content" in system_message
