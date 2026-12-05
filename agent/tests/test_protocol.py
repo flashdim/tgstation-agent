@@ -20,6 +20,31 @@ def test_request_roundtrip():
     assert TickRequest.model_validate(REQ).events[0].channel == "Common"
 
 
+def test_speech_event_id_is_optional_and_bounded():
+    for event_type in ("speech", "radio"):
+        event = {"type": event_type, "time": 1, "text": "Hello"}
+        assert TickRequest.model_validate({**REQ, "events": [event]}).events[0].event_id is None
+        assert (
+            TickRequest.model_validate(
+                {**REQ, "events": [{**event, "event_id": "utterance_7-A"}]}
+            )
+            .events[0]
+            .event_id
+            == "utterance_7-A"
+        )
+        for event_id in ("", "contains space", "<tag>", "x" * 65):
+            with pytest.raises(ValidationError):
+                TickRequest.model_validate(
+                    {**REQ, "events": [{**event, "event_id": event_id}]}
+                )
+
+
+def test_event_id_is_rejected_for_non_speech_events():
+    event = {"type": "alert", "time": 1, "text": "Hello", "event_id": "utterance_1"}
+    with pytest.raises(ValidationError):
+        TickRequest.model_validate({**REQ, "events": [event]})
+
+
 def test_human_arrival_event_requires_round_scoped_identity():
     arrival = {
         "type": "human_arrival",
@@ -157,12 +182,19 @@ def test_pre_arrival_v1_receiver_rejects_new_event():
 
 def test_arrival_conditional_requirements_are_exported_in_schema():
     schema = TickRequest.model_json_schema()
-    event_condition = schema["$defs"]["Event"]["allOf"][0]
+    event_schema = schema["$defs"]["Event"]
+    event_condition = event_schema["allOf"][0]
+    speech_condition = event_schema["allOf"][1]
     tick_condition = schema["allOf"][0]
 
     assert event_condition["then"]["required"] == ["arrival_id", "arrival_kind"]
     assert event_condition["then"]["properties"]["text"] == {"const": ""}
     assert tick_condition["then"]["required"] == ["round_id"]
+    assert speech_condition["if"]["properties"]["type"]["enum"] == ["radio", "speech"]
+    assert speech_condition["else"]["properties"]["event_id"] == {"type": "null"}
+    event_id_schema = event_schema["properties"]["event_id"]["anyOf"][0]
+    assert event_id_schema["maxLength"] == 64
+    assert event_id_schema["pattern"] == "^[A-Za-z0-9_-]+$"
 
 
 @pytest.mark.parametrize("name", [None, "", "Station", "🚀" * MAX_STATION_NAME])
@@ -227,6 +259,22 @@ def test_action_result_accepts_documented_reason(reason):
         TickRequest.model_validate({**REQ, "action_results": [result]}).action_results[0].reason
         == reason
     )
+
+
+def test_action_result_response_tick_id_is_optional_and_positive():
+    result = {"action_index": 0, "type": "track_mob", "ok": True}
+    for value in (None, 42):
+        parsed = TickRequest.model_validate(
+            {**REQ, "action_results": [{**result, "response_tick_id": value}]}
+        )
+        assert parsed.action_results[0].response_tick_id == value
+    assert TickRequest.model_validate({**REQ, "action_results": [result]}).action_results[
+        0
+    ].response_tick_id is None
+    with pytest.raises(ValidationError):
+        TickRequest.model_validate(
+            {**REQ, "action_results": [{**result, "response_tick_id": 0}]}
+        )
 
 
 def test_action_result_accepts_null_or_omitted_reason_and_rejects_unknown():

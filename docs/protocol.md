@@ -35,6 +35,9 @@ this file, the schemas, and the matching DM issues.
   meanings or request shape. An older agent still rejects either unknown value with `422`; deploy
   receiver support before TG emits them, and disable the new values before rolling the agent back.
   TG may continue using existing reason codes until its dispatcher is updated.
+- Speech `event_id` and `action_results[].response_tick_id` are optional request fields. Deploy the
+  agent receiver first, then enable emission in flashdim/tgstation#105. Rollback is receiver-first:
+  TG stops emitting both fields before rolling the agent back. Existing senders can omit them.
 
 ## Limits
 
@@ -46,6 +49,8 @@ this file, the schemas, and the matching DM issues.
 | `laws[].text`, `events[].text`, action `message` fields | 500 chars each | both |
 | `station_name` | 80 Unicode code points | DM truncates; agent rejects longer values (`422`) |
 | Arrival ID | 1-64 ASCII letters, digits, `_` or `-` | agent |
+| Speech event ID | 1-64 ASCII letters, digits, `_` or `-` | agent |
+| Action result response tick ID | positive integer when present | agent |
 | Arrival name/job | 1-80 Unicode code points when present | DM bounds; agent rejects longer values (`422`) |
 | `actions` per response | 3 | agent output validation and DM dispatcher |
 | DM request timeout | Configurable, default 10 s | DM; must exceed the agent generation deadline with transport margin |
@@ -72,14 +77,19 @@ the DM timeout above 10 s with transport margin when using those defaults.
   "events": [
     {"type": "radio", "time": 1830.5, "source": "John Doe", "job": "Captain",
      "channel": "Command", "text": "AI, open the vault."},
+    {"type": "speech", "time": 1831.0, "source": "Unknown", "text": "Hello.",
+     "event_id": "speech_17"},
     {"type": "human_arrival", "time": 1840.0, "arrival_id": "arrival_17",
      "arrival_kind": "late_join", "arrival_name": "Ada", "arrival_job": "Engineer"}
   ],
   "dropped_events": 0,
   "action_results": [
-    {"action_index": 0, "type": "toggle_door_bolt", "ok": false, "reason": "cooldown"},
-    {"action_index": 1, "type": "say_radio", "ok": false, "reason": "invalid_channel"},
-    {"action_index": 2, "type": "pda_message", "ok": false, "reason": "network_unavailable"}
+    {"action_index": 0, "type": "toggle_door_bolt", "ok": false, "reason": "cooldown",
+     "response_tick_id": 41},
+    {"action_index": 1, "type": "say_radio", "ok": false, "reason": "invalid_channel",
+     "response_tick_id": 41},
+    {"action_index": 2, "type": "pda_message", "ok": false, "reason": "network_unavailable",
+     "response_tick_id": 41}
   ],
   "snapshot": {"entities": [
     {"ref": "[0x2000456]", "kind": "airlock", "name": "Vault Door", "x": 121, "y": 130,
@@ -107,8 +117,15 @@ Rules:
   (`<crew_radio speaker="...">`); DM only strips BYOND markup and control characters.
 - `time` is world time in seconds. `tick_id` is monotonic within a round and echoed back.
 - `ref` values are opaque BYOND `REF()` strings. The agent must only echo refs it received.
-- `action_results` reports the outcome of the previous response's actions, indexed by position.
-  `reason` is one of: `unknown_type`, `invalid_args`, `invalid_channel`, `invalid_ref`, `not_visible`,
+- `action_results` reports game-side dispatch outcomes for actions from a response. `action_index`
+  is the zero-based index in that response's `actions`; `response_tick_id`, when present, is that
+  response's `tick_id`. The correlation key is `(round_id, response_tick_id, action_index)` when a
+  round ID is available. `response_tick_id` may be absent or null for legacy/unknown correlation;
+  never associate a result to the most recent response using `action_index` alone. Results can be
+  delayed, duplicated, reordered, missing, or replayed on a later tick after a timeout/ambiguous
+  transport failure. A successful result means game-side dispatch acceptance only, not that anyone
+  received or read the communication. `reason` is one of: `unknown_type`, `invalid_args`,
+  `invalid_channel`, `invalid_ref`, `not_visible`,
   `dead`, `cooldown`, `rate_limited`, `disabled`, `network_unavailable`, `failed`. It is omitted or
   null for success.
 - `invalid_channel` means the requested communication channel is unsupported or unavailable to the
@@ -123,6 +140,43 @@ Rules:
   not infer a particular filter or its rules.
 - Concealed voices stay concealed: `source` is `Unknown` and `job` is omitted.
 - Events and `snapshot` must not contain information a human AI could not see.
+
+### Speech event correlation
+
+`event_id` is an optional field on crew `speech` and `radio` events. It is an opaque, round-local utterance
+identity, 1-64 ASCII letters, digits, `_` or `-`. The TG producer must assign it once at the
+utterance origin before local/radio/saymode fanout and preserve it across retries and every authorized
+observation of that same utterance. Independent utterances get distinct IDs even when the words and
+speaker are identical. If origin, propagation, or uniqueness cannot be established, omit the field or
+send `null`; do not manufacture identity from a name, player identity, BYOND ref, channel, or message
+text. This ID correlates observations only and must not broaden who can receive an event.
+
+The producer must not reuse an ID within a round, including after a same-round subsystem/server
+restart. Start a fresh namespace for a new round; if a restart cannot preserve uniqueness, send
+unknown IDs until it can. A collision is a producer contract violation: the agent cannot distinguish
+two utterances with the same ID and may incorrectly treat them as one. IDs reveal no identity by
+themselves, but correlate observations within a round; agent diagnostics include the field and its
+rendered wrapper attribute to support tracing. Protect diagnostic logs accordingly. Event IDs are not
+credentials or authorization. The agent accepts
+missing/null IDs for old or uncorrelatable observations and exposes a known ID only
+as an escaped `event_id` attribute on that event's untrusted crew wrapper for model context.
+
+Events use the existing bounded FIFO. When its 50-event limit or request/body limits drop an event,
+the dropped count does not reconstruct the speech or its ID; any resulting unknown/missing event
+cannot be correlated. Retries may repeat an event ID and observations may arrive through multiple
+fanout paths. Reset starts a new round namespace; delayed events from an earlier round must not be
+attached to the new round. A tick timeout does not establish whether the request or actions were
+processed; retry/replay can duplicate observations or actions. There is no per-event acknowledgement,
+exactly-once delivery, or guarantee that a recipient received a message.
+
+`response_tick_id` links a result to the response that supplied its `actions[action_index]`, even if
+the result arrives later or out of order. It may be omitted/null when the sender is legacy or cannot
+prove the link. Results from before reset/restart must not be attached to a new response based only on
+a matching index; if round context is unavailable, treat the association as unknown. The agent stores
+no authoritative model-to-event causal attribution and sends no event ID or attribution field in
+`TickResponse`. Any model claim that an action answers a particular utterance is untrusted and is not
+proof of causation. This contract cannot guarantee exactly-once behavior, recipient receipt, or model
+compliance with a suggested association.
 
 ### Human arrival events
 
