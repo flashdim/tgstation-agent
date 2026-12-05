@@ -15,6 +15,7 @@ from pydantic import TypeAdapter, ValidationError
 from websockets.exceptions import WebSocketException
 
 from app import diagnostics
+from app.personality import profile_for_round
 from app.protocol import MAX_ACTIONS, Action, TickRequest, TickResponse
 from app.provider import (
     DEFAULT_BASE_URL,
@@ -426,7 +427,12 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
     )
     message_builder = AgentService(provider)
     messages = [
-        {"role": "system", "content": message_builder._system_message(payload)},
+        {
+            "role": "system",
+            "content": message_builder._system_message(
+                payload, profile_for_round(b"live-comparison", payload.round_id)
+            ),
+        },
         {"role": "user", "content": message_builder._user_message(payload)},
     ]
     async def run_attempts():
