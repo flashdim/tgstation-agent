@@ -92,7 +92,7 @@ def test_correlated_tick_and_reset_records_are_redacted(monkeypatch, capsys, bas
     assert reset.status_code == 200
     logs = records(capsys)
     raw = json.dumps(logs)
-    for secret in (KEY, TOKEN, "password", "hidden", "utteranceLogSentinel_X"):
+    for secret in (KEY, TOKEN, "password", "hidden"):
         assert secret not in raw
     assert "[REDACTED]" in raw
     assert [r["event"] for r in logs] == [
@@ -101,10 +101,28 @@ def test_correlated_tick_and_reset_records_are_redacted(monkeypatch, capsys, bas
     ]
     assert len({r["request_id"] for r in logs[:5]}) == 1
     assert logs[1]["messages"] and logs[1]["tools"]
+    assert logs[0]["body"]["events"][0]["event_id"] == "utteranceLogSentinel_X"
+    assert 'event_id="utteranceLogSentinel_X"' in json.loads(
+        logs[1]["messages"][-1]["content"]
+    )["events"][0]["text"]
     assert logs[2]["body"]["choices"][0]["message"]["tool_calls"]
     assert logs[3]["actions"][0]["type"] == "say_radio"
     assert logs[4]["outcome"] == "success" and logs[4]["status"] == 200
     assert logs[4]["body"]["actions"][0]["message"] == "[REDACTED]"
+
+
+def test_event_ids_remain_visible_while_credentials_are_redacted(monkeypatch):
+    monkeypatch.setenv("AGENT_TOKEN", TOKEN)
+    safe = diagnostics.sanitize({
+        "event_id": "utterance_1",
+        "serialized": json.dumps({"event_id": "utterance_1", "authorization": TOKEN}),
+        "wrapper": '<crew_speech event_id="utterance_1">Hello</crew_speech>',
+    })
+    assert safe["event_id"] == "utterance_1"
+    assert json.loads(safe["serialized"]) == {
+        "event_id": "utterance_1", "authorization": "[REDACTED]"
+    }
+    assert safe["wrapper"] == '<crew_speech event_id="utterance_1">Hello</crew_speech>'
 
 
 def test_nested_sensitive_fields_and_bounded_output(monkeypatch, capsys):

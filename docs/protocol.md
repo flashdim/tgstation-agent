@@ -155,8 +155,9 @@ The producer must not reuse an ID within a round, including after a same-round s
 restart. Start a fresh namespace for a new round; if a restart cannot preserve uniqueness, send
 unknown IDs until it can. A collision is a producer contract violation: the agent cannot distinguish
 two utterances with the same ID and may incorrectly treat them as one. IDs reveal no identity by
-themselves and must not be written to general logs; agent diagnostic output redacts both the field
-and its rendered wrapper attribute. Event IDs are not credentials or authorization. The agent accepts
+themselves, but correlate observations within a round; agent diagnostics include the field and its
+rendered wrapper attribute to support tracing. Protect diagnostic logs accordingly. Event IDs are not
+credentials or authorization. The agent accepts
 missing/null IDs for old or uncorrelatable observations and exposes a known ID only
 as an escaped `event_id` attribute on that event's untrusted crew wrapper for model context.
 
