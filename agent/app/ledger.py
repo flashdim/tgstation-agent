@@ -1,0 +1,172 @@
+"""Bounded per-round record of dispatches, not claims about what they answered."""
+
+import hashlib
+import html
+import logging
+from collections import deque
+from dataclasses import dataclass
+
+from app import diagnostics
+from app.protocol import Action, TickRequest
+
+logger = logging.getLogger(__name__)
+
+MAX_RESPONSES = 16
+GUARD_WINDOW = 8
+
+
+def normalize(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+@dataclass
+class Dispatch:
+    action: Action
+    result: str = "unknown"
+    normalized_text: str | None = None
+
+
+@dataclass
+class Response:
+    tick_id: int
+    sequence: int
+    epoch: int
+    dispatches: list[Dispatch]
+    observations: list[dict[str, str | None]]
+
+
+class ResponseLedger:
+    def __init__(self) -> None:
+        self.responses: deque[Response] = deque(maxlen=MAX_RESPONSES)
+        self.sequence = 0
+        self.epoch = 0
+        self.conditions: str | None = None
+        self.last_tick: int | None = None
+        self.correlation_unsafe = False
+
+    def begin(self, tick: TickRequest) -> None:
+        conditions = tick.model_dump_json(
+            include={"laws", "status", "camera", "snapshot", "station_name"}
+        )
+        if self.last_tick is not None and tick.tick_id <= self.last_tick:
+            self.correlation_unsafe = True
+        if (
+            self.conditions != conditions
+            or tick.events
+            or tick.dropped_events
+            or (self.last_tick is not None and tick.tick_id <= self.last_tick)
+        ):
+            self.epoch += 1
+        self.conditions = conditions
+        self.last_tick = tick.tick_id
+        self.sequence += 1
+
+        # A legacy result is safe only when this index/type identifies exactly one
+        # retained response, and it is the immediately preceding response.
+        if self.correlation_unsafe:
+            return
+        for result in tick.action_results:
+            if (
+                result.response_tick_id is not None
+                and sum(response.tick_id == result.response_tick_id for response in self.responses)
+                != 1
+            ):
+                continue
+            matches = [
+                (response, response.dispatches[result.action_index])
+                for response in self.responses
+                if 0 <= result.action_index < len(response.dispatches)
+                and response.dispatches[result.action_index].action.type == result.type
+                and (result.response_tick_id is None or response.tick_id == result.response_tick_id)
+            ]
+            if len(matches) != 1:
+                continue
+            response, dispatch = matches[0]
+            if result.response_tick_id is None and response.sequence != self.sequence - 1:
+                continue
+            new_result = "ok" if result.ok else "failed"
+            if dispatch.result == "unknown":
+                dispatch.result = new_result
+            elif dispatch.result != new_result:
+                dispatch.result = "conflicting"
+
+    def summary(self) -> list[dict]:
+        entries = []
+        for response in self.responses:
+            for index, dispatch in enumerate(response.dispatches):
+                action = dispatch.action
+                if action.type not in {"say_radio", "ai_announcement", "pda_message"}:
+                    continue
+                entries.append(
+                    {
+                        "tick_id": response.tick_id,
+                        "action_index": index,
+                        "channel": html.escape(
+                            action.channel
+                            if action.type == "say_radio"
+                            else (
+                                f"pda:{action.target_ref}"
+                                if action.type == "pda_message"
+                                else "announcement"
+                            ),
+                            quote=True,
+                        ),
+                        "text": html.escape(action.message, quote=True),
+                        "dispatch": dispatch.result,
+                        "observations_present_not_attribution": response.observations,
+                    }
+                )
+        return entries[-8:]
+
+    def filter_actions(
+        self, tick: TickRequest, actions: list[Action], enabled: bool
+    ) -> list[Action]:
+        if not enabled or tick.events or tick.dropped_events:
+            return actions
+        kept = []
+        for action in actions:
+            matches = [
+                dispatch
+                for response in self.responses
+                if response.epoch == self.epoch
+                and self.sequence - response.sequence <= GUARD_WINDOW
+                for dispatch in response.dispatches
+                if action.type == "say_radio"
+                and dispatch.action.type == "say_radio"
+                and dispatch.action.channel == action.channel
+                and dispatch.normalized_text == normalize(action.message)
+            ]
+            duplicate = bool(matches) and matches[-1].result == "ok"
+            if duplicate:
+                digest = hashlib.sha256(normalize(action.message).encode()).hexdigest()
+                logger.warning("Suppressed duplicate communication text_sha256=%s", digest)
+                diagnostics.emit("communication.suppressed", text_sha256=digest)
+            else:
+                kept.append(action)
+        return kept
+
+    def record(self, tick: TickRequest, actions: list[Action]) -> None:
+        observations = [
+            {
+                "type": event.type,
+                "event_id": html.escape(event.event_id, quote=True) if event.event_id else None,
+            }
+            for event in tick.events
+        ]
+        self.responses.append(
+            Response(
+                tick_id=tick.tick_id,
+                sequence=self.sequence,
+                epoch=self.epoch,
+                dispatches=[
+                    Dispatch(
+                        action,
+                        normalized_text=normalize(action.message)
+                        if action.type in {"say_radio", "ai_announcement", "pda_message"}
+                        else None,
+                    )
+                    for action in actions
+                ],
+                observations=observations,
+            )
+        )

@@ -89,6 +89,7 @@ See [docs/protocol.md](docs/protocol.md) for the wire protocol and `docs/schema/
 | `LLM_TIMEOUT_SECONDS` | Positive finite request timeout, default `9` |
 | `LLM_DEADLINE_SECONDS` | Positive finite total generation deadline, default `10` |
 | `LLM_FALLBACK_MODEL` | Defaults to `gemini-3.8-live` for Live; empty disables it; custom endpoints have no implicit fallback |
+| `LLM_REPEAT_GUARD` | Exact acknowledged quiet-tick radio duplicate guard: `on` (default), or `off`, `false`, or `0` to disable; see [evaluation](docs/evaluation-repeat-replies.md) |
 | `LLM_DIAGNOSTICS` | Application diagnostics: `on` (default), or `off`, `false`, or `0` to disable |
 
 Gemini Live is a separate WebSocket API, not an OpenAI chat-completions transport. The default
