@@ -1,12 +1,14 @@
 """Per-round conversation management and model invocation."""
 
 import asyncio
+import hashlib
 import html
 import json
 import logging
 import os
 import secrets
 import time
+from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 
 from app import diagnostics
@@ -18,8 +20,25 @@ from app.provider import ActionProvider, ProviderError
 logger = logging.getLogger(__name__)
 
 MAX_HISTORY_TURNS = 12
+MAX_TICK_CACHE = 64
 GENERATION_DEADLINE_SECONDS = 10.0
 CREW_EVENT_TYPES = {"radio": "crew_radio", "speech": "crew_speech"}
+
+
+class TickConflictError(Exception):
+    """A tick ID was reused or is older than the retained replay window."""
+
+
+@dataclass
+class CachedTick:
+    fingerprint: bytes
+    response: TickResponse | None
+
+
+@dataclass
+class InFlightTick:
+    fingerprint: bytes
+    task: asyncio.Task[TickResponse]
 
 
 @dataclass
@@ -28,6 +47,9 @@ class RoundSession:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     personality: PersonalityProfile | None = None
     ledger: ResponseLedger = field(default_factory=ResponseLedger)
+    ticks: OrderedDict[int, CachedTick] = field(default_factory=OrderedDict)
+    in_flight: dict[int, InFlightTick] = field(default_factory=dict)
+    last_processed_tick_id: int = 0
 
 
 class SessionStore:
@@ -66,11 +88,48 @@ class AgentService:
         )
 
     async def process_tick(self, payload: TickRequest, sessions: SessionStore) -> TickResponse:
+        canonical = json.dumps(
+            payload.model_dump(mode="json"), sort_keys=True, ensure_ascii=True, separators=(",", ":")
+        ).encode("utf-8")
+        fingerprint = hashlib.sha256(canonical).digest()
+        session = sessions.get(payload.round_id)
+        pending = session.in_flight.get(payload.tick_id)
+        if pending is not None:
+            if pending.fingerprint != fingerprint:
+                raise TickConflictError("tick ID is already in use with a different payload")
+            task = pending.task
+        else:
+            task = asyncio.create_task(self._process_tick(payload, sessions, fingerprint))
+            session.in_flight[payload.tick_id] = InFlightTick(fingerprint, task)
+
+            def finished(done: asyncio.Task[TickResponse]) -> None:
+                current = session.in_flight.get(payload.tick_id)
+                if current is not None and current.task is done:
+                    del session.in_flight[payload.tick_id]
+                # Retrieve exceptions even when every HTTP waiter has disconnected.
+                if not done.cancelled():
+                    done.exception()
+
+            task.add_done_callback(finished)
+        return (await asyncio.shield(task)).model_copy(deep=True)
+
+    async def _process_tick(
+        self, payload: TickRequest, sessions: SessionStore, fingerprint: bytes
+    ) -> TickResponse:
         while True:
             session = sessions.get(payload.round_id)
             async with session.lock:
                 if sessions.get(payload.round_id) is not session:
                     continue
+
+                cached = session.ticks.get(payload.tick_id)
+                if cached is not None:
+                    if cached.fingerprint != fingerprint:
+                        raise TickConflictError("tick ID is already in use with a different payload")
+                    if cached.response is not None:
+                        return cached.response
+                if payload.tick_id <= session.last_processed_tick_id:
+                    raise TickConflictError("tick ID is stale or no longer retained")
 
                 if session.personality is None:
                     session.personality = profile_for_round(
@@ -129,6 +188,15 @@ class AgentService:
                 response = TickResponse(
                     version=payload.version, tick_id=payload.tick_id, actions=actions
                 )
+                session.ticks[payload.tick_id] = CachedTick(
+                    fingerprint, response if outcome == "success" else None
+                )
+                session.ticks.move_to_end(payload.tick_id)
+                while len(session.ticks) > MAX_TICK_CACHE:
+                    session.ticks.popitem(last=False)
+                if outcome != "success":
+                    return response
+                session.last_processed_tick_id = payload.tick_id
                 messages.append(
                     {
                         "role": "assistant",

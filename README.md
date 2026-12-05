@@ -110,7 +110,10 @@ upstream messages. Do not enable HTTP debug logging with production credentials.
 `POST /tick` and `POST /reset` require `Authorization: Bearer $AGENT_TOKEN`; `GET /health` is public.
 Each round ID has isolated, in-memory conversation context, retaining at most 12 request/response
 turns. `/reset` clears one round when given a `round_id`, or all rounds when omitted. Context is lost
-when the container restarts; durable summaries are tracked separately in issue #5.
+when the container restarts; durable summaries are tracked separately in issue #5. Identical tick
+replays share a bounded in-memory response cache; conflicts and stale IDs return `409`. This does not
+ensure exactly-once game execution or deduplicate restored events sent under a new tick ID. See
+[protocol replay behavior](docs/protocol.md#tick-replay-behavior) for reset, failure and eviction details.
 
 ## Diagnostics and privacy
 

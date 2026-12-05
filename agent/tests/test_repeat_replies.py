@@ -633,15 +633,20 @@ def test_delayed_explicit_success_and_replayed_tick_id():
     async def run(replay):
         provider = ScriptedProvider(((REPLY,), (), (REPLY,)))
         service, sessions = AgentService(provider), SessionStore()
-        await service.process_tick(_tick(1), sessions)
-        await service.process_tick(_tick(1 if replay else 2), sessions)
-        return await service.process_tick(
+        first = await service.process_tick(_tick(1), sessions)
+        repeated = await service.process_tick(_tick(1 if replay else 2), sessions)
+        final = await service.process_tick(
             _tick(2 if replay else 3, {"action_results": [{**SUCCESS, "response_tick_id": 1}]}),
             sessions,
         )
+        return first, repeated, final
 
-    assert asyncio.run(run(False)).actions == []
-    assert len(asyncio.run(run(True)).actions) == 1
+    assert asyncio.run(run(False))[2].actions == []
+    # An identical tick ID replay is served from the replay cache, so it neither invokes the
+    # provider nor creates a second ledger entry that would make response_tick_id ambiguous.
+    first, repeated, final = asyncio.run(run(True))
+    assert repeated == first
+    assert final.actions == []
 
 
 def test_reset_allows_original_reply_again():
