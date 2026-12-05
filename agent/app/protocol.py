@@ -12,7 +12,6 @@ MAX_TEXT = 500
 MAX_STATION_NAME = 80
 MAX_ARRIVAL_ID = 64
 MAX_ARRIVAL_LABEL = 80
-MAX_EVENT_ID = 64
 MAX_PAYLOAD_BYTES = 64 * 1024
 
 Text = Annotated[str, Field(max_length=MAX_TEXT)]
@@ -22,9 +21,6 @@ ArrivalId = Annotated[
 ]
 ArrivalLabel = Annotated[
     str, Field(min_length=1, max_length=MAX_ARRIVAL_LABEL, pattern=r"\S")
-]
-EventId = Annotated[
-    str, Field(min_length=1, max_length=MAX_EVENT_ID, pattern=r"^[A-Za-z0-9_-]+$")
 ]
 
 
@@ -88,14 +84,7 @@ class Event(_Model):
                             "arrival_job": {"type": "null"},
                         }
                     },
-                },
-                {
-                    "if": {
-                        "properties": {"type": {"enum": ["radio", "speech"]}},
-                        "required": ["type"],
-                    },
-                    "else": {"properties": {"event_id": {"type": "null"}}},
-                },
+                }
             ]
         },
     )
@@ -108,10 +97,6 @@ class Event(_Model):
     channel: str | None = Field(default=None, description="Radio channel name when applicable")
     ref: Ref | None = None
     text: Text = ""
-    event_id: EventId | None = Field(
-        default=None,
-        description="Opaque round-scoped identity for correlating retries/fanout of one speech event",
-    )
     arrival_id: ArrivalId | None = Field(
         default=None,
         description="Opaque, round-scoped identity for deduplicating delivery of an arrival event",
@@ -141,8 +126,6 @@ class Event(_Model):
                 raise ValueError("arrival labels must not be blank")
         elif any(value is not None for value in arrival_fields):
             raise ValueError("arrival-specific fields are only valid for human_arrival")
-        if self.type not in {"radio", "speech"} and self.event_id is not None:
-            raise ValueError("event_id is only valid for crew speech or radio events")
         return self
 
 
@@ -150,11 +133,6 @@ class ActionResult(_Model):
     action_index: int
     type: str
     ok: bool
-    response_tick_id: int | None = Field(
-        default=None,
-        ge=1,
-        description="Tick ID of the response whose actions[action_index] produced this result",
-    )
     reason: (
         Literal[
             "unknown_type",

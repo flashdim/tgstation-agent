@@ -74,10 +74,8 @@ def test_correlated_tick_and_reset_records_are_redacted(monkeypatch, capsys, bas
     payload = {
         **TICK,
         "events": [{
-            "type": "speech",
-            "time": 1,
+            **TICK["events"][0],
             "text": f"{KEY} {TOKEN} https://" + "username:password@" + "example.com/path?key=hidden",
-            "event_id": "utteranceLogSentinel_X",
         }],
     }
 
@@ -92,7 +90,7 @@ def test_correlated_tick_and_reset_records_are_redacted(monkeypatch, capsys, bas
     assert reset.status_code == 200
     logs = records(capsys)
     raw = json.dumps(logs)
-    for secret in (KEY, TOKEN, "password", "hidden", "utteranceLogSentinel_X"):
+    for secret in (KEY, TOKEN, "password", "hidden"):
         assert secret not in raw
     assert "[REDACTED]" in raw
     assert [r["event"] for r in logs] == [

@@ -12,10 +12,8 @@ MAX_RECORD_CHARS = 32768
 MAX_DEPTH = 64
 REDACTED = "[REDACTED]"
 _SENSITIVE_KEY = re.compile(
-    r"authorization|api[_-]?key|token|password|passwd|secret|credential|event[_-]?id",
-    re.IGNORECASE,
+    r"authorization|api[_-]?key|token|password|passwd|secret|credential", re.IGNORECASE
 )
-_EVENT_ID_ATTRIBUTE = re.compile(r"""(?i)(\bevent_id\s*=\s*)(["'])(.*?)\2""")
 _SECRET_FIELD = (
     r"[\w-]*(?:authorization|api[_-]?key|token|password|passwd|secret|credential)"
 )
@@ -81,7 +79,6 @@ def sanitize(value: object, extra_secrets: tuple[str, ...] = ()) -> object:
             for secret in sorted(variants, key=len, reverse=True):
                 text = text.replace(secret, REDACTED)
             text = html.unescape(text)
-            text = _EVENT_ID_ATTRIBUTE.sub(lambda m: f'{m.group(1)}"{REDACTED}"', text)
             text = _URL.sub(_sanitize_url, text)
             if _ESCAPED_SENSITIVE_FIELD.search(text):
                 return "[embedded escaped sensitive data omitted]"

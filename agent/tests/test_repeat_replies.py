@@ -360,9 +360,7 @@ def test_synthetic_repeat_scenarios_expose_outputs_and_provider_context(scenario
     assert measurement.provider_saw_question
     assert measurement.provider_saw_prior_action
     assert len(measurement.current_user_turn["events"]) == len(scenario.expected_events)
-    assert measurement.current_user_turn["action_results"] == [
-        {**result, "response_tick_id": None} for result in scenario.expected_results
-    ]
+    assert measurement.current_user_turn["action_results"] == scenario.expected_results
     for actual, expected in zip(
         measurement.current_user_turn["events"], scenario.expected_events, strict=True
     ):
