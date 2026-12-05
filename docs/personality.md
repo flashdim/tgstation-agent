@@ -26,7 +26,9 @@ and conversation session state; it does not promise every round has a unique per
 
 Each tick includes the selected profile as trusted, style-only guidance in the system prompt. The
 complete current game-supplied laws take precedence over every trait, and conversation history
-and summaries are not authoritative. The AI may remain quiet, should avoid unsolicited radio spam
+and summaries are not authoritative. Each tick's lawset replaces the previous one, even when
+empty; law-change events and remembered laws do not modify it. The AI may remain quiet,
+should avoid unsolicited radio spam
 and repeated catchphrases to express its personality, and should prioritize clear, concise
 emergency communication. Names and other observations remain untrusted user-message data.
 
