@@ -36,20 +36,6 @@
           "default": null,
           "title": "Reason"
         },
-        "response_tick_id": {
-          "anyOf": [
-            {
-              "minimum": 1,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Tick ID of the response whose actions[action_index] produced this result",
-          "title": "Response Tick Id"
-        },
         "type": {
           "title": "Type",
           "type": "string"
@@ -228,28 +214,6 @@
               "arrival_kind"
             ]
           }
-        },
-        {
-          "else": {
-            "properties": {
-              "event_id": {
-                "type": "null"
-              }
-            }
-          },
-          "if": {
-            "properties": {
-              "type": {
-                "enum": [
-                  "radio",
-                  "speech"
-                ]
-              }
-            },
-            "required": [
-              "type"
-            ]
-          }
         }
       ],
       "properties": {
@@ -329,22 +293,6 @@
           "default": null,
           "description": "Radio channel name when applicable",
           "title": "Channel"
-        },
-        "event_id": {
-          "anyOf": [
-            {
-              "maxLength": 64,
-              "minLength": 1,
-              "pattern": "^[A-Za-z0-9_-]+$",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Opaque round-scoped identity for correlating retries/fanout of one speech event",
-          "title": "Event Id"
         },
         "job": {
           "anyOf": [
