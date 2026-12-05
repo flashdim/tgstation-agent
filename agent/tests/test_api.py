@@ -531,3 +531,246 @@ def test_fallback_is_cancelled_at_original_generation_deadline(caplog):
         assert "sensitive upstream message" not in caplog.text
 
     asyncio.run(exercise())
+
+
+def test_tick_replay_conflict_stale_and_round_reset(client):
+    test_client, provider = client
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    first = test_client.post("/tick", json=TICK, headers=headers)
+    # Explicit defaults and JSON key order do not change the validated payload.
+    replay = test_client.post("/tick", json={**TICK, "station_name": None}, headers=headers)
+    assert replay.json() == first.json()
+    assert len(provider.calls) == 1
+    assert test_client.post(
+        "/tick", json={**TICK, "station_name": "Different"}, headers=headers
+    ).status_code == 409
+    assert (
+        test_client.post("/tick", json={**TICK, "tick_id": 3}, headers=headers).status_code == 200
+    )
+    assert (
+        test_client.post("/tick", json={**TICK, "tick_id": 2}, headers=headers).status_code == 409
+    )
+    assert test_client.post("/tick", json=TICK, headers=headers).status_code == 200
+    assert len(provider.calls) == 2
+    assert len(provider.calls[1]) == 4
+    other = {**TICK, "round_id": "round-b"}
+    assert test_client.post("/tick", json=other, headers=headers).status_code == 200
+    reset = test_client.post("/reset", json={"version": 1, "round_id": "round-a"}, headers=headers)
+    assert reset.status_code == 200
+    assert test_client.post("/tick", json=TICK, headers=headers).status_code == 200
+    assert test_client.post("/tick", json=other, headers=headers).status_code == 200
+    assert len(provider.calls) == 4
+
+
+def test_tick_cache_eviction_rejects_old_ids(client):
+    from app.service import MAX_TICK_CACHE
+
+    test_client, provider = client
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    for tick_id in range(1, MAX_TICK_CACHE + 2):
+        response = test_client.post("/tick", json={**TICK, "tick_id": tick_id}, headers=headers)
+        assert response.status_code == 200
+    session = test_client.app.state.sessions.get("round-a")
+    assert len(session.ticks) == MAX_TICK_CACHE
+    assert test_client.post("/tick", json=TICK, headers=headers).status_code == 409
+    assert (
+        test_client.post("/tick", json={**TICK, "tick_id": 2}, headers=headers).status_code == 200
+    )
+    assert len(provider.calls) == MAX_TICK_CACHE + 1
+
+
+def test_concurrent_tick_replays_share_result_and_conflicts_are_rejected():
+    from app.service import TickConflictError
+
+    class BlockingProvider(FakeProvider):
+        def __init__(self):
+            super().__init__()
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def generate(self, messages):
+            self.calls.append(deepcopy(messages))
+            self.started.set()
+            await self.release.wait()
+            return []
+
+    async def exercise():
+        provider = BlockingProvider()
+        service = AgentService(provider)
+        sessions = SessionStore()
+        tick = TickRequest.model_validate(TICK)
+        first = asyncio.create_task(service.process_tick(tick, sessions))
+        await provider.started.wait()
+        replay = asyncio.create_task(service.process_tick(tick, sessions))
+        await asyncio.sleep(0)
+        with pytest.raises(TickConflictError):
+            changed = tick.model_copy(update={"station_name": "Different"})
+            await service.process_tick(changed, sessions)
+        provider.release.set()
+        assert await first == await replay
+        assert len(provider.calls) == 1
+        assert len(sessions.get("round-a").messages) == 2
+
+    asyncio.run(exercise())
+
+
+def test_failure_is_shared_but_retry_reinvokes_and_conflicts_remain_rejected():
+    from app.provider import ProviderError
+    from app.service import TickConflictError
+
+    class FailingProvider(FakeProvider):
+        def __init__(self):
+            super().__init__()
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def generate(self, messages):
+            self.calls.append(deepcopy(messages))
+            self.started.set()
+            await self.release.wait()
+            if len(self.calls) == 1:
+                raise ProviderError("unavailable")
+            return []
+
+    async def exercise():
+        provider = FailingProvider()
+        service = AgentService(provider)
+        sessions = SessionStore()
+        tick = TickRequest.model_validate(TICK)
+        first = asyncio.create_task(service.process_tick(tick, sessions))
+        await provider.started.wait()
+        replay = asyncio.create_task(service.process_tick(tick, sessions))
+        await asyncio.sleep(0)
+        provider.release.set()
+        assert (await first).actions == (await replay).actions == []
+        assert len(provider.calls) == 1
+        assert sessions.get("round-a").messages == []
+        with pytest.raises(TickConflictError):
+            changed = tick.model_copy(update={"station_name": "Different"})
+            await service.process_tick(changed, sessions)
+        await service.process_tick(tick, sessions)
+        assert len(provider.calls) == 2
+        assert len(sessions.get("round-a").messages) == 2
+
+    asyncio.run(exercise())
+
+
+def test_cancelled_waiter_does_not_cancel_shared_generation():
+    class BlockingProvider(FakeProvider):
+        def __init__(self):
+            super().__init__()
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def generate(self, messages):
+            self.calls.append(deepcopy(messages))
+            self.started.set()
+            await self.release.wait()
+            return []
+
+    async def exercise():
+        provider = BlockingProvider()
+        service = AgentService(provider)
+        sessions = SessionStore()
+        tick = TickRequest.model_validate(TICK)
+        first = asyncio.create_task(service.process_tick(tick, sessions))
+        await provider.started.wait()
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        replay = asyncio.create_task(service.process_tick(tick, sessions))
+        await asyncio.sleep(0)
+        provider.release.set()
+        assert (await replay).actions == []
+        await service.process_tick(tick, sessions)
+        assert len(provider.calls) == 1
+        assert len(sessions.get("round-a").messages) == 2
+
+    asyncio.run(exercise())
+
+
+def test_replay_preserves_nonempty_response_and_copies_it():
+    from app.protocol import SayRadio
+
+    class ActionProvider(FakeProvider):
+        async def generate(self, messages):
+            self.calls.append(deepcopy(messages))
+            return [SayRadio(type="say_radio", channel="Common", message="Hello")]
+
+    async def exercise():
+        provider = ActionProvider()
+        service = AgentService(provider)
+        sessions = SessionStore()
+        tick = TickRequest.model_validate(TICK)
+        response = await service.process_tick(tick, sessions)
+        response.actions[0].message = "Changed locally"
+        replay = await service.process_tick(tick, sessions)
+        assert replay.actions[0].message == "Hello"
+        assert len(provider.calls) == 1
+
+    asyncio.run(exercise())
+
+
+def test_generation_timeout_does_not_cache_success_and_can_retry():
+    class TimeoutProvider(FakeProvider):
+        async def generate(self, messages):
+            self.calls.append(deepcopy(messages))
+            if len(self.calls) == 1:
+                await asyncio.Event().wait()
+            return []
+
+    async def exercise():
+        provider = TimeoutProvider()
+        service = AgentService(provider, generation_deadline_seconds=0.01)
+        sessions = SessionStore()
+        tick = TickRequest.model_validate(TICK)
+        assert (await service.process_tick(tick, sessions)).actions == []
+        assert sessions.get("round-a").messages == []
+        assert (await service.process_tick(tick, sessions)).actions == []
+        assert len(provider.calls) == 2
+        assert len(sessions.get("round-a").messages) == 2
+
+    asyncio.run(exercise())
+
+
+def test_cancelled_generation_can_be_retried():
+    class BlockingProvider(FakeProvider):
+        def __init__(self):
+            super().__init__()
+            self.started = asyncio.Event()
+
+        async def generate(self, messages):
+            self.calls.append(deepcopy(messages))
+            self.started.set()
+            if len(self.calls) == 1:
+                await asyncio.Event().wait()
+            return []
+
+    async def exercise():
+        provider = BlockingProvider()
+        service = AgentService(provider)
+        sessions = SessionStore()
+        tick = TickRequest.model_validate(TICK)
+        waiter = asyncio.create_task(service.process_tick(tick, sessions))
+        await provider.started.wait()
+        sessions.get("round-a").in_flight[1].task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        assert sessions.get("round-a").messages == []
+        await service.process_tick(tick, sessions)
+        assert len(provider.calls) == 2
+
+    asyncio.run(exercise())
+
+
+def test_missing_round_id_uses_default_session_and_reset_all_clears_it(client):
+    test_client, provider = client
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    tick = {key: value for key, value in TICK.items() if key != "round_id"}
+    assert test_client.post("/tick", json=tick, headers=headers).status_code == 200
+    response = test_client.post("/tick", json={**tick, "round_id": None}, headers=headers)
+    assert response.status_code == 200
+    assert len(provider.calls) == 1
+    assert test_client.post("/reset", json={"version": 1}, headers=headers).status_code == 200
+    assert test_client.post("/tick", json=tick, headers=headers).status_code == 200
+    assert len(provider.calls) == 2

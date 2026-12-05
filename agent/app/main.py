@@ -22,7 +22,7 @@ from app.provider import (
     ProviderConfigurationError,
     duration_from_environment,
 )
-from app.service import GENERATION_DEADLINE_SECONDS, AgentService, SessionStore
+from app.service import GENERATION_DEADLINE_SECONDS, AgentService, SessionStore, TickConflictError
 
 app = FastAPI(title="tgstation-agent")
 app.state.sessions = SessionStore()
@@ -226,7 +226,10 @@ def health() -> dict[str, str]:
 @app.post("/tick", response_model=TickResponse, dependencies=[Depends(require_agent_token)])
 async def tick(payload: TickRequest, request: Request) -> TickResponse:
     service = create_service()
-    return await service.process_tick(payload, request.app.state.sessions)
+    try:
+        return await service.process_tick(payload, request.app.state.sessions)
+    except TickConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
 @app.post("/reset", response_model=ResetResponse, dependencies=[Depends(require_agent_token)])

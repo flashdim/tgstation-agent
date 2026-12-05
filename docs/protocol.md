@@ -19,6 +19,45 @@ this file, the schemas, and the matching DM issues.
 | `POST /reset` | `ResetRequest` | `{"ok": true}` |
 | `GET /health` | none | `{"status": "ok"}` (no auth) |
 
+## Tick replay behavior
+
+- Within one agent process, requests are identified by `(round_id, tick_id)`. Missing or null
+  `round_id` uses the shared default round; an empty string is a separate round. Invalid request
+  fields, including a nonpositive `tick_id`, are rejected with `422` before processing.
+- The agent fingerprints the complete validated request, including defaults, with SHA-256 over
+  canonical JSON. Equivalent JSON key order or omitted defaults does not change the fingerprint.
+  The replay cache stores only the fingerprint and response, not player text in a cache key.
+- A matching completed request returns its original `200` response without generating again or
+  appending to conversation history. Matching concurrent requests share one generation and result;
+  a conflicting payload for a retained or in-flight ID gets `409`. A successful cached response
+  remains replayable even after newer ticks. A tick at or below the highest successfully processed
+  ID that is not retained as a success gets `409` (stale or evicted), rather than generating again.
+  Higher IDs are processed normally, even if they contain similar events.
+- Each round retains at most 64 tick IDs, ordered by most recent completed attempt, including
+  failed attempts; replay cache hits do not extend retention. The oldest entry is evicted first.
+  Failed entries retain only their fingerprint, to reject conflicting reuse while retained. If a
+  failed entry is evicted before a higher tick succeeds, its ID can be attempted again with any
+  payload. The highest-successful-ID watermark remains until reset. Round state is isolated;
+  `/reset` waits for generation holding that round's lock, then removes its history and replay
+  state. An omitted or null reset round clears all rounds; a new round ID starts a fresh state.
+- A provider error or generation deadline still returns `200` with empty actions, as before, but
+  is not cached as a successful response and is not appended to history. Concurrent waiters share
+  that result; a later identical retry can invoke the provider again unless it has become stale.
+  The result is indistinguishable on the wire from a successful empty action list. One generation
+  may itself make two provider attempts when the configured 429 fallback is used. Cancelling an
+  HTTP waiter does not cancel the shared generation; it continues until completion or deadline.
+  If generation itself is cancelled or the process exits, no successful result is recorded and
+  a later retry can generate again. Unexpected errors may produce `500` and are not cached.
+- This is not exactly-once game execution: receiving the same cached actions twice does not prevent
+  DM from dispatching them twice, and an ambiguous acknowledgment does not establish whether an
+  action ran. Senders must handle unknown outcomes conservatively rather than blindly redispatch.
+  State is in memory only, is not shared across agent processes, and is lost on restart. The
+  current TG sender restores events after failures and sends them under a **new** tick ID, so those
+  replays cannot be identified here. Stable sender-side request/event correlation and appropriate
+  dispatch handling are follow-up work in [#87](https://github.com/flashdim/tgstation-agent/issues/87)
+  and [flashdim/tgstation#105](https://github.com/flashdim/tgstation/issues/105); no wire change is
+  made by this replay cache.
+
 ## Versioning
 
 - `version` is an integer, currently `1`. Both directions carry it.
