@@ -348,7 +348,7 @@ async def _run_scenario(scenario: Scenario):
     return provider, responses
 
 
-@pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda scenario: scenario.name)
+@pytest.mark.parametrize("scenario", SCENARIOS[1:], ids=lambda scenario: scenario.name)
 def test_synthetic_repeat_scenarios_expose_outputs_and_provider_context(scenario: Scenario):
     provider, responses = asyncio.run(_run_scenario(scenario))
     measurement = measure_repeated_say_radio(
@@ -390,10 +390,6 @@ def test_synthetic_repeat_scenarios_expose_outputs_and_provider_context(scenario
         )
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="Current service forwards a repeated provider action; issue #90 owns mitigation policy.",
-)
 def test_successful_quiet_tick_does_not_repeat_a_radio_action():
     provider, responses = asyncio.run(_run_scenario(SCENARIOS[0]))
     measurement = measure_repeated_say_radio(
@@ -499,3 +495,194 @@ def test_openai_compatible_sends_prior_action_history_as_assistant_text():
     assert sent == messages
     assert sent[2] == {"role": "assistant", "content": json.dumps([REPLY], separators=(",", ":"))}
     assert "tool_calls" not in sent[2]
+
+
+def test_guard_summary_correlation_and_sanitized_suppression(caplog, capsys):
+    async def run():
+        provider = ScriptedProvider(
+            ((REPLY,), ({**REPLY, "message": "  PLEASE report  TO the bridge now. "},))
+        )
+        service = AgentService(provider)
+        sessions = SessionStore()
+        first = _tick(1)
+        first.events[0].event_id = "opaque<id>"
+        await service.process_tick(first, sessions)
+        second = await service.process_tick(
+            _tick(2, {"action_results": [{**SUCCESS, "response_tick_id": 1}]}), sessions
+        )
+        return provider, second
+
+    provider, response = asyncio.run(run())
+    assert response.actions == []
+    summary = json.loads(provider.calls[-1][-1]["content"])["recent_outgoing_communications"]
+    assert summary[0]["dispatch"] == "ok"
+    assert summary[0]["observations_present_not_attribution"] == [
+        {"type": "radio", "event_id": "opaque&lt;id&gt;"}
+    ]
+    assert "not proven answers" in provider.calls[-1][0]["content"]
+    assert "communication.suppressed" in capsys.readouterr().out
+    assert "text_sha256=" in caplog.text
+    assert REPLY["message"] not in caplog.text
+
+
+def test_guard_can_be_disabled(monkeypatch):
+    monkeypatch.setenv("LLM_REPEAT_GUARD", "off")
+    _, responses = asyncio.run(_run_scenario(SCENARIOS[0]))
+    assert responses[1].actions[0].message == REPLY["message"]
+
+
+def test_guard_does_not_block_other_channel_or_announcement():
+    async def run():
+        provider = ScriptedProvider(
+            (
+                (REPLY,),
+                (
+                    {**REPLY, "channel": "Engineering"},
+                    {"type": "ai_announcement", "message": REPLY["message"]},
+                ),
+            )
+        )
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(_tick(1), sessions)
+        return await service.process_tick(_tick(2, {"action_results": [SUCCESS]}), sessions)
+
+    assert len(asyncio.run(run()).actions) == 2
+
+
+def test_delayed_explicit_result_and_legacy_ambiguity():
+    async def run(explicit):
+        provider = ScriptedProvider(((REPLY,), (REPLY,), (REPLY,)))
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(_tick(1), sessions)
+        await service.process_tick(_tick(2), sessions)
+        result = {**SUCCESS, **({"response_tick_id": 1} if explicit else {})}
+        response = await service.process_tick(_tick(3, {"action_results": [result]}), sessions)
+        summary = json.loads(provider.calls[-1][-1]["content"])["recent_outgoing_communications"]
+        return response, summary
+
+    response, summary = asyncio.run(run(True))
+    assert len(response.actions) == 1
+    assert [entry["dispatch"] for entry in summary] == ["ok", "unknown"]
+    response, summary = asyncio.run(run(False))
+    assert len(response.actions) == 1
+    assert [entry["dispatch"] for entry in summary] == ["unknown", "unknown"]
+
+
+def test_conflicting_or_mismatched_results_do_not_acknowledge():
+    async def run(results):
+        provider = ScriptedProvider(((REPLY,), (REPLY,)))
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(_tick(1), sessions)
+        response = await service.process_tick(_tick(2, {"action_results": results}), sessions)
+        return response, json.loads(provider.calls[-1][-1]["content"])[
+            "recent_outgoing_communications"
+        ]
+
+    response, summary = asyncio.run(run([SUCCESS, {**SUCCESS, "ok": False}]))
+    assert len(response.actions) == 1
+    assert summary[0]["dispatch"] == "conflicting"
+    response, summary = asyncio.run(run([{**SUCCESS, "response_tick_id": 99}]))
+    assert len(response.actions) == 1
+    assert summary[0]["dispatch"] == "unknown"
+
+
+def test_intervening_new_evidence_invalidates_guard_even_if_conditions_revert():
+    async def run():
+        provider = ScriptedProvider(((REPLY,), (), (REPLY,)))
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(_tick(1), sessions)
+        await service.process_tick(
+            _tick(
+                2,
+                {
+                    "events": [{"type": "alert", "time": 2, "text": "fire"}],
+                    "action_results": [SUCCESS],
+                },
+            ),
+            sessions,
+        )
+        return await service.process_tick(_tick(3), sessions)
+
+    assert len(asyncio.run(run()).actions) == 1
+
+
+def test_reset_and_window_and_storage_bounds():
+    async def run():
+        from app.ledger import GUARD_WINDOW, MAX_RESPONSES
+
+        provider = ScriptedProvider(
+            tuple([(REPLY,)] + [()] * GUARD_WINDOW + [(REPLY,)] + [()] * 20)
+        )
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(_tick(1), sessions)
+        await service.process_tick(_tick(2, {"action_results": [SUCCESS]}), sessions)
+        for tick_id in range(3, GUARD_WINDOW + 2):
+            await service.process_tick(_tick(tick_id), sessions)
+        response = await service.process_tick(_tick(GUARD_WINDOW + 2), sessions)
+        assert len(response.actions) == 1
+        for tick_id in range(GUARD_WINDOW + 3, GUARD_WINDOW + 23):
+            await service.process_tick(_tick(tick_id), sessions)
+        assert len(sessions.get("synthetic-repeat-evaluation").ledger.responses) == MAX_RESPONSES
+        await sessions.reset("synthetic-repeat-evaluation")
+        assert not sessions.get("synthetic-repeat-evaluation").ledger.responses
+
+    asyncio.run(run())
+
+
+def test_delayed_explicit_success_and_replayed_tick_id():
+    async def run(replay):
+        provider = ScriptedProvider(((REPLY,), (), (REPLY,)))
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(_tick(1), sessions)
+        await service.process_tick(_tick(1 if replay else 2), sessions)
+        return await service.process_tick(
+            _tick(2 if replay else 3, {"action_results": [{**SUCCESS, "response_tick_id": 1}]}),
+            sessions,
+        )
+
+    assert asyncio.run(run(False)).actions == []
+    assert len(asyncio.run(run(True)).actions) == 1
+
+
+def test_reset_allows_original_reply_again():
+    async def run():
+        provider = ScriptedProvider(((REPLY,), (REPLY,)))
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(_tick(1), sessions)
+        await sessions.reset("synthetic-repeat-evaluation")
+        return await service.process_tick(_tick(2, {"action_results": [SUCCESS]}), sessions)
+
+    assert len(asyncio.run(run()).actions) == 1
+
+
+def test_filtered_response_indexes_match_later_results():
+    async def run():
+        engineering = {**REPLY, "channel": "Engineering"}
+        provider = ScriptedProvider(((REPLY,), (REPLY, engineering), (engineering,)))
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(_tick(1), sessions)
+        second = await service.process_tick(_tick(2, {"action_results": [SUCCESS]}), sessions)
+        third = await service.process_tick(
+            _tick(3, {"action_results": [{**SUCCESS, "response_tick_id": 2}]}), sessions
+        )
+        return second, third
+
+    second, third = asyncio.run(run())
+    assert [action.channel for action in second.actions] == ["Engineering"]
+    assert third.actions == []
+
+
+def test_failed_latest_attempt_does_not_inherit_older_success(monkeypatch):
+    async def run():
+        provider = ScriptedProvider(((REPLY,), (REPLY,), (REPLY,)))
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(_tick(1), sessions)
+        monkeypatch.setenv("LLM_REPEAT_GUARD", "off")
+        await service.process_tick(_tick(2, {"action_results": [SUCCESS]}), sessions)
+        monkeypatch.setenv("LLM_REPEAT_GUARD", "on")
+        return await service.process_tick(
+            _tick(3, {"action_results": [{**SUCCESS, "ok": False, "response_tick_id": 2}]}),
+            sessions,
+        )
+
+    assert len(asyncio.run(run()).actions) == 1

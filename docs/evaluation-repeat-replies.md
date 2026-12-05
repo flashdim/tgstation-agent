@@ -8,15 +8,54 @@ scripted `ActionProvider`, recording each message list supplied to the provider.
 helper reports exact or lexically similar same-channel radio output and whether the provider's input
 contained the original question, prior assistant action, current events, and current action result.
 
-The scripted provider deliberately returns the selected actions; this proves the orchestration
-accepts and retains the repeated output, not that any real model is likely to repeat it. The
-`xfail(strict=False)` expectation documents the missing quiet-tick behavior and will become an XPASS
-if a future change prevents the repeat. Cases also exercise a paraphrase, a fresh repeated request,
-different speakers/channels, unrelated and emergency events, changed laws/snapshot/status, and
-failed, absent, or delayed action results. Their fixtures measure available context and outputs; they
-do not decide which communications should be suppressed. In particular, lexical similarity is a
-test measurement, not semantic attribution or a safe suppression key. All names, events, and text are
-synthetic.
+The scripted provider deliberately returns the selected actions. The exact quiet-tick case is now
+suppressed after a correlated successful dispatch, even if the provider repeats it. The paraphrase
+still goes through: lexical similarity is a test measurement, not a suppression key. Fresh requests,
+other events including emergencies, changed laws/snapshot/status, and failed or missing results
+remain eligible for output. These deterministic fixtures do not establish real-model compliance.
+All names, events, and text are synthetic.
+
+## Ledger and policy
+
+Each round keeps at most 16 responses in memory. Each records outgoing action indexes, types, channels
+(or PDA recipients), normalized message text for comparison, and the event types and IDs present on
+that tick. Missing speech `event_id` remains unknown: the current TG sender does not yet emit it
+([TG #105](https://github.com/flashdim/tgstation/issues/105)). Presence on the same tick is **not**
+proof that an action answered an event; no model-provided attribution, display name, or text is
+trusted as identity. The prompt includes up to eight recent communications, their dispatch status,
+and those contemporaneous observations, explicitly labeled as non-attribution. Message text and IDs
+are escaped as untrusted data. The system prompt discourages repeating sent messages unless new
+information, a new request or emergency warrants it. Prompt guidance is not a guarantee.
+
+Results with `response_tick_id` are matched only to a unique retained response and matching action
+index and type. Unmatched, expired, malformed or ambiguous results stay unknown. A legacy result
+without an ID is associated only with the immediately preceding response if its index and type match
+exactly one retained response. This assumes the TG single-in-flight sender reports results for the
+previous response without replaying old legacy results; an arbitrarily delayed replay after eviction
+cannot be distinguished. Multiple possible matches are unknown. Repeated identical correlated results
+are harmless; conflicting success/failure results invalidate that dispatch for suppression. Nonmonotonic
+or reused tick IDs disable further result correlation for that round until reset. A success means
+accepted dispatch, not delivery or receipt by crew. Missing/failed results do not authorize suppression.
+
+The default-on `LLM_REPEAT_GUARD` may be disabled with `off`, `false`, or `0`. It suppresses only a
+`say_radio` whose case-folded, whitespace-normalized text and exact channel match an acknowledged
+successful radio action within the last eight processed responses. If a later matching dispatch has
+failed, conflicting or unknown status, it is not suppressed. It requires no events or dropped
+events on the current tick, and no events, dropped events, or changes to laws, status, camera,
+snapshot, or station name since the original response. This deliberately stricter quiet-tick rule
+protects different channels, new requests and observable emergencies, including after conditions
+revert. Announcements and PDA messages are summarized but never guarded. Suppression removes the
+action before indexing and recording the actual response; a warning and `communication.suppressed`
+diagnostic report only a SHA-256 text hash, not the suppressed text. Hashes are not secret and can be
+guessed for predictable text. Diagnostics can be disabled independently with `LLM_DIAGNOSTICS`.
+
+This is not semantic deduplication: paraphrases, changed text, unknown results and old messages may
+repeat. A quiet tick cannot reveal an emergency or new information that the game did not report, so
+an identical urgent message in that case could be suppressed; disable the guard if this tradeoff is
+unacceptable. The model still receives the guidance and summary when the guard is disabled. Neither
+this policy nor a successful dispatch establishes exactly-once delivery. Reset clears the round's
+ledger; a process restart loses all ledger and conversation state. State is bounded per round, not
+across the number of active round IDs.
 
 ## Provider history formats
 
@@ -39,8 +78,7 @@ long-round runner, telemetry system, or 90-minute replay. This is also not the
 there is no running TG process, actual event capture, action validation/dispatch, or proof that a
 successful result means a player heard the message. The repeat is generated on a new service/provider
 call in a new tick, not shown to be duplicate input or transport replay. Request idempotency (#89)
-would address another question and is not a remedy for a distinct quiet tick. Response suppression or
-attribution policy belongs to #90 and is intentionally not implemented here.
+would address another question and is not a remedy for a distinct quiet tick. A full DM-to-agent-to-DM repeat regression remains follow-up integration work.
 
 ## Optional live-provider probe
 
