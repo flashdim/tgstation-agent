@@ -86,6 +86,21 @@ def test_provider_validates_tool_call_arguments():
     assert actions[0].type == "say_radio"
 
 
+def test_provider_accepts_state_laws_tool_call():
+    provider = OpenAICompatibleProvider(base_url="http://localhost:11434/v1", model="test-model")
+    provider.client.chat.completions.create = AsyncMock(
+        return_value=SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(tool_calls=[
+                SimpleNamespace(function=SimpleNamespace(
+                    name="state_laws", arguments='{"type":"state_laws"}'
+                ))
+            ]))]
+        )
+    )
+    actions = asyncio.run(provider.generate([{"role": "user", "content": "State your laws"}]))
+    assert [action.model_dump() for action in actions] == [{"type": "state_laws"}]
+
+
 def test_provider_rejects_malformed_tool_call_arguments():
     provider = OpenAICompatibleProvider(base_url="http://localhost:11434/v1", model="test-model")
     provider.client.chat.completions.create = AsyncMock(

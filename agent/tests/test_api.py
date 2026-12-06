@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import BodySizeLimitMiddleware, app, create_service
-from app.protocol import TickRequest
+from app.protocol import StateLaws, TickRequest
 from app.service import AgentService, SessionStore
 
 TOKEN = "test-agent-token"
@@ -93,6 +93,25 @@ def test_tick_returns_valid_empty_response_and_preserves_round_context(client):
     assert provider.calls[1][-1]["role"] == "user"
     user_content = json.loads(provider.calls[1][-1]["content"])
     assert user_content["events"][0]["text"].endswith(">Hello</crew_radio>")
+
+
+def test_law_request_produces_state_laws_action(client):
+    test_client, provider = client
+
+    async def generate(messages):
+        provider.calls.append(deepcopy(messages))
+        return [StateLaws(type="state_laws")]
+
+    provider.generate = generate
+    payload = {
+        **TICK,
+        "events": [{"type": "radio", "time": 1, "source": "Crew", "text": "State your laws"}],
+    }
+    response = test_client.post("/tick", json=payload, headers={"Authorization": "Bearer " + TOKEN})
+
+    assert response.json() == {"version": 1, "tick_id": 1, "actions": [{"type": "state_laws"}]}
+    assert "use the state_laws tool" in provider.calls[0][0]["content"]
+    assert "State your laws</crew_radio>" in provider.calls[0][-1]["content"]
 
 
 def test_round_context_is_isolated(client):

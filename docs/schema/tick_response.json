@@ -125,6 +125,21 @@
       "title": "SetDoorElectrified",
       "type": "object"
     },
+    "StateLaws": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "state_laws",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "StateLaws",
+      "type": "object"
+    },
     "ToggleDoorBolt": {
       "additionalProperties": false,
       "properties": {
@@ -203,6 +218,7 @@
             "pda_message": "#/$defs/PdaMessage",
             "say_radio": "#/$defs/SayRadio",
             "set_door_electrified": "#/$defs/SetDoorElectrified",
+            "state_laws": "#/$defs/StateLaws",
             "toggle_door_bolt": "#/$defs/ToggleDoorBolt",
             "toggle_door_open": "#/$defs/ToggleDoorOpen",
             "track_mob": "#/$defs/TrackMob"
@@ -215,6 +231,9 @@
           },
           {
             "$ref": "#/$defs/AiAnnouncement"
+          },
+          {
+            "$ref": "#/$defs/StateLaws"
           },
           {
             "$ref": "#/$defs/PdaMessage"
