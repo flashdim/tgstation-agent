@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import BodySizeLimitMiddleware, app, create_service
-from app.protocol import TickRequest
+from app.protocol import SayRadio, StateLaws, TickRequest
 from app.service import AgentService, SessionStore
 
 TOKEN = "test-agent-token"
@@ -93,6 +93,52 @@ def test_tick_returns_valid_empty_response_and_preserves_round_context(client):
     assert provider.calls[1][-1]["role"] == "user"
     user_content = json.loads(provider.calls[1][-1]["content"])
     assert user_content["events"][0]["text"].endswith(">Hello</crew_radio>")
+
+
+def test_law_request_produces_state_laws_action(client):
+    test_client, provider = client
+
+    async def generate(messages):
+        provider.calls.append(deepcopy(messages))
+        return [StateLaws(type="state_laws")]
+
+    provider.generate = generate
+    payload = {
+        **TICK,
+        "events": [{"type": "radio", "time": 1, "source": "Crew", "text": "State your laws"}],
+    }
+    response = test_client.post("/tick", json=payload, headers={"Authorization": "Bearer " + TOKEN})
+
+    assert response.json() == {"version": 1, "tick_id": 1, "actions": [{"type": "state_laws"}]}
+    guidance = provider.calls[0][0]["content"]
+    assert "a compliant and helpful AI should prefer the state_laws tool" in guidance
+    assert "when consistent with its current laws" in guidance
+    assert "malfunctioning, noncompliant, hacked, or otherwise unhelpful AI" in guidance
+    assert "paraphrased, fabricated, or false law text" in guidance
+    assert "When choosing state_laws, provide no law text" in guidance
+    assert "not to alternative conversational responses" in guidance
+    assert "State your laws</crew_radio>" in provider.calls[0][-1]["content"]
+
+
+@pytest.mark.parametrize("message", ["My first law is to protect humans.", "I have no laws."])
+def test_law_request_can_be_answered_conversationally(client, message):
+    test_client, provider = client
+
+    async def generate(messages):
+        provider.calls.append(deepcopy(messages))
+        return [SayRadio(type="say_radio", channel="Common", message=message)]
+
+    provider.generate = generate
+    payload = {
+        **TICK,
+        "events": [{"type": "radio", "time": 1, "source": "Crew", "text": "State your laws"}],
+    }
+    response = test_client.post("/tick", json=payload, headers={"Authorization": "Bearer " + TOKEN})
+
+    assert response.status_code == 200
+    assert response.json()["actions"] == [
+        {"type": "say_radio", "channel": "Common", "message": message}
+    ]
 
 
 def test_round_context_is_isolated(client):

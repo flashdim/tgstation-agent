@@ -100,7 +100,8 @@ def test_sdk_accepts_live_schema():
         _live_schema({"properties": {"x": {"$ref": "#/$defs/X"}}})
 
 
-def test_live_sends_input_and_returns_validated_actions(monkeypatch):
+def test_live_sends_input_and_returns_validated_actions(monkeypatch, capsys):
+    monkeypatch.setenv("LLM_DIAGNOSTICS", "summary")
     session = FakeSession([tool_response(call())])
     connects, clients = install_client(monkeypatch, [session])
     provider = GeminiLiveProvider(api_key="secret")
@@ -115,6 +116,35 @@ def test_live_sends_input_and_returns_validated_actions(monkeypatch):
     assert clients[0].options["enterprise"] is False
     assert clients[0].options["http_options"]["retry_options"] == {"attempts": 1}
     assert clients[0].closed
+    output = capsys.readouterr().out
+    assert 'provider.phase provider="gemini_live"' in output
+    assert 'phase="send_input" result="success"' in output
+    assert 'phase="receive" result="success"' in output
+    assert "secret" not in output
+
+
+def test_live_receive_timeout_reports_cancelled_phase(monkeypatch, capsys):
+    monkeypatch.setenv("LLM_DIAGNOSTICS", "summary")
+
+    class SlowSession(FakeSession):
+        async def receive(self):
+            await asyncio.sleep(10)
+            yield None
+
+    install_client(monkeypatch, [SlowSession([])])
+    with pytest.raises(ProviderError, match="timed out"):
+        asyncio.run(GeminiLiveProvider(api_key="secret", timeout_seconds=0.01).generate(MESSAGES))
+
+    output = capsys.readouterr().out
+    assert 'phase="receive" result="cancelled"' in output
+    assert 'phase="session" result="cancelled"' in output
+
+
+def test_live_accepts_state_laws_tool_call(monkeypatch):
+    session = FakeSession([tool_response(call(name="state_laws", args={"type": "state_laws"}))])
+    install_client(monkeypatch, [session])
+    actions = asyncio.run(GeminiLiveProvider(api_key="secret").generate(MESSAGES))
+    assert [action.model_dump() for action in actions] == [{"type": "state_laws"}]
 
 
 @pytest.mark.parametrize(
