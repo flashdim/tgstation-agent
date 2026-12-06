@@ -25,6 +25,14 @@ GENERATION_DEADLINE_SECONDS = 10.0
 CREW_EVENT_TYPES = {"radio": "crew_radio", "speech": "crew_speech"}
 
 
+def _legacy_warning_needed() -> bool:
+    return diagnostics.context.get() is None or os.getenv("LLM_DIAGNOSTICS", "on").strip().lower() in {
+        "off",
+        "false",
+        "0",
+    }
+
+
 class TickConflictError(Exception):
     """A tick ID was reused or is older than the retained replay window."""
 
@@ -96,7 +104,12 @@ class AgentService:
         pending = session.in_flight.get(payload.tick_id)
         if pending is not None:
             if pending.fingerprint != fingerprint:
+                diagnostics.summary("tick.replay", level="WARNING", result="conflict")
                 raise TickConflictError("tick ID is already in use with a different payload")
+            diagnostics.summary("tick.replay", result="in_flight")
+            ctx = diagnostics.context.get()
+            if ctx is not None:
+                ctx["outcome"] = "in_flight"
             task = pending.task
         else:
             task = asyncio.create_task(self._process_tick(payload, sessions, fingerprint))
@@ -125,10 +138,18 @@ class AgentService:
                 cached = session.ticks.get(payload.tick_id)
                 if cached is not None:
                     if cached.fingerprint != fingerprint:
-                        raise TickConflictError("tick ID is already in use with a different payload")
+                        diagnostics.summary("tick.replay", level="WARNING", result="conflict")
+                        raise TickConflictError(
+                            "tick ID is already in use with a different payload"
+                        )
                     if cached.response is not None:
+                        diagnostics.summary("tick.replay", result="cached")
+                        ctx = diagnostics.context.get()
+                        if ctx is not None:
+                            ctx["outcome"] = "replay"
                         return cached.response
                 if payload.tick_id <= session.last_processed_tick_id:
+                    diagnostics.summary("tick.replay", level="WARNING", result="stale")
                     raise TickConflictError("tick ID is stale or no longer retained")
 
                 if session.personality is None:
@@ -141,20 +162,28 @@ class AgentService:
                 user_message = self._user_message(payload, session.ledger.summary())
                 messages = [{"role": "system", "content": system_message}, *session.messages]
                 messages.append({"role": "user", "content": user_message})
-
                 started = time.monotonic()
                 outcome = "success"
+                generated_action_count = 0
+                diagnostics.summary(
+                    "generation.started",
+                    result="started",
+                    timeout_ms=round(self.generation_deadline_seconds * 1000),
+                    event_count=len(payload.events),
+                )
                 try:
                     async with asyncio.timeout(self.generation_deadline_seconds):
                         actions = await self.provider.generate(messages)
+                        generated_action_count = len(actions)
                 except TimeoutError:
                     outcome = "generation_deadline"
-                    logger.warning(
-                        "LLM generation exceeded %.1fs deadline for round=%s tick_id=%s",
-                        self.generation_deadline_seconds,
-                        diagnostics.sanitize(payload.round_id),
-                        diagnostics.sanitize(payload.tick_id),
-                    )
+                    if _legacy_warning_needed():
+                        logger.warning(
+                            "LLM generation exceeded %.1fs deadline for round=%s tick_id=%s",
+                            self.generation_deadline_seconds,
+                            diagnostics.sanitize(payload.round_id),
+                            diagnostics.sanitize(payload.tick_id),
+                        )
                     actions = []
                 except ProviderError:
                     ctx = diagnostics.context.get() or {}
@@ -163,12 +192,25 @@ class AgentService:
                         if ctx.get("provider_outcome") == "provider_timeout"
                         else "provider_error"
                     )
-                    logger.warning(
-                        "Provider error for round=%s tick_id=%s",
-                        diagnostics.sanitize(payload.round_id),
-                        diagnostics.sanitize(payload.tick_id),
-                    )
+                    if _legacy_warning_needed():
+                        logger.warning(
+                            "Provider error for round=%s tick_id=%s",
+                            diagnostics.sanitize(payload.round_id),
+                            diagnostics.sanitize(payload.tick_id),
+                        )
                     actions = []
+                except Exception as exc:
+                    ctx = diagnostics.context.get()
+                    if ctx is not None:
+                        ctx["outcome"] = "unknown_error"
+                    diagnostics.summary(
+                        "generation.result",
+                        level="WARNING",
+                        result="unknown_error",
+                        error_type=type(exc).__name__,
+                        elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+                    )
+                    raise
 
                 actions = session.ledger.filter_actions(
                     payload,
@@ -176,14 +218,36 @@ class AgentService:
                     os.getenv("LLM_REPEAT_GUARD", "on").lower() not in {"off", "false", "0"},
                 )
                 session.ledger.record(payload, actions)
+                if outcome == "success":
+                    if actions:
+                        summary_result = "proposed"
+                    elif generated_action_count:
+                        summary_result = "suppressed"
+                    else:
+                        summary_result = "quiet"
+                else:
+                    summary_result = outcome
                 ctx = diagnostics.context.get()
                 if ctx is not None:
                     ctx["outcome"] = outcome
+                    ctx["summary_result"] = summary_result
                 diagnostics.emit(
                     "generation.result",
                     outcome=outcome,
                     elapsed_ms=round((time.monotonic() - started) * 1000, 2),
                     actions=[action.model_dump(mode="json") for action in actions],
+                )
+                diagnostics.summary(
+                    "generation.result",
+                    level="WARNING" if outcome != "success" else "INFO",
+                    result=summary_result,
+                    elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+                    timeout_ms=(
+                        round(self.generation_deadline_seconds * 1000)
+                        if outcome == "generation_deadline"
+                        else None
+                    ),
+                    action_count=len(actions),
                 )
                 response = TickResponse(
                     version=payload.version, tick_id=payload.tick_id, actions=actions

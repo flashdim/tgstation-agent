@@ -140,6 +140,11 @@ class ResponseLedger:
             if duplicate:
                 digest = hashlib.sha256(normalize(action.message).encode()).hexdigest()
                 logger.warning("Suppressed duplicate communication text_sha256=%s", digest)
+                diagnostics.summary(
+                    "communication.suppressed",
+                    result="duplicate",
+                    channel=action.channel,
+                )
                 diagnostics.emit("communication.suppressed", text_sha256=digest)
             else:
                 kept.append(action)

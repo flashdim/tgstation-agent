@@ -90,7 +90,7 @@ See [docs/protocol.md](docs/protocol.md) for the wire protocol and `docs/schema/
 | `LLM_DEADLINE_SECONDS` | Positive finite total generation deadline, default `10` |
 | `LLM_FALLBACK_MODEL` | Defaults to `gemini-3.8-live` for Live; empty disables it; custom endpoints have no implicit fallback |
 | `LLM_REPEAT_GUARD` | Exact acknowledged quiet-tick radio duplicate guard: `on` (default), or `off`, `false`, or `0` to disable; see [evaluation](docs/evaluation-repeat-replies.md) |
-| `LLM_DIAGNOSTICS` | Application diagnostics: `on` (default), or `off`, `false`, or `0` to disable |
+| `LLM_DIAGNOSTICS` | `summary` (default when unset); `on`, `true`, or `1` adds detailed diagnostics; `off`, `false`, or `0` disables application diagnostics |
 
 Gemini Live is a separate WebSocket API, not an OpenAI chat-completions transport. The default
 Gemini URL (with or without its trailing slash) is a provider selector for Live. Ollama, vLLM,
@@ -117,29 +117,55 @@ ensure exactly-once game execution or deduplicate restored events sent under a n
 
 ## Diagnostics and privacy
 
-The agent writes JSON diagnostic records to container stdout by default. To inspect recent local logs:
+Application diagnostics default to concise summary mode when `LLM_DIAGNOSTICS` is unset; set it to
+`summary` for the same mode. Set it to `on`, `true`, or `1` to include detailed sanitized JSON
+diagnostics in addition to the summaries. Set it to `off`, `false`, or `0` to disable application
+diagnostics; ordinary warnings remain. Recreate the container after changing `.env`.
+
+Summary records help correlate a tick and understand its outcome and timing without including raw
+event text, prompts, or responses. A `tick.event` summary's `source` is the event type; it can also
+include a separate channel and a sanitized, game-provided visible speaker name. Those names can
+identify players, so summary logs still require appropriate privacy controls and retention. For
+example:
+
+```text
+2026-12-06T01:23:45.678Z INFO tick.event tick_id=145 source="radio" channel="Common" speaker="Crew"
+2026-12-06T01:23:46.678Z WARN generation.result tick_id=146 result="generation_deadline" elapsed_ms=10000 timeout_ms=10000 action_count=0
+```
+
+These lines illustrate the current summary format; timestamps, IDs, values, and field order are
+examples, and fields vary by event. A completed tick with no proposed actions can be a quiet
+success; an empty action list alone does not distinguish that from a timeout or other failure.
+
+Detailed mode may include request, prompt, response, and provider diagnostic data. Sanitization and
+redaction are defense-in-depth and cannot guarantee that sensitive player content will be removed.
+Treat detailed logs as potentially containing sensitive player content even after redaction. Restrict
+access and sharing accordingly. Detail records include `http.request`, `provider.dispatch`,
+`provider.response`, `generation.result`, and `http.response` events. Match `request_id` across
+these records; round and tick IDs are included when available. Depending on the event, records can
+contain request/response bodies, messages, tool definitions or arguments, model and primary/fallback
+attempt, action data, outcome, status, and elapsed time. Provider errors log exception type/status,
+not arbitrary upstream error text. Container access logs are disabled, including routine `/health`
+polls.
+
+Summary lines are bounded to 4,096 characters. Detailed JSON records are bounded to 32,768
+characters; oversized records are replaced by a record with a `truncated` marker and partial
+`preview`. These limits do not make detailed content safe to retain or share. Configure and review
+retention and rotation for the Docker logging driver; application diagnostics do not imply a
+particular retention period. To inspect local logs:
 
 ```bash
 docker compose logs --tail=100 tgstation-agent
 docker compose logs -f tgstation-agent
 ```
 
-Match `request_id` across `http.request`, `provider.dispatch`, `provider.response`,
-`generation.result`, and `http.response` records. The request and response include round/tick IDs
-when available; dispatches include messages, tool definitions, model and primary/fallback attempt;
-results include validated actions and elapsed time. `provider_timeout`, `generation_deadline`, and
-`provider_error` explain empty actions on an HTTP 200 response; `success` with empty actions means
-the model returned no actions. Error records omit upstream error text. Container access logs are
-disabled, including routine `/health` polls.
-
-Records are sanitized for configured credentials, sensitive fields, and URL userinfo and query
-strings. Oversized records include a `truncated` marker and a partial preview. Redaction is
-defense-in-depth, not a guarantee that arbitrary sensitive player content will be recognized.
-Prompts and responses can contain player speech and station observations. Restrict log access,
-use appropriate retention/rotation for the Docker logging driver, and review or remove sensitive
-content before sharing logs. Set `LLM_DIAGNOSTICS=off` and recreate the container to disable these
-verbose application records; ordinary warnings remain. Never enable raw OpenAI/httpx debug logging,
-which can bypass the application sanitizer.
+Correlated provider attempt and result records can help investigate provider behavior; fallback is
+attempted once only after an explicit HTTP/API 429 and within the generation deadline. A
+model-proposed action is not proof that the agent accepted it, that the game server accepted it, or
+that it was delivered/executed in-game. Check the corresponding agent and game-server outcomes
+before drawing conclusions. A quiet successful tick (no proposed actions) is distinct from an error
+or timeout, even if both leave no actions to execute. Do not enable raw OpenAI/httpx debug logging
+with production credentials; it may bypass application sanitization.
 
 ### Investigating cloud 503s
 

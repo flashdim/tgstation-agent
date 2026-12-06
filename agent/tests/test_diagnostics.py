@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import time
 from unittest.mock import AsyncMock
 
@@ -29,7 +30,21 @@ TICK = {
 
 
 def records(capsys):
-    return [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    return json_records(capsys.readouterr().out)
+
+
+def json_records(output):
+    return [json.loads(line) for line in output.splitlines() if line.startswith("{")]
+
+
+def summary_events(output):
+    return {
+        parts[2]
+        for line in output.splitlines()
+        if not line.startswith("{")
+        for parts in [line.split(maxsplit=3)]
+        if len(parts) >= 3 and parts[1] in {"INFO", "WARN", "ERROR"}
+    }
 
 
 def completion():
@@ -67,6 +82,7 @@ def completion():
 def test_correlated_tick_and_reset_records_are_redacted(monkeypatch, capsys, base_url):
     monkeypatch.setenv("AGENT_TOKEN", TOKEN)
     monkeypatch.setenv("LLM_API_KEY", KEY)
+    monkeypatch.setenv("LLM_DIAGNOSTICS", "on")
     provider = OpenAICompatibleProvider(base_url=base_url, model="primary", api_key=KEY)
     provider.client.chat.completions.create = AsyncMock(return_value=completion())
     monkeypatch.setattr("app.main.create_service", lambda: AgentService(provider))
@@ -90,16 +106,18 @@ def test_correlated_tick_and_reset_records_are_redacted(monkeypatch, capsys, bas
         client.get("/health")
     assert response.status_code == 200 and response.json()["actions"][0]["message"] == TOKEN
     assert reset.status_code == 200
-    logs = records(capsys)
-    raw = json.dumps(logs)
+    output = capsys.readouterr().out
+    logs = json_records(output)
+    raw = json.dumps(logs) + output
     for secret in (KEY, TOKEN, "password", "hidden"):
         assert secret not in raw
     assert "[REDACTED]" in raw
-    assert [r["event"] for r in logs] == [
+    assert [record["event"] for record in logs] == [
         "http.request", "provider.dispatch", "provider.response", "generation.result",
         "http.response", "http.request", "http.response",
     ]
-    assert len({r["request_id"] for r in logs[:5]}) == 1
+    assert len({record["request_id"] for record in logs[:5]}) == 1
+    assert {"tick.received", "tick.response", "reset.result"} <= summary_events(output)
     assert logs[1]["messages"] and logs[1]["tools"]
     assert logs[0]["body"]["events"][0]["event_id"] == "utteranceLogSentinel_X"
     assert 'event_id="utteranceLogSentinel_X"' in json.loads(
@@ -128,6 +146,7 @@ def test_event_ids_remain_visible_while_credentials_are_redacted(monkeypatch):
 def test_nested_sensitive_fields_and_bounded_output(monkeypatch, capsys):
     monkeypatch.setenv("LLM_API_KEY", KEY)
     monkeypatch.setenv("AGENT_TOKEN", TOKEN)
+    monkeypatch.setenv("LLM_DIAGNOSTICS", "on")
     diagnostics.emit(
         "test",
         body={
@@ -155,6 +174,7 @@ def test_nested_sensitive_fields_and_bounded_output(monkeypatch, capsys):
 def test_escaped_secrets_and_ordinary_bracketed_text(monkeypatch, capsys):
     key = 'key\\with"quotes'
     monkeypatch.setenv("LLM_API_KEY", key)
+    monkeypatch.setenv("LLM_DIAGNOSTICS", "on")
     diagnostics.emit(
         "test",
         prompt="laws: " + json.dumps([{"text": key}]),
@@ -206,6 +226,7 @@ def test_html_escaped_crew_message_credentials_are_redacted():
 
 def test_deeply_nested_round_id_does_not_break_reset(monkeypatch, capsys):
     monkeypatch.setenv("AGENT_TOKEN", TOKEN)
+    monkeypatch.setenv("LLM_DIAGNOSTICS", "on")
     round_id = "[" * 600 + "0" + "]" * 600
 
     with TestClient(app) as client:
@@ -222,8 +243,9 @@ def test_deeply_nested_round_id_does_not_break_reset(monkeypatch, capsys):
 
 @pytest.mark.parametrize("content_length_header", [True, False])
 def test_oversized_request_rejections_are_traced_without_body(
-    capsys, content_length_header
+    monkeypatch, capsys, content_length_header
 ):
+    monkeypatch.setenv("LLM_DIAGNOSTICS", "on")
     middleware = BodySizeLimitMiddleware(app=None, max_bytes=16)
     oversized_body = b"oversized-body-secret" + b"x" * 32
     headers = (
@@ -261,6 +283,7 @@ def test_oversized_request_rejections_are_traced_without_body(
 def test_failures_and_fallback_are_correlated_and_safe(monkeypatch, capsys, failure):
     monkeypatch.setenv("AGENT_TOKEN", TOKEN)
     monkeypatch.setenv("LLM_API_KEY", KEY)
+    monkeypatch.setenv("LLM_DIAGNOSTICS", "on")
     provider = OpenAICompatibleProvider(
         base_url="http://local.example/v1", model="primary", fallback_model="backup", api_key=KEY
     )
@@ -285,7 +308,9 @@ def test_failures_and_fallback_are_correlated_and_safe(monkeypatch, capsys, fail
     app.state.sessions = SessionStore()
     with TestClient(app) as client:
         response = client.post("/tick", json=TICK, headers={"Authorization": "Bearer " + TOKEN})
-    logs = records(capsys)
+    output = capsys.readouterr().out
+    logs = json_records(output)
+    assert KEY not in output and TOKEN not in output
     assert KEY not in json.dumps(logs) and TOKEN not in json.dumps(logs)
     attempts = [r for r in logs if r["event"] == "provider.response"]
     result = next(r for r in logs if r["event"] == "generation.result")
@@ -302,3 +327,90 @@ def test_failures_and_fallback_are_correlated_and_safe(monkeypatch, capsys, fail
             "provider_timeout" if failure == "timeout" else "cancelled"
         )
         assert response.status_code == 200 and response.json()["actions"] == []
+
+
+def test_summary_defaults_to_bounded_allowlisted_utc_line(monkeypatch, capsys):
+    monkeypatch.delenv("LLM_DIAGNOSTICS", raising=False)
+    monkeypatch.setenv("LLM_API_KEY", KEY)
+    token = diagnostics.context.set(
+        {"request_id": "req-1", "round_id": "round-a", "tick_id": 7, "ignored": "secret"}
+    )
+    try:
+        diagnostics.summary(
+            "generation.result",
+            level="WARN",
+            result="provider_timeout",
+            provider=KEY,
+            elapsed_ms=12.5,
+            error_type="APITimeoutError",
+            reason="deadline",
+            body=KEY,
+            prompt="private prompt",
+            raw_error="upstream " + KEY,
+            message="arbitrary payload",
+            action_count=2,
+        )
+    finally:
+        diagnostics.context.reset(token)
+
+    output = capsys.readouterr().out
+    assert len(output.splitlines()) == 1
+    assert re.match(
+        r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z WARN generation\.result ",
+        output,
+    )
+    assert "request_id=\"req-1\"" in output
+    assert "round_id=\"round-a\"" in output
+    assert "tick_id=7" in output and "elapsed_ms=12.5" in output
+    assert 'result="provider_timeout"' in output
+    assert 'provider="[REDACTED]"' in output
+    assert "body" not in output and "private prompt" not in output
+    assert "upstream" not in output and "arbitrary payload" not in output
+    assert KEY not in output
+    assert "ignored" not in output
+
+
+@pytest.mark.parametrize("verbosity", ["", "summary"])
+def test_summary_escapes_line_breaks_and_rejects_free_form_reason(
+    monkeypatch, capsys, verbosity
+):
+    if verbosity:
+        monkeypatch.setenv("LLM_DIAGNOSTICS", verbosity)
+    else:
+        monkeypatch.delenv("LLM_DIAGNOSTICS", raising=False)
+
+    diagnostics.summary(
+        "http.request",
+        source="client\nERROR forged",
+        reason="upstream returned private response text",
+        error_type="ValueError\nforged",
+        event_count=3,
+    )
+
+    output = capsys.readouterr().out
+    assert len(output.splitlines()) == 1
+    assert "forged" not in output
+    assert "private response text" not in output
+    assert "event_count=3" in output
+
+
+@pytest.mark.parametrize("verbosity", ["off", "false", "0"])
+def test_disabled_verbosity_suppresses_summary_and_verbose_diagnostics(
+    monkeypatch, capsys, verbosity
+):
+    monkeypatch.setenv("LLM_DIAGNOSTICS", verbosity)
+    diagnostics.summary("disabled", result="failure")
+    diagnostics.emit("disabled", body="private")
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("verbosity", ["on", "true", "1"])
+def test_verbose_diagnostics_require_explicit_enable(monkeypatch, capsys, verbosity):
+    monkeypatch.setenv("LLM_DIAGNOSTICS", verbosity)
+    diagnostics.summary("enabled", result="success")
+    diagnostics.emit("enabled", body={"safe": True})
+
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 2
+    assert lines[0].endswith('enabled result="success"')
+    assert json.loads(lines[1])["body"] == {"safe": True}

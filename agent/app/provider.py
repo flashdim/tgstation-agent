@@ -80,6 +80,14 @@ _LIVE_SCHEMA_KEYS = {
 _UNSUPPORTED_LIVE_SCHEMA_KEYS = {"$defs", "$ref", "allOf", "anyOf", "oneOf"}
 
 
+def _legacy_warning_needed() -> bool:
+    return diagnostics.context.get() is None or os.getenv("LLM_DIAGNOSTICS", "on").strip().lower() in {
+        "off",
+        "false",
+        "0",
+    }
+
+
 def _live_schema(schema: dict) -> dict:
     unsupported = _UNSUPPORTED_LIVE_SCHEMA_KEYS.intersection(schema)
     if unsupported:
@@ -187,6 +195,12 @@ class GeminiLiveProvider:
             config["history_config"] = {"initial_history_in_client_content": True}
         attempt = "primary" if model == self.model else "fallback"
         started = time.monotonic()
+        diagnostics.summary(
+            "provider.attempt",
+            provider="gemini_live",
+            attempt=attempt,
+            result="started",
+        )
         diagnostics.emit(
             "provider.dispatch", direction="outbound", operation="live.connect",
             attempt=attempt, model=model, messages=messages, tools=config["tools"],
@@ -222,6 +236,15 @@ class GeminiLiveProvider:
             ctx = diagnostics.context.get()
             if ctx is not None:
                 ctx["provider_outcome"] = outcome
+            diagnostics.summary(
+                "provider.result",
+                level="WARNING",
+                provider="gemini_live",
+                attempt=attempt,
+                result=outcome,
+                error_type=type(exc).__name__,
+                elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+            )
             diagnostics.emit(
                 "provider.response", direction="inbound", operation="live.connect",
                 attempt=attempt, model=model, outcome=outcome, error_type=type(exc).__name__,
@@ -230,6 +253,13 @@ class GeminiLiveProvider:
                 extra_secrets=(self.api_key,),
             )
             raise
+        diagnostics.summary(
+            "provider.result",
+            provider="gemini_live",
+            attempt=attempt,
+            result="success",
+            elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+        )
         diagnostics.emit(
             "provider.response", direction="inbound", operation="live.connect",
             attempt=attempt, model=model, outcome="success",
@@ -252,12 +282,29 @@ class GeminiLiveProvider:
                         or self.fallback_model == self.model
                     ):
                         raise
-                    logger.warning("LLM primary model rate limited; trying configured fallback once")
+                    diagnostics.summary(
+                        "provider.fallback",
+                        level="WARNING",
+                        provider="gemini_live",
+                        attempt="fallback",
+                        result="rate_limited",
+                    )
+                    if _legacy_warning_needed():
+                        logger.warning(
+                            "LLM primary model rate limited; trying configured fallback once"
+                        )
                     return await self._complete(self.fallback_model, messages)
         except TimeoutError:
             ctx = diagnostics.context.get()
             if ctx is not None:
                 ctx["provider_outcome"] = "provider_timeout"
+            diagnostics.summary(
+                "provider.timeout",
+                level="WARNING",
+                provider="gemini_live",
+                result="provider_timeout",
+                timeout_ms=round(self.timeout_seconds * 1000),
+            )
             raise ProviderError("Live API request timed out") from None
         except ProviderError:
             raise
@@ -287,6 +334,7 @@ class OpenAICompatibleProvider:
             raise ProviderConfigurationError("LLM_API_KEY is required for the default cloud provider")
         self.model = model
         self.fallback_model = (fallback_model or "").strip() or None
+        self.timeout_seconds = timeout_seconds
         self._diagnostic_secrets = (api_key,) if api_key else ()
         self.client = AsyncOpenAI(
             base_url=base_url,
@@ -311,6 +359,12 @@ class OpenAICompatibleProvider:
         tools = _function_tools()
         attempt = "primary" if model == self.model else "fallback"
         started = time.monotonic()
+        diagnostics.summary(
+            "provider.attempt",
+            provider="openai_compatible",
+            attempt=attempt,
+            result="started",
+        )
         diagnostics.emit(
             "provider.dispatch", direction="outbound", operation="chat.completions.create",
             attempt=attempt, model=model, messages=messages, tools=tools,
@@ -333,12 +387,32 @@ class OpenAICompatibleProvider:
             ctx = diagnostics.context.get()
             if ctx is not None:
                 ctx["provider_outcome"] = outcome
+            diagnostics.summary(
+                "provider.result",
+                level="WARNING",
+                provider="openai_compatible",
+                attempt=attempt,
+                result=outcome,
+                error_type=type(exc).__name__,
+                elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+            )
             diagnostics.emit(
                 "provider.response", direction="inbound", operation="chat.completions.create",
                 attempt=attempt, model=model, outcome=outcome, error_type=type(exc).__name__,
                 status=getattr(exc, "status_code", None),
                 elapsed_ms=round((time.monotonic() - started) * 1000, 2),
                 extra_secrets=self._diagnostic_secrets,
+            )
+            raise
+        except Exception as exc:
+            diagnostics.summary(
+                "provider.result",
+                level="WARNING",
+                provider="openai_compatible",
+                attempt=attempt,
+                result="provider_error",
+                error_type=type(exc).__name__,
+                elapsed_ms=round((time.monotonic() - started) * 1000, 2),
             )
             raise
         response = (
@@ -368,6 +442,13 @@ class OpenAICompatibleProvider:
             elapsed_ms=round((time.monotonic() - started) * 1000, 2), body=response,
             extra_secrets=self._diagnostic_secrets,
         )
+        diagnostics.summary(
+            "provider.result",
+            provider="openai_compatible",
+            attempt=attempt,
+            result="success",
+            elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+        )
         return completion
 
     async def generate(self, messages: list[dict[str, str]]) -> list[Action]:
@@ -377,10 +458,28 @@ class OpenAICompatibleProvider:
             except RateLimitError:
                 if not self.fallback_model or self.fallback_model == self.model:
                     raise
-                logger.warning("LLM primary model rate limited; trying configured fallback once")
+                diagnostics.summary(
+                    "provider.fallback",
+                    level="WARNING",
+                    provider="openai_compatible",
+                    attempt="fallback",
+                    result="rate_limited",
+                )
+                if _legacy_warning_needed():
+                    logger.warning(
+                        "LLM primary model rate limited; trying configured fallback once"
+                    )
                 completion = await self._complete(self.fallback_model, messages)
         except APIError as exc:
             status = getattr(exc, "status_code", None)
+            if isinstance(exc, APITimeoutError):
+                diagnostics.summary(
+                    "provider.timeout",
+                    level="WARNING",
+                    provider="openai_compatible",
+                    result="provider_timeout",
+                    timeout_ms=round(self.timeout_seconds * 1000),
+                )
             raise ProviderError(
                 f"LLM request failed ({type(exc).__name__}, status={status})"
             ) from None
