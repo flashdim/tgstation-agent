@@ -3,14 +3,39 @@
 import contextvars
 import html
 import json
+import math
 import os
 import re
+from datetime import UTC, datetime
 from urllib.parse import quote, quote_plus, urlsplit, urlunsplit
 
 context: contextvars.ContextVar[dict | None] = contextvars.ContextVar("diagnostics", default=None)
 MAX_RECORD_CHARS = 32768
+MAX_SUMMARY_CHARS = 4096
 MAX_DEPTH = 64
 REDACTED = "[REDACTED]"
+_SUMMARY_FIELDS = {
+    "source",
+    "channel",
+    "speaker",
+    "result",
+    "attempt",
+    "provider",
+    "elapsed_ms",
+    "timeout_ms",
+    "action_count",
+    "event_count",
+    "status",
+    "request_id",
+    "round_id",
+    "tick_id",
+    "response_tick_id",
+    "action_index",
+    "error_type",
+    "reason",
+}
+_SUMMARY_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}$")
+_SUMMARY_TEXT = re.compile(r"^[\w][\w .:/@+-]{0,127}$", re.UNICODE)
 _SENSITIVE_KEY = re.compile(
     r"authorization|api[_-]?key|token|password|passwd|secret|credential", re.IGNORECASE
 )
@@ -26,6 +51,78 @@ _INLINE_SECRET = re.compile(
 _ESCAPED_SENSITIVE_FIELD = re.compile(
     rf"""(?i)\\["']({_SECRET_FIELD})\\["']\s*:"""
 )
+
+
+def _verbosity() -> str:
+    value = os.getenv("LLM_DIAGNOSTICS", "summary").strip().lower()
+    if value in {"on", "true", "1"}:
+        return "on"
+    if value in {"off", "false", "0"}:
+        return "off"
+    return "summary"
+
+
+def _summary_string(field: str, value: str) -> str | None:
+    safe = sanitize(value)
+    if not isinstance(safe, str):
+        return None
+    if safe == REDACTED:
+        return safe
+    pattern = _SUMMARY_TOKEN if field in {"reason", "error_type"} else _SUMMARY_TEXT
+    if not pattern.fullmatch(safe):
+        return None
+    return safe
+
+
+def summary(event: str, *, level: str = "INFO", **fields: object) -> None:
+    """Write one bounded, human-readable diagnostic line containing safe metadata only."""
+    if _verbosity() == "off":
+        return
+
+    level = level.upper() if isinstance(level, str) else "INFO"
+    if level == "WARNING":
+        level = "WARN"
+    if level not in {"INFO", "WARN", "ERROR"}:
+        level = "INFO"
+
+    safe_event = _summary_string("event", event)
+    if safe_event is None:
+        safe_event = "diagnostic"
+
+    values = {
+        key: value
+        for key, value in (context.get() or {}).items()
+        if key in {"request_id", "round_id", "tick_id"}
+    }
+    values.update({key: value for key, value in fields.items() if key in _SUMMARY_FIELDS})
+
+    parts: list[str] = []
+    for key, value in values.items():
+        if isinstance(value, str):
+            safe_value = _summary_string(key, value)
+            if safe_value is None:
+                continue
+            encoded = json.dumps(safe_value, ensure_ascii=True)
+        elif isinstance(value, bool):
+            encoded = str(value).lower()
+        elif (
+            isinstance(value, (int, float))
+            and abs(value) <= 10**15
+            and (not isinstance(value, float) or math.isfinite(value))
+        ):
+            encoded = str(value)
+        else:
+            continue
+        parts.append(f"{key}={encoded}")
+
+    timestamp = datetime.now(UTC).isoformat(timespec="milliseconds")
+    timestamp = timestamp.replace("+00:00", "Z")
+    line = f"{timestamp} {level} {safe_event}"
+    if parts:
+        line += " " + " ".join(parts)
+    if len(line) > MAX_SUMMARY_CHARS:
+        line = line[: MAX_SUMMARY_CHARS - 3] + "..."
+    print(line, flush=True)
 
 
 def _sanitize_url(match: re.Match) -> str:
@@ -91,7 +188,7 @@ def sanitize(value: object, extra_secrets: tuple[str, ...] = ()) -> object:
 
 
 def emit(event: str, *, extra_secrets: tuple[str, ...] = (), **fields: object) -> None:
-    if os.getenv("LLM_DIAGNOSTICS", "on").lower() in {"off", "false", "0"}:
+    if _verbosity() != "on":
         return
     record = {"event": event, **(context.get() or {}), **fields}
     safe = sanitize(record, extra_secrets)

@@ -29,6 +29,12 @@ app.state.sessions = SessionStore()
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
+def _safe_speaker(value: str | None) -> str | None:
+    if value and len(value) <= 64 and value.isprintable():
+        return value
+    return None
+
+
 class BodySizeLimitMiddleware:
     """Reject oversized requests before FastAPI parses their JSON body."""
 
@@ -114,14 +120,23 @@ class BodySizeLimitMiddleware:
             except (ValueError, UnicodeDecodeError, RecursionError):
                 body_json = "[non-JSON response omitted]"
             ctx = diagnostics.context.get() or {}
+            outcome = ctx.get("outcome", "success" if response_status == 200 else "http_error")
+            elapsed_ms = round((time.monotonic() - started) * 1000, 2)
             diagnostics.emit(
                 "http.response",
                 direction="outbound",
                 route=scope["path"],
                 status=response_status,
-                elapsed_ms=round((time.monotonic() - started) * 1000, 2),
-                outcome=ctx.get("outcome", "success" if response_status == 200 else "http_error"),
+                elapsed_ms=elapsed_ms,
+                outcome=outcome,
                 body=body_json,
+            )
+            diagnostics.summary(
+                "http.response",
+                level="WARNING" if response_status is None or response_status >= 400 else "INFO",
+                result=outcome,
+                status=response_status,
+                elapsed_ms=elapsed_ms,
             )
             diagnostics.context.reset(token)
 
@@ -140,6 +155,12 @@ class BodySizeLimitMiddleware:
                 route=scope["path"],
                 body="[request body omitted: too large]",
                 body_bytes=body_bytes,
+            )
+            diagnostics.summary(
+                "http.request",
+                level="WARNING",
+                result="payload_too_large",
+                status=413,
             )
         try:
             await send(
@@ -162,6 +183,13 @@ class BodySizeLimitMiddleware:
                     elapsed_ms=round((time.monotonic() - started) * 1000, 2),
                     outcome="payload_too_large",
                     body={"detail": "request body too large"},
+                )
+                diagnostics.summary(
+                    "http.response",
+                    level="WARNING",
+                    result="payload_too_large",
+                    status=413,
+                    elapsed_ms=round((time.monotonic() - started) * 1000, 2),
                 )
         finally:
             if context_token is not None:
@@ -226,13 +254,56 @@ def health() -> dict[str, str]:
 @app.post("/tick", response_model=TickResponse, dependencies=[Depends(require_agent_token)])
 async def tick(payload: TickRequest, request: Request) -> TickResponse:
     service = create_service()
+    diagnostics.summary(
+        "tick.received",
+        result="accepted",
+        event_count=len(payload.events),
+    )
+    for event in payload.events:
+        diagnostics.summary(
+            "tick.event",
+            source=event.type,
+            channel=event.channel,
+            speaker=_safe_speaker(event.source),
+        )
+    for action_result in payload.action_results:
+        diagnostics.summary(
+            "action.result",
+            result="success" if action_result.ok else "failure",
+            response_tick_id=action_result.response_tick_id,
+            action_index=action_result.action_index,
+            reason=action_result.reason,
+        )
     try:
-        return await service.process_tick(payload, request.app.state.sessions)
+        response = await service.process_tick(payload, request.app.state.sessions)
     except TickConflictError as exc:
+        ctx = diagnostics.context.get()
+        if ctx is not None:
+            ctx["outcome"] = "conflict"
+        diagnostics.summary(
+            "tick.result",
+            level="WARNING",
+            result="conflict",
+            error_type=type(exc).__name__,
+        )
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    ctx = diagnostics.context.get() or {}
+    outcome = ctx.get("outcome", "success")
+    response_result = ctx.pop("summary_result", None)
+    if response_result is None:
+        response_result = (
+            ("proposed" if response.actions else "quiet") if outcome == "success" else outcome
+        )
+    diagnostics.summary(
+        "tick.response",
+        result=response_result,
+        action_count=len(response.actions),
+    )
+    return response
 
 
 @app.post("/reset", response_model=ResetResponse, dependencies=[Depends(require_agent_token)])
 async def reset(payload: ResetRequest, request: Request) -> ResetResponse:
     await request.app.state.sessions.reset(payload.round_id)
+    diagnostics.summary("reset.result", result="success")
     return ResetResponse()
