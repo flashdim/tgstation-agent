@@ -12,7 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app import diagnostics
+from app import diagnostics, traffic_report
 from app.protocol import MAX_PAYLOAD_BYTES, ResetRequest, ResetResponse, TickRequest, TickResponse
 from app.provider import (
     DEFAULT_BASE_URL,
@@ -138,6 +138,18 @@ class BodySizeLimitMiddleware:
                 status=response_status,
                 elapsed_ms=elapsed_ms,
             )
+            state = scope.get("state", {})
+            payload = state.get("traffic_payload")
+            if isinstance(payload, TickRequest):
+                traffic_report.report(
+                    payload,
+                    state.get("traffic_response"),
+                    request_id=ctx.get("request_id"),
+                    outcome=state.get("traffic_outcome", outcome),
+                    status=response_status,
+                    elapsed_ms=elapsed_ms,
+                    timeout_ms=state.get("traffic_timeout_ms"),
+                )
             diagnostics.context.reset(token)
 
     async def _reject(self, scope: Scope, send: Send, *, body_bytes: int) -> None:
@@ -253,6 +265,8 @@ def health() -> dict[str, str]:
 
 @app.post("/tick", response_model=TickResponse, dependencies=[Depends(require_agent_token)])
 async def tick(payload: TickRequest, request: Request) -> TickResponse:
+    if traffic_report.enabled():
+        request.state.traffic_payload = payload
     service = create_service()
     diagnostics.summary(
         "tick.received",
@@ -299,6 +313,15 @@ async def tick(payload: TickRequest, request: Request) -> TickResponse:
         result=response_result,
         action_count=len(response.actions),
     )
+    if traffic_report.enabled():
+        request.state.traffic_response = response
+        request.state.traffic_outcome = response_result
+        if response_result == "generation_deadline":
+            request.state.traffic_timeout_ms = round(service.generation_deadline_seconds * 1000)
+        elif response_result == "provider_timeout":
+            timeout = getattr(service.provider, "timeout_seconds", None)
+            if isinstance(timeout, (int, float)):
+                request.state.traffic_timeout_ms = round(timeout * 1000)
     return response
 
 

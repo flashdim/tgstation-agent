@@ -91,6 +91,7 @@ See [docs/protocol.md](docs/protocol.md) for the wire protocol and `docs/schema/
 | `LLM_FALLBACK_MODEL` | Defaults to `gemini-3.8-live` for Live; empty disables it; custom endpoints have no implicit fallback |
 | `LLM_REPEAT_GUARD` | Exact acknowledged quiet-tick radio duplicate guard: `on` (default), or `off`, `false`, or `0` to disable; see [evaluation](docs/evaluation-repeat-replies.md) |
 | `LLM_DIAGNOSTICS` | `summary` (default when unset); `on`, `true`, or `1` adds detailed diagnostics; `off`, `false`, or `0` disables application diagnostics |
+| `LLM_TRAFFIC_REPORT` | Per-tick message reports: `off` (default); `on`, `true`, or `1` enables them independently of diagnostics |
 
 Gemini Live is a separate WebSocket API, not an OpenAI chat-completions transport. The default
 Gemini URL (with or without its trailing slash) is a provider selector for Live. Ollama, vLLM,
@@ -121,6 +122,27 @@ Application diagnostics default to concise summary mode when `LLM_DIAGNOSTICS` i
 `summary` for the same mode. Set it to `on`, `true`, or `1` to include detailed sanitized JSON
 diagnostics in addition to the summaries. Set it to `off`, `false`, or `0` to disable application
 diagnostics; ordinary warnings remain. Recreate the container after changing `.env`.
+
+Set `LLM_TRAFFIC_REPORT=on` to additionally print a readable, single-line report for each validated
+tick. It works independently of `LLM_DIAGNOSTICS`, including when diagnostics are off:
+
+```text
+2026-12-06T01:23:45.678Z INFO traffic.report request_id="abc" round_id="round-a" tick_id=145 result="proposed" http_status=200 agent_processing_ms=1200 inputs=1 actions=1 prior_results=0 input[0]{type="radio" source="Crew" channel="Common" text="AI, report."} proposed[0]{type="say_radio" message="All clear." channel="Common"}
+```
+
+Inputs and actions are grouped by tick, not attributed to one another. `agent_processing_ms` measures
+agent-side HTTP processing after the request body has been received through response transmission;
+it is not game-to-agent network round-trip or speech-to-game-dispatch latency. A timeout is labeled
+with its configured budget when known. `prior_result` entries refer to earlier responses via
+`response_tick_id` and `action_index` when provided; game-side acceptance does not prove delivery.
+Replayed ticks are identified, and missing action results are not assumed successful.
+
+Traffic reports contain player speech, visible names and generated messages. They are **off by
+default** and should only be enabled when appropriate. Configured credentials and sensitive fields
+are redacted, control characters are escaped, individual fields are bounded, and reports are
+limited to 16,384 characters with omitted entries marked. Redaction cannot guarantee removal of
+private content or all secrets. Restrict log access, retention and sharing, and disable the report
+after troubleshooting.
 
 Summary records help correlate a tick and understand its outcome and timing without including raw
 event text, prompts, or responses. A `tick.event` summary's `source` is the event type; it can also
