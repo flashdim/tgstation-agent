@@ -231,6 +231,15 @@ def test_action_discriminator_and_args():
         a.validate_python({"type": "say_radio", "channel": "Common"})
 
 
+def test_state_laws_action_has_no_arguments():
+    response = TickResponse.model_validate(
+        {"version": 1, "tick_id": 1, "actions": [{"type": "state_laws"}]}
+    )
+    assert response.model_dump()["actions"] == [{"type": "state_laws"}]
+    with pytest.raises(ValidationError):
+        TypeAdapter(Action).validate_python({"type": "state_laws", "message": "fake laws"})
+
+
 def test_action_cap():
     acts = [{"type": "track_mob", "mob_ref": "[0x1]"}] * (MAX_ACTIONS + 1)
     with pytest.raises(ValidationError):

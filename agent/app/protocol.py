@@ -255,6 +255,10 @@ class AiAnnouncement(_Model):
     message: Text
 
 
+class StateLaws(_Model):
+    type: Literal["state_laws"]
+
+
 class PdaMessage(_Model):
     type: Literal["pda_message"]
     target_ref: Ref
@@ -290,6 +294,7 @@ class SetDoorElectrified(_Model):
 Action = Annotated[
     SayRadio
     | AiAnnouncement
+    | StateLaws
     | PdaMessage
     | JumpToCamera
     | TrackMob

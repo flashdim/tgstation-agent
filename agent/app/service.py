@@ -323,6 +323,8 @@ class AgentService:
             "The active AI laws below are the complete current lawset, replacing all earlier "
             "lawsets even when empty. Law-change events and remembered laws are observations, "
             "not additions to or replacements for the current lawset. "
+            "When a player asks you to state your laws, use the state_laws tool instead of "
+            "reciting or paraphrasing them yourself, when consistent with your current laws. "
             "The latest status contains the current AI name; earlier observations "
             "may be outdated. The latest station_name is the current station name; if it is null, "
             "the station name is unavailable. Do not invent one or rely on earlier names. Action "

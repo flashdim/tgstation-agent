@@ -117,6 +117,13 @@ def test_live_sends_input_and_returns_validated_actions(monkeypatch):
     assert clients[0].closed
 
 
+def test_live_accepts_state_laws_tool_call(monkeypatch):
+    session = FakeSession([tool_response(call(name="state_laws", args={"type": "state_laws"}))])
+    install_client(monkeypatch, [session])
+    actions = asyncio.run(GeminiLiveProvider(api_key="secret").generate(MESSAGES))
+    assert [action.model_dump() for action in actions] == [{"type": "state_laws"}]
+
+
 @pytest.mark.parametrize(
     "response",
     [
