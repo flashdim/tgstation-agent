@@ -16,6 +16,7 @@ from app.provider import (
     ProviderConfigurationError,
     ProviderError,
     _function_tools,
+    _live_function_declarations,
 )
 
 PROTOCOL_DOC = Path(__file__).resolve().parents[2] / "docs" / "protocol.md"
@@ -31,6 +32,19 @@ def test_function_tools_cover_all_protocol_action_types():
 
     assert names == expected
     assert all(tool["function"]["strict"] for tool in tools)
+
+
+def test_state_laws_tool_guidance_is_shared_by_providers():
+    function = next(
+        tool["function"] for tool in _function_tools() if tool["function"]["name"] == "state_laws"
+    )
+    live = next(tool for tool in _live_function_declarations() if tool["name"] == "state_laws")
+
+    assert "current laws and settings" in function["description"]
+    assert "Provide no law text" in function["description"]
+    assert live["description"] == function["description"]
+    assert set(function["parameters"]["properties"]) == {"type"}
+    assert set(live["parameters"]["properties"]) == {"type"}
 
 
 def test_protocol_document_action_table_matches_generated_tool_schema():

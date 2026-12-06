@@ -281,7 +281,12 @@ independently; a failed action does not stop later ones.
 DM allowlists these types; anything else is dropped and reported as `unknown_type`.
 For `state_laws`, TG must validate the AI and applicable communication restrictions and invoke
 the normal State Laws path (including its existing selection, radio settings and cooldowns), not
-reconstruct law text from the model. TG dispatcher support is required before this action works.
+reconstruct law text from the model. The action is exactly `{"type":"state_laws"}` and carries no
+law text. A compliant and helpful AI should prefer it when asked to state its laws, when consistent
+with its current laws. A malfunctioning, noncompliant, hacked, or otherwise unhelpful AI may instead
+respond conversationally with paraphrased, fabricated, or false law text. The no-text restriction
+applies to the action, not alternative conversational responses. TG dispatcher support is required
+before this action works.
 
 ## Validation duty (all LLM output is untrusted)
 

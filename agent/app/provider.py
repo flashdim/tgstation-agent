@@ -59,12 +59,18 @@ def _function_tools() -> list[dict[str, object]]:
             if "const" in prop:
                 prop["enum"] = [prop.pop("const")]
         action_type = parameters["properties"]["type"]["enum"][0]
+        description = f"Perform the {action_type} action."
+        if action_type == "state_laws":
+            description = (
+                "Invoke the game's State Laws behavior using its current laws and settings. "
+                "Provide no law text."
+            )
         tools.append(
             {
                 "type": "function",
                 "function": {
                     "name": action_type,
-                    "description": f"Perform the {action_type} action.",
+                    "description": description,
                     "parameters": parameters,
                     "strict": True,
                 },
