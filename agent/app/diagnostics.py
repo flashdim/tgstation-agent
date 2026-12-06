@@ -21,6 +21,7 @@ _SUMMARY_FIELDS = {
     "result",
     "attempt",
     "provider",
+    "phase",
     "elapsed_ms",
     "timeout_ms",
     "action_count",

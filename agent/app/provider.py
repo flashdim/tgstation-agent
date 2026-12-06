@@ -6,6 +6,7 @@ import logging
 import math
 import os
 import time
+from contextlib import asynccontextmanager
 from typing import Protocol
 
 from google import genai
@@ -32,6 +33,26 @@ class ProviderError(Exception):
 
 class ProviderConfigurationError(Exception):
     """The model endpoint or model name is missing or invalid."""
+
+
+@asynccontextmanager
+async def _live_phase(phase: str, attempt: str):
+    started = time.monotonic()
+    result = "success"
+    try:
+        yield
+    except BaseException as exc:
+        result = "cancelled" if isinstance(exc, asyncio.CancelledError) else "error"
+        raise
+    finally:
+        diagnostics.summary(
+            "provider.phase",
+            provider="gemini_live",
+            attempt=attempt,
+            phase=phase,
+            result=result,
+            elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+        )
 
 
 def duration_from_environment(name: str, default: float) -> float:
@@ -219,24 +240,28 @@ class GeminiLiveProvider:
                 http_options={"api_version": "v1beta", "retry_options": {"attempts": 1}},
             )
             async with (
+                _live_phase("session", attempt),
                 client.aio as live_client,
                 live_client.live.connect(model=model, config=config) as session,
             ):
                 if history:
-                    await session.send_client_content(turns=history, turn_complete=True)
-                await session.send_realtime_input(text=messages[-1]["content"])
-                async for response in session.receive():
-                    if response.tool_call is not None:
-                        calls = response.tool_call.function_calls
-                        if not calls:
-                            raise ProviderError("Live API returned an empty tool call")
-                        actions = _validated_live_actions(calls)
-                        break
-                    if response.server_content and response.server_content.turn_complete:
-                        actions = []
-                        break
-                else:
-                    raise ProviderError("Live API ended without a complete response")
+                    async with _live_phase("send_history", attempt):
+                        await session.send_client_content(turns=history, turn_complete=True)
+                async with _live_phase("send_input", attempt):
+                    await session.send_realtime_input(text=messages[-1]["content"])
+                async with _live_phase("receive", attempt):
+                    async for response in session.receive():
+                        if response.tool_call is not None:
+                            calls = response.tool_call.function_calls
+                            if not calls:
+                                raise ProviderError("Live API returned an empty tool call")
+                            actions = _validated_live_actions(calls)
+                            break
+                        if response.server_content and response.server_content.turn_complete:
+                            actions = []
+                            break
+                    else:
+                        raise ProviderError("Live API ended without a complete response")
         except BaseException as exc:
             outcome = "cancelled" if isinstance(exc, asyncio.CancelledError) else "provider_error"
             ctx = diagnostics.context.get()

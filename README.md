@@ -158,6 +158,9 @@ example:
 These lines illustrate the current summary format; timestamps, IDs, values, and field order are
 examples, and fields vary by event. A completed tick with no proposed actions can be a quiet
 success; an empty action list alone does not distinguish that from a timeout or other failure.
+Gemini Live additionally emits `provider.phase` summary records for session setup, history and input
+sends, and response receive. Each record includes its phase outcome and elapsed time, so an
+incomplete phase identifies where a provider timeout occurred.
 
 Detailed mode may include request, prompt, response, and provider diagnostic data. Sanitization and
 redaction are defense-in-depth and cannot guarantee that sensitive player content will be removed.
