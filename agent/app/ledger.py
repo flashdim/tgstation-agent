@@ -14,6 +14,15 @@ logger = logging.getLogger(__name__)
 
 MAX_RESPONSES = 16
 GUARD_WINDOW = 8
+LAW_REQUEST = re.compile(
+    r"\b(?:state|list|show|tell|recite|read|give|repeat|share|announce|report|say|"
+    r"remind|provide|display|describe|broadcast|hear|enumerate)\b"
+    r".*\b(?:laws?|lawset)\b"
+    r"|\b(?:what|which)\b.*\b(?:laws?|lawset)\b"
+    r"|\b(?:laws?|lawset)\b.*\b(?:please|again|state|list|recite|read|repeat)\b"
+    r"|\b(?:repeat|say|state|read)\s+(?:them|those|that)\s+again\b",
+    re.IGNORECASE,
+)
 
 
 def normalize(text: str) -> str:
@@ -21,20 +30,12 @@ def normalize(text: str) -> str:
 
 
 def is_state_laws_request(tick: TickRequest) -> bool:
-    request_verbs = r"(?:state|list|show|tell|recite|read|give)"
-    patterns = (
-        rf"\b{request_verbs}\b.*\blaws?\b",
-        rf"\blaws?\b.*\b{request_verbs}\b",
-        r"\bwhat(?:'s|\s+is|\s+are)\b.*\blaws?\b",
-        r"\bwhat\s+(?:(?:your|the|current)\s+)*laws?\b",
-        r"\blaws?\b\s*,?\s+please\b",
-    )
     exclusion = r"\b(?:not|never|don't|stop|avoid|refrain|why|how often|what makes)\b"
     return any(
         event.type in {"radio", "speech"}
         and any(
             not re.search(exclusion, sentence)
-            and re.search("|".join(f"(?:{pattern})" for pattern in patterns), sentence)
+            and LAW_REQUEST.search(normalize(sentence))
             for sentence in re.split(r"[.!?;]+", event.text.casefold())
         )
         for event in tick.events
@@ -93,10 +94,7 @@ class ResponseLedger:
             self.epoch += 1
         if (
             changed_context
-            or any(
-                event.type in {"alert", "law_change", "human_arrival"}
-                for event in tick.events
-            )
+            or any(event.type not in {"radio", "speech"} for event in tick.events)
             or is_state_laws_request(tick)
         ):
             self.last_state_laws = None
@@ -189,7 +187,7 @@ class ResponseLedger:
     def filter_actions(
         self, tick: TickRequest, actions: list[Action], enabled: bool
     ) -> list[Action]:
-        if not enabled or tick.events or tick.dropped_events:
+        if not enabled:
             return actions
         kept = []
         for action in actions:
@@ -204,7 +202,9 @@ class ResponseLedger:
             matches = [
                 dispatch
                 for response in self.responses
-                if response.epoch == self.epoch
+                if not tick.events
+                and not tick.dropped_events
+                and response.epoch == self.epoch
                 and self.sequence - response.sequence <= GUARD_WINDOW
                 for dispatch in response.dispatches
                 if action.type == "say_radio"

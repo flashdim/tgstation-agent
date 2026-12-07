@@ -316,6 +316,14 @@ respond conversationally with paraphrased, fabricated, or false law text. The no
 applies to the action, not alternative conversational responses. TG dispatcher support is required
 before this action works.
 
+The agent's default repeat guard suppresses a `state_laws` proposal after a correlated successful
+dispatch until observed conditions change, events are dropped, a non-speech event occurs, or a
+radio/speech event matches a common State Laws request. Unrelated speech does not clear the guard.
+Request detection is heuristic and can miss implicit or unusual requests; it can also match unrelated
+text. Failed or uncorrelated results do not authorize suppression. The guard can be disabled with
+`LLM_REPEAT_GUARD=off`; it does not guarantee delivery or filter conversational alternatives. See
+[repeat-reply evaluation](evaluation-repeat-replies.md) for correlation and guard details.
+
 The agent emits camera jumps only for refs in the current destination list. When a model proposes a
 jump, the agent suppresses communications in the same response, even if the jump target is rejected.
 The next tick's actual camera and snapshot are the evidence for what is visible; a jump result alone
