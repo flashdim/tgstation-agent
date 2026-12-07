@@ -1,6 +1,7 @@
 """Deterministic Live lifecycle tests: no network or credentials."""
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace as NS
 
@@ -320,6 +321,31 @@ def test_tool_ack_is_proposal_and_completion_is_drained(install_sdk):
     assert sdk.connections == 1
 
 
+def test_delayed_idle_usage_does_not_replace_next_turn_retention(install_sdk):
+    sdk = install_sdk({"turns": [
+        {"events": [complete(usage_metadata=NS(
+            prompt_token_count=100, response_token_count=20,
+        ))]},
+        {},
+    ]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        await session.generate(messages("first"))
+        retained = session._retained
+        await session._events.put(event(usage_metadata=NS(prompt_token_count=1)))
+        await session.generate(messages("next"))
+        assert session.last_usage == {}
+        assert session._retained == (
+            retained + len(json.dumps("next", ensure_ascii=True)) + 128
+            + session.owner.budget.output_tokens + 128
+        )
+        await session.aclose()
+
+    asyncio.run(run())
+    assert sdk.connections == 1
+
+
 @pytest.mark.parametrize("events", [
     [tools(call("same"), call("same")), complete()],
     [tools(call(None)), complete()],
@@ -397,6 +423,24 @@ def test_aclose_cancels_pending_turn_and_prevents_reuse(install_sdk):
         assert session._handle is None and sdk.sessions[0].closed
 
     asyncio.run(run())
+
+
+def test_aclose_fails_command_queued_before_worker_starts(install_sdk):
+    sdk = install_sdk()
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key", timeout_seconds=9).create_session()
+        task = asyncio.create_task(session.generate(messages()))
+        await asyncio.sleep(0)
+        assert not session._commands.empty()
+        await session.aclose()
+        with pytest.raises(ProviderError, match="closed"):
+            await asyncio.wait_for(task, timeout=0.5)
+        assert session._commands.empty()
+        await session.aclose()
+
+    asyncio.run(run())
+    assert sdk.connections == 0
 
 
 def test_external_service_deadline_remains_timeout_error_after_cleanup(install_sdk):

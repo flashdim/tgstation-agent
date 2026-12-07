@@ -229,6 +229,7 @@ class GeminiLiveSession:
         if self._connection is None:
             self._phase = "connect"
             await self._connect()
+        self.last_usage = {}
         self._phase = "send_input"
         # A previous completed turn's checkpoint cannot prove this turn was consumed.
         self._handle = None
@@ -364,6 +365,11 @@ class GeminiLiveSession:
         worker, self._worker = self._worker, None
         if worker is not None:
             worker.cancel()
+        while not self._commands.empty():
+            _, result, _ = self._commands.get_nowait()
+            if not result.done():
+                result.set_exception(ProviderError("Live session closed"))
+        if worker is not None:
             await asyncio.gather(worker, return_exceptions=True)
         self._handle = None
         self._retained = 0
