@@ -1,0 +1,358 @@
+"""Round-local Live conversations; SDK contexts are owned by one dedicated task."""
+
+import asyncio
+import json
+import time
+from contextlib import AsyncExitStack, suppress
+from typing import TYPE_CHECKING
+
+from google import genai
+
+from app import diagnostics
+from app.protocol import MAX_ACTIONS, Action
+from app.provider import (
+    ContextBudgetError,
+    ProviderError,
+    _live_function_declarations,
+    _status_code,
+    _validated_live_actions,
+)
+
+if TYPE_CHECKING:
+    from app.provider import GeminiLiveProvider
+
+
+class GeminiLiveSession:
+    """A bounded, in-memory conversation. Never share between rounds."""
+
+    def __init__(self, owner: "GeminiLiveProvider"):
+        self.owner = owner
+        self.last_usage: dict[str, int] = {}
+        self._system: str | None = None
+        self._handle: str | None = None
+        self._connection = None
+        self._stack: AsyncExitStack | None = None
+        self._reader: asyncio.Task | None = None
+        self._worker: asyncio.Task | None = None
+        self._events: asyncio.Queue = asyncio.Queue(maxsize=64)
+        self._commands: asyncio.Queue = asyncio.Queue(maxsize=1)
+        self._lock = asyncio.Lock()
+        self._closed = False
+        self._rotate = False
+        self._retained = 0
+        self._active_result: asyncio.Future | None = None
+        self._model = owner.model
+        self._phase = "idle"
+        self.connection_count = 0
+        self._used_ids: set[str] = set()
+
+    def _config(self, system: str, *, resume: bool = True) -> dict:
+        return {
+            "response_modalities": ["AUDIO"],
+            "output_audio_transcription": {},
+            "system_instruction": system,
+            "tools": [{"function_declarations": _live_function_declarations()}],
+            "max_output_tokens": self.owner.budget.output_tokens,
+            "session_resumption": {"handle": self._handle if resume else None},
+            "context_window_compression": {
+                "trigger_tokens": self.owner.compression_trigger_tokens,
+                "sliding_window": {"target_tokens": self.owner.compression_target_tokens},
+            },
+        }
+
+    @staticmethod
+    def _valid(messages: list[dict[str, str]]) -> bool:
+        return (
+            len(messages) >= 2
+            and all(isinstance(m, dict) for m in messages)
+            and messages[0].get("role") == "system"
+            and messages[-1].get("role") == "user"
+            and all(isinstance(m.get("content"), str) for m in messages)
+            and all(m.get("role") in {"user", "assistant"} for m in messages[1:])
+        )
+
+    def _request(self, messages: list[dict[str, str]]) -> dict:
+        return {
+            "model": max(
+                (self.owner.model, self.owner.fallback_model or ""),
+                key=lambda model: len(json.dumps(model)),
+            ),
+            "config": self._config(
+                messages[0]["content"], resume=self._system == messages[0]["content"]
+            ),
+            "input": {"text": messages[-1]["content"]},
+        }
+
+    def request_fits(self, messages: list[dict[str, str]]) -> bool:
+        if not self._valid(messages):
+            return False
+        # Reserve a full compression trigger for provider-managed retained context.
+        return (
+            self.owner.budget.estimate(self._request(messages), 2)
+            + self.owner.compression_trigger_tokens
+            + self.owner.budget.output_tokens
+            <= self.owner.budget.context_tokens
+        )
+
+    async def _drop(self, *, forget: bool = True) -> None:
+        if forget:
+            self._handle = None
+            self._retained = 0
+            self._model = self.owner.model
+            self._used_ids.clear()
+        reader, self._reader = self._reader, None
+        if reader is not None:
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
+        stack, self._stack = self._stack, None
+        self._connection = None
+        if stack is not None:
+            # Keep SDK context exit in its owning task, including timeout cleanup.
+            with suppress(Exception):
+                async with asyncio.timeout(min(1.0, self.owner.timeout_seconds)):
+                    await stack.aclose()
+        self._events = asyncio.Queue(maxsize=64)
+        self._rotate = False
+
+    async def _read(self) -> None:
+        try:
+            while True:
+                received = False
+                async for event in self._connection.receive():
+                    received = True
+                    await self._events.put(event)
+                if not received:
+                    raise ProviderError("Live connection ended")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - never retain raw SDK exceptions.
+            diagnostics.summary(
+                "provider.session", provider="gemini_live", phase="receive",
+                result="disconnected", error_type=type(exc).__name__, status=_status_code(exc),
+            )
+            await self._events.put(ProviderError("Live connection lost"))
+
+    async def _open(self) -> None:
+        stack = AsyncExitStack()
+        self._stack = stack
+        client = genai.Client(
+            api_key=self.owner.api_key,
+            enterprise=False,
+            http_options={"api_version": "v1beta", "retry_options": {"attempts": 1}},
+        )
+        live_client = await stack.enter_async_context(client.aio)
+        self._connection = await stack.enter_async_context(
+            live_client.live.connect(model=self._model, config=self._config(self._system))
+        )
+        self.connection_count += 1
+        diagnostics.summary(
+            "provider.session", provider="gemini_live", phase="connect",
+            result="resumed" if self._handle else "cold_start",
+        )
+        self._reader = asyncio.create_task(self._read())
+
+    async def _connect(self) -> None:
+        try:
+            await self._open()
+        except Exception as exc:
+            if (
+                _status_code(exc) != 429
+                or not self.owner.fallback_model
+                or self._model == self.owner.fallback_model
+            ):
+                raise
+            await self._drop()
+            self._model = self.owner.fallback_model
+            diagnostics.summary(
+                "provider.session", provider="gemini_live", phase="connect",
+                result="fallback", status=429,
+            )
+            await self._open()
+
+    def _metadata(self, event) -> bool:
+        update = getattr(event, "session_resumption_update", None)
+        if update is not None:
+            handle = getattr(update, "new_handle", None)
+            self._handle = (
+                handle if getattr(update, "resumable", False) is True
+                and isinstance(handle, str) and 0 < len(handle) <= 8192 else None
+            )
+        usage = getattr(event, "usage_metadata", None)
+        if usage is not None:
+            self.last_usage = {
+                key: value for key in (
+                    "prompt_token_count", "response_token_count", "total_token_count",
+                    "cached_content_token_count", "tool_use_prompt_token_count",
+                    "thoughts_token_count",
+                )
+                if type(value := getattr(usage, key, None)) is int and value >= 0
+            }
+        if getattr(event, "go_away", None) is not None:
+            self._rotate = True
+        content = getattr(event, "server_content", None)
+        if getattr(event, "tool_call_cancellation", None) is not None or (
+            content is not None and getattr(content, "interrupted", False)
+        ):
+            raise ProviderError("Live turn was interrupted or cancelled")
+        return bool(content is not None and getattr(content, "turn_complete", False))
+
+    async def _turn(self, messages: list[dict[str, str]]) -> list[Action]:
+        self._phase = "prepare"
+        system = messages[0]["content"]
+        if self._system != system:
+            await self._drop()
+            self._system = system
+        input_size = len(json.dumps(messages[-1]["content"], ensure_ascii=True)) + 128
+        if (
+            self._retained + self.owner.budget.estimate(self._request(messages), 2)
+            + self.owner.budget.output_tokens > self.owner.budget.context_tokens
+        ) or len(self._used_ids) + MAX_ACTIONS > 1024:
+            # Reported prompt usage can prove compression savings; without it,
+            # conservatively count bytes until the context safety cap, not trigger.
+            await self._drop()
+        if self._connection is not None:
+            await asyncio.sleep(0)
+            while not self._events.empty():
+                event = self._events.get_nowait()
+                if isinstance(event, Exception):
+                    self._rotate = True
+                else:
+                    complete = self._metadata(event)
+                    if getattr(event, "tool_call", None) is not None or complete:
+                        raise ProviderError("Unexpected idle Live turn")
+            if self._rotate:
+                await self._drop(forget=self._handle is None)
+        # At most one connection attempt, before any input has been sent.
+        if not self.request_fits(messages):
+            raise ContextBudgetError("current Live request exceeds context budget")
+        if self._connection is None:
+            self._phase = "connect"
+            await self._connect()
+        self._phase = "send_input"
+        # A previous completed turn's checkpoint cannot prove this turn was consumed.
+        self._handle = None
+        await self._connection.send_realtime_input(text=messages[-1]["content"])
+        actions: list[Action] = []
+        seen = set(self._used_ids)
+        while True:
+            self._phase = "receive"
+            event = await self._events.get()
+            if isinstance(event, Exception):
+                raise event
+            complete = self._metadata(event)
+            tool_call = getattr(event, "tool_call", None)
+            if tool_call is not None:
+                calls = tool_call.function_calls
+                if not calls:
+                    raise ProviderError("Live API returned an empty tool call")
+                proposed = _validated_live_actions(calls)
+                ids = [getattr(call, "id", None) for call in calls]
+                if (
+                    any(
+                        not isinstance(value, str) or not value or len(value) > 256 or value in seen
+                        for value in ids
+                    )
+                    or len(set(ids)) != len(ids)
+                    or len(actions) + len(proposed) > MAX_ACTIONS
+                ):
+                    raise ProviderError("Live API returned invalid or duplicate call IDs")
+                seen.update(ids)
+                self._phase = "tool_ack"
+                self._handle = None
+                await self._connection.send_tool_response(function_responses=[
+                    {"id": call.id, "name": call.name,
+                     "response": {"status": "proposed, not executed"}}
+                    for call in calls
+                ])
+                actions.extend(proposed)
+            if complete:
+                self._used_ids = seen
+                self._retained += (
+                    input_size + self.owner.budget.output_tokens
+                    + len(json.dumps([a.model_dump() for a in actions])) + 128
+                )
+                if "prompt_token_count" in self.last_usage:
+                    self._retained = (
+                        self.last_usage["prompt_token_count"]
+                        + self.last_usage.get(
+                            "response_token_count", self.owner.budget.output_tokens
+                        )
+                        + self.last_usage.get("tool_use_prompt_token_count", 0)
+                        + self.last_usage.get("thoughts_token_count", 0) + 128
+                    )
+                diagnostics.summary(
+                    "provider.live_turn", provider="gemini_live", result="success",
+                    action_count=len(actions),
+                    usage="available" if self.last_usage else "unavailable",
+                    **self.last_usage,
+                )
+                return actions
+
+    async def _run(self) -> None:
+        try:
+            while True:
+                messages, result = await self._commands.get()
+                self._active_result = result
+                started = time.monotonic()
+                try:
+                    actions = await self._turn(messages)
+                except Exception as exc:  # noqa: BLE001 - SDK failures must fail closed.
+                    diagnostics.summary(
+                        "provider.session", level="WARNING", provider="gemini_live",
+                        phase=self._phase, result="provider_error",
+                        error_type=type(exc).__name__, status=_status_code(exc),
+                        elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+                    )
+                    await self._drop()
+                    if not result.done():
+                        result.set_exception(ProviderError("Live session request failed"))
+                else:
+                    if not result.done():
+                        result.set_result(actions)
+                self._active_result = None
+        finally:
+            if self._active_result is not None and not self._active_result.done():
+                self._active_result.set_exception(ProviderError("Live session closed"))
+            await self._drop()
+
+    async def generate(self, messages: list[dict[str, str]]) -> list[Action]:
+        async with self._lock:
+            self.last_usage = {}
+            if self._closed:
+                raise ProviderError("Live session is closed")
+            if not self.request_fits(messages):
+                await self._stop()
+                raise ContextBudgetError("current Live request exceeds context budget")
+            if self._worker is None:
+                self._worker = asyncio.create_task(self._run())
+            result = asyncio.get_running_loop().create_future()
+            try:
+                async with asyncio.timeout(self.owner.timeout_seconds):
+                    await self._commands.put(([dict(message) for message in messages], result))
+                    return await result
+            except (asyncio.CancelledError, TimeoutError) as exc:
+                outcome = (
+                    "provider_timeout" if isinstance(exc, TimeoutError) else "cancelled"
+                )
+                ctx = diagnostics.context.get()
+                if ctx is not None:
+                    ctx["provider_outcome"] = outcome
+                diagnostics.summary(
+                    "provider.session", level="WARNING", provider="gemini_live",
+                    phase=self._phase, result=outcome, error_type=type(exc).__name__,
+                    timeout_ms=round(self.owner.timeout_seconds * 1000),
+                )
+                await self._stop()
+                raise ProviderError("Live session cancelled or timed out") from None
+
+    async def _stop(self) -> None:
+        worker, self._worker = self._worker, None
+        if worker is not None:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+        self._handle = None
+        self._retained = 0
+
+    async def aclose(self) -> None:
+        self._closed = True
+        await self._stop()

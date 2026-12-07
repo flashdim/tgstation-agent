@@ -35,6 +35,13 @@ _SUMMARY_FIELDS = {
     "action_index",
     "error_type",
     "reason",
+    "usage",
+    "prompt_token_count",
+    "response_token_count",
+    "total_token_count",
+    "cached_content_token_count",
+    "tool_use_prompt_token_count",
+    "thoughts_token_count",
 }
 _SUMMARY_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}$")
 _SUMMARY_TEXT = re.compile(r"^[\w][\w .:/@+-]{0,127}$", re.UNICODE)

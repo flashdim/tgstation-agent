@@ -1,0 +1,706 @@
+"""Deterministic Live lifecycle tests: no network or credentials."""
+
+import asyncio
+from contextlib import asynccontextmanager
+from types import SimpleNamespace as NS
+
+import pytest
+from google.genai import errors, types
+
+from app import diagnostics
+from app.protocol import MAX_ACTIONS
+from app.provider import (
+    ContextBudgetError,
+    GeminiLiveProvider,
+    ProviderConfigurationError,
+    ProviderError,
+    RequestBudget,
+)
+
+
+def messages(text="current observation", system="current laws"):
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": text},
+    ]
+
+
+def event(**kwargs):
+    return NS(**kwargs)
+
+
+def complete(**kwargs):
+    return event(server_content=NS(turn_complete=True, interrupted=False), **kwargs)
+
+
+def call(call_id="call-1", name="state_laws", args=None):
+    return NS(id=call_id, name=name, args={"type": name} if args is None else args)
+
+
+def tools(*calls):
+    return event(tool_call=NS(function_calls=list(calls)))
+
+
+def resume(handle="private-handle", resumable=True):
+    return event(session_resumption_update=NS(new_handle=handle, resumable=resumable))
+
+
+class FakeSession:
+    def __init__(self, plan):
+        self.plan = plan
+        self.events = asyncio.Queue()
+        self.inputs = []
+        self.acks = []
+        self.sent = asyncio.Event()
+        self.closed = False
+        self.turn = None
+
+    async def send_realtime_input(self, **kwargs):
+        self.inputs.append(kwargs)
+        self.sent.set()
+        if self.plan.get("send_error"):
+            raise RuntimeError("sensitive ambiguous send")
+        self.turn = self.plan.get("turns", [{}])[len(self.inputs) - 1]
+        for item in self.turn.get("events", [complete()]):
+            await self.events.put(item)
+
+    async def send_tool_response(self, **kwargs):
+        self.acks.append(kwargs)
+        if self.plan.get("ack_error"):
+            raise RuntimeError("sensitive ACK failure")
+        for item in self.turn.get("after_ack", []):
+            await self.events.put(item)
+
+    async def receive(self):
+        while True:
+            item = await self.events.get()
+            if isinstance(item, Exception):
+                raise item
+            yield item
+            content = getattr(item, "server_content", None)
+            if content and content.turn_complete:
+                return
+
+
+class FakeSDK:
+    def __init__(self, plans):
+        self.plans = list(plans)
+        self.sessions = []
+        self.configs = []
+        self.client_closes = 0
+        self.connection_closes = 0
+        self.connections = 0
+        self.models = []
+
+    def client(self, **kwargs):
+        sdk = self
+
+        class Client:
+            def __init__(self):
+                self.aio = self
+                self.live = self
+
+            async def __aenter__(self):
+                self.owner = asyncio.current_task()
+                return self
+
+            async def __aexit__(self, *exc):
+                assert asyncio.current_task() is self.owner
+                sdk.client_closes += 1
+
+            @asynccontextmanager
+            async def connect(self, *, model, config):
+                assert asyncio.current_task() is self.owner
+                sdk.connections += 1
+                sdk.models.append(model)
+                sdk.configs.append(config)
+                plan = sdk.plans.pop(0)
+                if plan.get("connect_error"):
+                    error = plan["connect_error"]
+                    raise error if isinstance(error, Exception) else RuntimeError("private setup")
+                if plan.get("connect_wait"):
+                    await asyncio.Event().wait()
+                session = FakeSession(plan)
+                sdk.sessions.append(session)
+                try:
+                    yield session
+                finally:
+                    assert asyncio.current_task() is self.owner
+                    session.closed = True
+                    sdk.connection_closes += 1
+
+        return Client()
+
+
+@pytest.fixture
+def install_sdk(monkeypatch):
+    def install(*plans):
+        sdk = FakeSDK(plans)
+        monkeypatch.setattr("app.live_session.genai.Client", sdk.client)
+        return sdk
+
+    return install
+
+
+def test_reuses_connection_and_sends_only_incremental_observations(install_sdk):
+    sdk = install_sdk({"turns": [{}, {}]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        await session.generate(messages("first"))
+        history = messages("first") + [
+            {"role": "assistant", "content": "old assistant response"},
+            {"role": "user", "content": "second"},
+        ]
+        await session.generate(history)
+        await session.aclose()
+        await session.aclose()
+
+    asyncio.run(run())
+    assert sdk.connections == sdk.connection_closes == sdk.client_closes == 1
+    assert sdk.sessions[0].inputs == [{"text": "first"}, {"text": "second"}]
+    assert "history_config" not in sdk.configs[0]
+
+
+def test_sessions_are_isolated_and_close_independently(install_sdk):
+    sdk = install_sdk({"turns": [{}, {}]}, {"turns": [{}]})
+
+    async def run():
+        owner = GeminiLiveProvider(api_key="test-key")
+        first, second = owner.create_session(), owner.create_session()
+        await first.generate(messages("one"))
+        await second.generate(messages("two"))
+        await second.aclose()
+        assert not sdk.sessions[0].closed
+        await first.generate(messages("three"))
+        await first.aclose()
+        assert first.owner is second.owner is owner
+
+    asyncio.run(run())
+    assert [s.inputs for s in sdk.sessions] == [
+        [{"text": "one"}, {"text": "three"}], [{"text": "two"}],
+    ]
+
+
+@pytest.mark.parametrize("new_system", ["new laws", ""])
+def test_changed_system_discards_handle_and_history(install_sdk, new_system):
+    sdk = install_sdk(
+        {"turns": [{"events": [resume(), complete()]}]},
+        {"turns": [{}]},
+    )
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        await session.generate(messages())
+        await session.generate([
+            {"role": "system", "content": new_system},
+            {"role": "user", "content": "stale history"},
+            {"role": "assistant", "content": "stale action"},
+            {"role": "user", "content": "fresh"},
+        ])
+        assert sdk.sessions[0].closed
+        assert sdk.configs[1]["system_instruction"] == new_system
+        assert sdk.configs[1]["session_resumption"]["handle"] is None
+        assert sdk.sessions[1].inputs == [{"text": "fresh"}]
+        await session.aclose()
+
+    asyncio.run(run())
+
+
+def test_goaway_resumes_only_before_next_input(install_sdk):
+    sdk = install_sdk(
+        {"turns": [{"events": [resume(), event(go_away=NS()), complete()]}]},
+        {"turns": [{}]},
+    )
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        await session.generate(messages("one"))
+        assert sdk.connections == 1
+        await session.generate(messages("two"))
+        assert sdk.configs[1]["session_resumption"]["handle"] == "private-handle"
+        assert sdk.sessions[0].closed
+        await session.aclose()
+        assert session._handle is None
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("resumable", [True, False])
+def test_idle_disconnect_reconnects_once_with_only_valid_handle(install_sdk, resumable):
+    sdk = install_sdk(
+        {"turns": [{"events": [resume(), resume("latest", resumable), complete()]}]},
+        {"turns": [{}]},
+    )
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        await session.generate(messages("one"))
+        await sdk.sessions[0].events.put(RuntimeError("idle disconnect"))
+        await asyncio.sleep(0)
+        await session.generate(messages("two"))
+        assert sdk.configs[1]["session_resumption"]["handle"] == (
+            "latest" if resumable else None
+        )
+        await session.aclose()
+
+    asyncio.run(run())
+    assert sdk.connections == 2
+    assert sdk.sessions[1].inputs == [{"text": "two"}]
+
+
+def test_reconnect_failure_drops_handle_without_retry(install_sdk):
+    sdk = install_sdk(
+        {"turns": [{"events": [resume(), event(go_away=NS()), complete()]}]},
+        {"connect_error": True},
+    )
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        await session.generate(messages())
+        with pytest.raises(ProviderError, match="Live session request failed"):
+            await session.generate(messages("next"))
+        assert session._handle is None and session._connection is None
+        await session.aclose()
+
+    asyncio.run(run())
+    assert sdk.connections == 2
+
+
+@pytest.mark.parametrize("plan", [
+    {"send_error": True},
+    {"turns": [{"events": [resume(), RuntimeError("disconnect after send")]}]},
+    {"ack_error": True, "turns": [{"events": [tools(call())]}]},
+])
+def test_ambiguous_sent_turn_never_retries_or_returns_actions(install_sdk, plan):
+    sdk = install_sdk(plan)
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        with pytest.raises(ProviderError):
+            await session.generate(messages())
+        assert session._handle is None and session._connection is None
+        await session.aclose()
+
+    asyncio.run(run())
+    assert sdk.connections == 1
+    assert len(sdk.sessions[0].inputs) == 1
+    assert sdk.sessions[0].closed
+
+
+def test_tool_ack_is_proposal_and_completion_is_drained(install_sdk):
+    sdk = install_sdk({"turns": [
+        {"events": [tools(call("a"), call("b", "say_radio", {
+            "type": "say_radio", "channel": "Common", "message": "Hello",
+        }))], "after_ack": [
+            resume("after-ack"),
+            complete(usage_metadata=NS(
+                prompt_token_count=100, response_token_count=20,
+                total_token_count=120, cached_content_token_count=30,
+            )),
+        ]},
+        {},
+    ]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        actions = await session.generate(messages())
+        assert [a.type for a in actions] == ["state_laws", "say_radio"]
+        assert session.last_usage["total_token_count"] == 120
+        assert session._handle == "after-ack"
+        assert sdk.sessions[0].acks == [{"function_responses": [
+            {"id": "a", "name": "state_laws", "response": {"status": "proposed, not executed"}},
+            {"id": "b", "name": "say_radio", "response": {"status": "proposed, not executed"}},
+        ]}]
+        assert await session.generate(messages("next")) == []
+        assert session.last_usage == {}
+        await session.aclose()
+
+    asyncio.run(run())
+    assert sdk.connections == 1
+
+
+@pytest.mark.parametrize("events", [
+    [tools(call("same"), call("same")), complete()],
+    [tools(call(None)), complete()],
+    [tools(call("")), complete()],
+    [tools(call(args={"type": "unknown"})), complete()],
+    [tools(call("a"), call("b", args={"type": "unknown"})), complete()],
+    [tools(), complete()],
+    [event(tool_call_cancellation=NS(ids=["call-1"])), tools(call()), complete()],
+    [event(server_content=NS(interrupted=True, turn_complete=True))],
+    [tools(call()), event(tool_call_cancellation=NS(ids=["call-1"])), complete()],
+    [tools(call()), tools(call()), complete()],
+])
+def test_malformed_cancelled_interrupted_and_duplicate_calls_fail_closed(install_sdk, events):
+    sdk = install_sdk({"turns": [{"events": events}]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        with pytest.raises(ProviderError):
+            await session.generate(messages())
+        assert session._handle is None and sdk.sessions[0].closed
+        await session.aclose()
+
+    asyncio.run(run())
+    if len(events) == 2 and getattr(events[0], "tool_call", None) is not None:
+        assert sdk.sessions[0].acks == []
+
+
+def test_partial_response_times_out_without_proposals(install_sdk):
+    sdk = install_sdk({"turns": [{"events": [tools(call()), resume()]}]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key", timeout_seconds=0.03).create_session()
+        with pytest.raises(ProviderError, match="timed out"):
+            await session.generate(messages())
+        assert sdk.sessions[0].closed and session._handle is None
+        await session.aclose()
+
+    asyncio.run(run())
+    assert sdk.connections == 1
+
+
+def test_cancellation_closes_in_owner_task_and_discards_resume(install_sdk):
+    sdk = install_sdk({"turns": [{"events": [resume()]}]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        task = asyncio.create_task(session.generate(messages()))
+        while not sdk.sessions:
+            await asyncio.sleep(0)
+        await sdk.sessions[0].sent.wait()
+        task.cancel()
+        with pytest.raises(ProviderError, match="cancelled"):
+            await task
+        assert session._handle is None and sdk.sessions[0].closed
+        await session.aclose()
+
+    asyncio.run(run())
+    assert sdk.connection_closes == sdk.client_closes == 1
+
+
+def test_aclose_cancels_pending_turn_and_prevents_reuse(install_sdk):
+    sdk = install_sdk({"turns": [{"events": [resume()]}]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        task = asyncio.create_task(session.generate(messages()))
+        while not sdk.sessions:
+            await asyncio.sleep(0)
+        await sdk.sessions[0].sent.wait()
+        await session.aclose()
+        with pytest.raises(ProviderError):
+            await task
+        with pytest.raises(ProviderError, match="closed"):
+            await session.generate(messages())
+        assert session._handle is None and sdk.sessions[0].closed
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("trigger", "target"), [
+    (0, 0), (100, 0), (100, 100), (100, 101), (32768, 100), (32000, 100),
+])
+def test_invalid_compression_configuration_rejected(trigger, target):
+    with pytest.raises(ProviderConfigurationError, match="compression"):
+        GeminiLiveProvider(
+            api_key="test-key", compression_trigger_tokens=trigger,
+            compression_target_tokens=target,
+        )
+
+
+def test_compression_environment_and_setup_match_budget(monkeypatch, install_sdk):
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_LIVE_COMPRESSION_TRIGGER_TOKENS", "10000")
+    monkeypatch.setenv("LLM_LIVE_COMPRESSION_TARGET_TOKENS", "5000")
+    sdk = install_sdk({"turns": [{}]})
+
+    async def run():
+        owner = GeminiLiveProvider.from_environment()
+        session = owner.create_session()
+        await session.generate(messages())
+        assert sdk.configs[0]["context_window_compression"] == {
+            "trigger_tokens": 10000, "sliding_window": {"target_tokens": 5000},
+        }
+        expected = owner.budget.estimate(session._request(messages()), 2) + 10000 + 1024
+        assert expected <= owner.budget.context_tokens
+        await session.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("value", ["not-an-int", "0", "-1"])
+def test_invalid_compression_environment_rejected(monkeypatch, value):
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_LIVE_COMPRESSION_TRIGGER_TOKENS", value)
+    with pytest.raises(ProviderConfigurationError):
+        GeminiLiveProvider.from_environment()
+
+
+def test_budget_bounds_current_input_but_does_not_resend_history(install_sdk):
+    sdk = install_sdk({"turns": [{}, {}]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        history = messages() + [
+            {"role": "assistant", "content": "ignored history" * 100000},
+            {"role": "user", "content": "small"},
+        ]
+        assert session.request_fits(history)
+        assert not session.request_fits(messages("x" * 100000))
+        assert not session.request_fits(messages(system="x" * 100000))
+        await session.generate(history)
+        with pytest.raises(ContextBudgetError):
+            await session.generate(messages("x" * 100000))
+        assert sdk.sessions[0].closed and session._handle is None
+        await session.aclose()
+
+    asyncio.run(run())
+
+
+def test_safe_rotation_does_not_claim_provider_compression_savings(install_sdk):
+    sdk = install_sdk(
+        {"turns": [{"events": [resume(), complete()]}]},
+        {"turns": [{}]},
+    )
+
+    async def run():
+        session = GeminiLiveProvider(
+            api_key="test-key", budget=RequestBudget(20000, 1024),
+            compression_trigger_tokens=5000, compression_target_tokens=2000,
+        ).create_session()
+        await session.generate(messages("x" * 7000))
+        await session.generate(messages("y" * 7000))
+        assert sdk.sessions[0].closed
+        assert sdk.configs[1]["session_resumption"]["handle"] is None
+        assert sdk.sessions[1].inputs == [{"text": "y" * 7000}]
+        await session.aclose()
+
+    asyncio.run(run())
+
+
+def test_session_diagnostics_never_log_events_handles_or_player_text(install_sdk, capsys):
+    sdk = install_sdk({"turns": [{"events": [
+        resume("secret-private-handle"),
+        complete(usage_metadata=NS(prompt_token_count=11, total_token_count=12)),
+    ]}]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="secret-test-key").create_session()
+        await session.generate(messages("private-player-text", "private-laws"))
+        await session.aclose()
+
+    asyncio.run(run())
+    output = capsys.readouterr().out
+    assert "prompt_token_count=11" in output
+    assert "total_token_count=12" in output
+    assert 'usage="available"' in output
+    assert sdk.connections == 1
+    for private in ("secret-private-handle", "secret-test-key", "private-player-text", "private-laws"):
+        assert private not in output
+
+
+def test_long_conversation_uses_reported_compressed_usage_without_rotation(install_sdk):
+    sdk = install_sdk({"turns": [
+        {"events": [complete(usage_metadata=NS(
+            prompt_token_count=4500 if index % 2 == 0 else 2000,
+            response_token_count=100,
+        ))]}
+        for index in range(20)
+    ]})
+
+    async def run():
+        session = GeminiLiveProvider(
+            api_key="test-key", budget=RequestBudget(20000, 1024),
+            compression_trigger_tokens=5000, compression_target_tokens=2000,
+        ).create_session()
+        for _ in range(20):
+            await session.generate(messages("x" * 2000))
+        assert sdk.connections == 1
+        assert len(sdk.sessions[0].inputs) == 20
+        assert session._retained == 2228
+        await session.aclose()
+
+    asyncio.run(run())
+
+
+def test_config_is_accepted_by_installed_sdk_and_usage_zero_is_not_missing(install_sdk, capsys):
+    sdk = install_sdk({"turns": [
+        {"events": [complete(usage_metadata=NS(prompt_token_count=0, response_token_count=0))]},
+        {},
+    ]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        await session.generate(messages())
+        config = types.LiveConnectConfig.model_validate(sdk.configs[0])
+        assert config.context_window_compression.trigger_tokens == 16384
+        assert config.context_window_compression.sliding_window.target_tokens == 8192
+        assert session.last_usage == {"prompt_token_count": 0, "response_token_count": 0}
+        await session.generate(messages("second"))
+        await session.aclose()
+
+    asyncio.run(run())
+    output = capsys.readouterr().out
+    assert "prompt_token_count=0" in output
+    assert 'usage="unavailable"' in output
+
+
+def test_connection_rate_limit_fallback_happens_before_input_and_within_budget(install_sdk):
+    sdk = install_sdk(
+        {"connect_error": errors.APIError(429, {"message": "private upstream"})},
+        {"turns": [{}]},
+    )
+
+    async def run():
+        session = GeminiLiveProvider(
+            api_key="test-key", model="primary", fallback_model="long-fallback-model"
+        ).create_session()
+        assert session._request(messages())["model"] == "long-fallback-model"
+        await session.generate(messages())
+        assert sdk.connections == 2
+        assert sdk.models == ["primary", "long-fallback-model"]
+        assert sdk.sessions[0].inputs == [{"text": "current observation"}]
+        await session.aclose()
+
+    asyncio.run(run())
+
+
+def test_stale_checkpoint_from_previous_turn_is_not_resumed(install_sdk):
+    sdk = install_sdk(
+        {"turns": [{"events": [resume(), complete()]}, {}]},
+        {"turns": [{}]},
+    )
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        await session.generate(messages("one"))
+        assert session._handle == "private-handle"
+        await session.generate(messages("two"))
+        assert session._handle is None
+        await sdk.sessions[0].events.put(RuntimeError("idle disconnect"))
+        await asyncio.sleep(0)
+        await session.generate(messages("three"))
+        assert sdk.configs[1]["session_resumption"]["handle"] is None
+        await session.aclose()
+
+    asyncio.run(run())
+
+
+def test_duplicate_id_across_resumed_turns_fails_closed(install_sdk):
+    sdk = install_sdk(
+        {"turns": [{"events": [tools(call())], "after_ack": [
+            resume(), event(go_away=NS()), complete(),
+        ]}]},
+        {"turns": [{"events": [tools(call()), complete()]}]},
+    )
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        assert len(await session.generate(messages("one"))) == 1
+        with pytest.raises(ProviderError):
+            await session.generate(messages("two"))
+        assert sdk.sessions[1].acks == []
+        assert sdk.configs[1]["session_resumption"]["handle"] == "private-handle"
+        await session.aclose()
+
+    asyncio.run(run())
+
+
+def test_cold_connection_can_reuse_fresh_tool_id(install_sdk):
+    sdk = install_sdk(
+        {"turns": [{"events": [tools(call())], "after_ack": [
+            event(go_away=NS()), complete(),
+        ]}]},
+        {"turns": [{"events": [tools(call())], "after_ack": [complete()]}]},
+    )
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        assert len(await session.generate(messages("one"))) == 1
+        assert len(await session.generate(messages("two"))) == 1
+        assert sdk.configs[1]["session_resumption"]["handle"] is None
+        await session.aclose()
+
+    asyncio.run(run())
+
+
+def test_too_many_calls_fail_before_ack(install_sdk):
+    sdk = install_sdk({"turns": [{"events": [
+        tools(*(call(f"call-{index}") for index in range(MAX_ACTIONS + 1))), complete(),
+    ]}]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        with pytest.raises(ProviderError):
+            await session.generate(messages())
+        assert sdk.sessions[0].acks == []
+        await session.aclose()
+
+    asyncio.run(run())
+
+
+def test_fallback_does_not_extend_original_deadline(install_sdk, capsys):
+    sdk = install_sdk(
+        {"connect_error": errors.APIError(429, {"message": "secret upstream"})},
+        {"connect_wait": True},
+    )
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key", timeout_seconds=0.03).create_session()
+        ctx = {"request_id": "test"}
+        token = diagnostics.context.set(ctx)
+        started = asyncio.get_running_loop().time()
+        try:
+            with pytest.raises(ProviderError, match="timed out"):
+                await session.generate(messages())
+            assert asyncio.get_running_loop().time() - started < 0.5
+            assert ctx["provider_outcome"] == "provider_timeout"
+            assert session._handle is None
+            await session.aclose()
+        finally:
+            diagnostics.context.reset(token)
+
+    asyncio.run(run())
+    output = capsys.readouterr().out
+    assert 'result="fallback"' in output and 'result="provider_timeout"' in output
+    assert "secret upstream" not in output
+    assert sdk.connections == 2
+    assert sdk.client_closes == 2
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 500])
+def test_non_rate_limit_setup_failure_does_not_fallback(install_sdk, capsys, status):
+    sdk = install_sdk({"connect_error": errors.APIError(status, {"message": "private upstream"})})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        with pytest.raises(ProviderError):
+            await session.generate(messages())
+        await session.aclose()
+
+    asyncio.run(run())
+    output = capsys.readouterr().out
+    assert f"status={status}" in output
+    assert 'phase="connect"' in output
+    assert "private upstream" not in output
+    assert sdk.connections == 1
+
+
+def test_usage_is_cleared_even_when_next_request_is_oversized(install_sdk):
+    sdk = install_sdk({"turns": [{"events": [
+        complete(usage_metadata=NS(prompt_token_count=1, total_token_count=2)),
+    ]}]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        await session.generate(messages())
+        assert session.last_usage
+        with pytest.raises(ContextBudgetError):
+            await session.generate(messages("x" * 100000))
+        assert session.last_usage == {}
+        await session.aclose()
+
+    asyncio.run(run())
+    assert sdk.sessions[0].closed

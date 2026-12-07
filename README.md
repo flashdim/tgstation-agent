@@ -91,6 +91,8 @@ See [docs/protocol.md](docs/protocol.md) for the wire protocol and `docs/schema/
 | `LLM_FALLBACK_MODEL` | Defaults to `gemini-3.8-live` for Live; empty disables it; custom endpoints have no implicit fallback |
 | `LLM_CONTEXT_TOKENS` | Positive total context budget for both primary and fallback, default `32768` |
 | `LLM_OUTPUT_TOKENS` | Positive reserved output tokens, less than context budget, default `1024` |
+| `LLM_LIVE_COMPRESSION_TRIGGER_TOKENS` | Live sliding-window trigger; defaults to half of `LLM_CONTEXT_TOKENS` |
+| `LLM_LIVE_COMPRESSION_TARGET_TOKENS` | Live sliding-window target; defaults to half of the trigger |
 | `LLM_REPEAT_GUARD` | Acknowledged quiet-tick radio and State Laws repeat guard: `on` (default), or `off`, `false`, or `0` to disable; see [evaluation](docs/evaluation-repeat-replies.md) |
 | `LLM_DIAGNOSTICS` | `summary` (default when unset); `on`, `true`, or `1` adds detailed diagnostics; `off`, `false`, or `0` disables application diagnostics |
 | `LLM_TRAFFIC_REPORT` | Per-tick message reports: `off` (default); `on`, `true`, or `1` enables them independently of diagnostics |
@@ -115,14 +117,74 @@ but are **not exact token counts** or a universal upper bound on opaque provider
 audio, hidden instructions, or arbitrary tokenizers. Operators must allow further headroom and
 validate against their provider/model; provider-side context errors can still occur.
 
-Oldest complete user/assistant pairs are removed first, in order, until the request fits. The
+For OpenAI-compatible requests, oldest complete user/assistant pairs are removed first until the request fits. The
 existing 12-turn cap still applies; no rolling summary is used. Current laws and observation are
 never truncated. If even those and the tools do not fit, no generation is sent and the tick
 returns the existing empty-action failure response; a warning and `context_budget_exceeded`
 diagnostic identify the failure. Successful evictions emit `context.eviction` with
 `evicted_turns`, without logging content. Failed attempts do not commit evictions or history and
 can be retried. Sessions and their histories remain isolated by round and are cleared by `/reset`
-or restart.
+or restart. Persistent Live has a separate retained-context reservation described below; server-side
+compression does not replace these request and output limits.
+
+### Persistent Gemini Live sessions
+
+The HTTP service owns one Live conversation per round, including the shared default round for missing
+`round_id`. Consecutive ticks send only the new observation and action-result ledger, not the retained
+local history. Other rounds and OpenAI-compatible requests do not share Live connections. A dedicated
+task owns each SDK connection and its cleanup; ticks are serialized, and identical tick replays reuse
+the existing result rather than sending another turn.
+
+Current laws are setup-time system instructions. This implementation does **not** assume an in-session
+instruction-update API: any system-instruction change, including an empty lawset, discards the old
+connection and resumption handle before generation. Cold starts do not replay old conversation history.
+The current observation, current laws and bounded communication ledger remain available; older
+conversational context may be lost. Tool replies acknowledge validated proposals as **not executed**.
+Actions are published only after turn completion; the game still validates and executes them.
+
+Live setup explicitly enables `session_resumption` and `context_window_compression.sliding_window`.
+Require `0 < target < trigger < context - output`. The request estimate includes setup, tools, current
+laws and input, output reservation, and a full trigger-sized reservation for provider-managed context.
+An oversized current request fails closed, without truncating laws or observation. Compression is a
+provider-managed sliding window, not a semantic summary or a guarantee that particular observations
+survive. It does not make old laws or crew content authoritative. No asynchronous summaries are required.
+Reported prompt/output usage informs the retained-context safety estimate. When usage is unavailable,
+the estimate grows conservatively from serialized input, reserved output and tool replies; it does not
+assume compression saved anything. Reaching the remaining context safety cap causes a cold rotation,
+not replay of the full history. This may discard remote context earlier than the provider would.
+
+Resumption handles are private, bounded, in-memory state, never diagnostics. At safe turn boundaries,
+a GoAway or idle connection loss may cause a single reconnect with the latest resumable handle.
+An interrupted or ambiguous sent turn is not automatically replayed or resumed: its proposals are
+discarded and the connection/handle cleared. A failed reconnect returns empty actions; a later tick or
+explicit retry may cold-start. Recovery stays within the provider timeout and total generation deadline.
+HTTP waiter cancellation does not cancel shared generation, but reset, generation cancellation and
+shutdown discard old work. `/reset` invalidates state before cleanup, so late results and queued old
+ticks cannot enter a replacement round. Restart forgets all local context, replay caches and handles;
+it does not resume a prior process. Provider-side deletion/retention is governed by Google's service,
+not guaranteed by closing a socket or forgetting a handle.
+
+There are at most 64 round states per process. New rounds receive `503` at capacity; reset unused rounds.
+Connections and handles otherwise live until reset, shutdown, failure or safety rotation. Use one agent
+process for a round; this is not distributed state or exactly-once game dispatch.
+
+SDK/package version, API version and model product name are separate selections. The available package
+index and local validation use `google-genai 3.7.0` (the repository range is `>=3.7,<4`), with Live
+`v1beta`; no v4 package was available during this implementation. The explicit `v1beta` selection is
+important: SDK 3.x defaults to `v1`, where Live is unavailable. Its typed config accepts resumption,
+compression and output limits. That is **not** evidence that `gemini-4-live`, `gemini-3.8-live`, or an
+arbitrary account accepts every setting. Unsupported model/API/configuration errors fail closed;
+there is no silent downgrade disabling compression. Run the opt-in probes against each deployed
+primary/fallback model and record the actual SDK version, model, date and outcomes.
+
+Where Live supplies usage metadata, numeric per-turn counts are reported; missing values are unavailable,
+not zero. Persistent connections avoid repeated transmission, but retained context can still be
+reprocessed and billed each turn. No TPM, token-rate or cost savings are established by this change,
+and a per-request context limit does not enforce time-based quotas. Comprehensive telemetry remains
+tracked in #67, asynchronous summaries in #68, and long-round replay/benchmarks in #65/#64.
+
+References: [Live session management](https://ai.google.dev/gemini-api/docs/live-api/session-management),
+[Live best practices](https://ai.google.dev/gemini-api/docs/live-api/best-practices).
 
 Gemini Live is a separate WebSocket API, not an OpenAI chat-completions transport. The default
 Gemini URL (with or without its trailing slash) is a provider selector for Live. Ollama, vLLM,
@@ -140,8 +202,9 @@ local server, and may also be rate limited. Provider errors log only exception t
 upstream messages. Do not enable HTTP debug logging with production credentials.
 
 `POST /tick` and `POST /reset` require `Authorization: Bearer $AGENT_TOKEN`; `GET /health` is public.
-Each round ID has isolated, in-memory conversation context, retaining at most 12 request/response
-turns. `/reset` clears one round when given a `round_id`, or all rounds when omitted. Context is lost
+Each round ID has isolated, in-memory conversation context, retaining at most 12 local request/response
+turns (Live additionally manages remote context). `/reset` clears one round when given a `round_id`,
+or all rounds when omitted. Context is lost
 when the container restarts; durable summaries are tracked separately in issue #5. Identical tick
 replays share a bounded in-memory response cache; conflicts and stale IDs return `409`. This does not
 ensure exactly-once game execution or deduplicate restored events sent under a new tick ID. See
@@ -189,9 +252,10 @@ example:
 These lines illustrate the current summary format; timestamps, IDs, values, and field order are
 examples, and fields vary by event. A completed tick with no proposed actions can be a quiet
 success; an empty action list alone does not distinguish that from a timeout or other failure.
-Gemini Live additionally emits `provider.phase` summary records for session setup, history and input
-sends, and response receive. Each record includes its phase outcome and elapsed time, so an
-incomplete phase identifies where a provider timeout occurred.
+Standalone Gemini Live calls emit `provider.phase` summary records for setup, history/input sends and
+receive. Persistent round sessions emit metadata-only lifecycle/turn records; they never log raw SDK
+events or resumption handles. Usage values, where supplied, describe actual provider counts rather
+than local budget estimates.
 
 Detailed mode may include request, prompt, response, and provider diagnostic data. Sanitization and
 redaction are defense-in-depth and cannot guarantee that sensitive player content will be removed.
@@ -378,6 +442,35 @@ reports skips when absent. Network/model probes are non-blocking experiments;
 check their step results and summaries, not just the overall green workflow.
 Normal unit tests skip live inference and use mocks. Full DM end-to-end testing remains tracked in #8,
 and representative context growth, law compliance and latency evaluation in #5.
+
+### Optional persistent Live lifecycle probe
+
+Use synthetic data and a dedicated account/key with a known spend limit. This makes billable calls
+and does not run by default:
+
+```bash
+cd agent
+# Set LLM_API_KEY privately; choose actual accessible primary/fallback Live models.
+TGAGENT_LIVE_SESSIONS=1 pytest -q -s tests/test_live_session_probe.py
+```
+
+Set `LLM_MODEL` explicitly; `LLM_FALLBACK_MODEL` is probed separately when explicitly configured.
+`TGAGENT_LIVE_SESSION_TURNS` controls a bounded synthetic sequence (default 16, range 4–64).
+The probe uses production system/observation serialization and tools, requires tool proposals,
+checks connection reuse, forces rotation at a safe boundary using a supplied resumable handle,
+and replaces instructions with an empty current lawset. It prints only SDK/model, turn and numeric
+usage (or `unavailable`), not player content or handles. There are no game action executions.
+
+Record a per-model support matrix: SDK and API version, account/date, compression trigger/target,
+setup acceptance, multi-turn tool success, safe-boundary resumption, law replacement, and observed
+usage. SDK 3.7.0 config validation and deterministic mocks are tested; real model acceptance,
+natural GoAway timing, handle expiry and long-round compression retention are **not verified here**.
+The forced rotation probe tests reconnect completion, not proof of semantic memory continuity.
+To investigate compression, increase turns or lower trigger/target within supported limits and examine
+actual prompt-token trends and safety rotations. Acceptance of the compression fields does not prove
+compression occurred; missing usage cannot establish it. Do not assert exact content retention, TPM
+or cost savings from this probe. Stop on quota errors rather than repeatedly retrying. These results
+do not establish in-game readiness or replace #65/#64 replay/benchmark evidence.
 
 ### Optional Gemini Live API comparison
 

@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 MAX_HISTORY_TURNS = 12
 MAX_TICK_CACHE = 64
+MAX_ROUND_SESSIONS = 64
 GENERATION_DEADLINE_SECONDS = 10.0
 CREW_EVENT_TYPES = {"radio": "crew_radio", "speech": "crew_speech"}
 
@@ -35,6 +36,10 @@ def _legacy_warning_needed() -> bool:
 
 class TickConflictError(Exception):
     """A tick ID was reused or is older than the retained replay window."""
+
+
+class SessionCapacityError(Exception):
+    """The bounded round store is full or shutting down."""
 
 
 @dataclass
@@ -58,6 +63,8 @@ class RoundSession:
     ticks: OrderedDict[int, CachedTick] = field(default_factory=OrderedDict)
     in_flight: dict[int, InFlightTick] = field(default_factory=dict)
     last_processed_tick_id: int = 0
+    provider: ActionProvider | None = None
+    closed: bool = False
 
 
 class SessionStore:
@@ -65,21 +72,56 @@ class SessionStore:
 
     def __init__(self) -> None:
         self._sessions: dict[str | None, RoundSession] = {}
+        self._closed = False
+        self._cleanup_tasks: set[asyncio.Task] = set()
 
     def get(self, round_id: str | None) -> RoundSession:
+        if self._closed:
+            raise SessionCapacityError("round store is shutting down")
         if round_id not in self._sessions:
+            if len(self._sessions) >= MAX_ROUND_SESSIONS:
+                raise SessionCapacityError("round capacity reached; reset unused rounds")
             self._sessions[round_id] = RoundSession()
         return self._sessions[round_id]
 
     async def reset(self, round_id: str | None) -> None:
         keys = [round_id] if round_id is not None else list(self._sessions)
+        removed = []
         for key in keys:
-            session = self._sessions.get(key)
-            if session is None:
-                continue
-            async with session.lock:
-                if self._sessions.get(key) is session:
-                    del self._sessions[key]
+            session = self._sessions.pop(key, None)
+            if session is not None:
+                session.closed = True
+                removed.append(session)
+        if not removed:
+            return
+        cleanup = asyncio.create_task(self._close_sessions(removed))
+        self._cleanup_tasks.add(cleanup)
+        cleanup.add_done_callback(self._cleanup_tasks.discard)
+        await asyncio.shield(cleanup)
+
+    @staticmethod
+    async def _close_sessions(removed: list[RoundSession]) -> None:
+        tasks = [pending.task for session in removed for pending in session.in_flight.values()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        for session in removed:
+            close = getattr(session.provider, "aclose", None)
+            if close is not None:
+                try:
+                    async with asyncio.timeout(2):
+                        await close()
+                except Exception as exc:  # noqa: BLE001 - close remaining rounds after SDK failures.
+                    diagnostics.summary(
+                        "session.close", result="error", error_type=type(exc).__name__
+                    )
+
+    async def aclose(self) -> None:
+        self._closed = True
+        await self.reset(None)
+        if self._cleanup_tasks:
+            await asyncio.gather(*self._cleanup_tasks)
 
 
 class AgentService:
@@ -112,7 +154,7 @@ class AgentService:
                 ctx["outcome"] = "in_flight"
             task = pending.task
         else:
-            task = asyncio.create_task(self._process_tick(payload, sessions, fingerprint))
+            task = asyncio.create_task(self._process_tick(payload, session, fingerprint))
             session.in_flight[payload.tick_id] = InFlightTick(fingerprint, task)
 
             def finished(done: asyncio.Task[TickResponse]) -> None:
@@ -124,16 +166,23 @@ class AgentService:
                     done.exception()
 
             task.add_done_callback(finished)
-        return (await asyncio.shield(task)).model_copy(deep=True)
+        try:
+            response = await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if not session.closed or asyncio.current_task().cancelling():
+                raise
+            response = TickResponse(version=payload.version, tick_id=payload.tick_id, actions=[])
+        if session.closed:
+            return TickResponse(version=payload.version, tick_id=payload.tick_id, actions=[])
+        return response.model_copy(deep=True)
 
     async def _process_tick(
-        self, payload: TickRequest, sessions: SessionStore, fingerprint: bytes
+        self, payload: TickRequest, session: RoundSession, fingerprint: bytes
     ) -> TickResponse:
         while True:
-            session = sessions.get(payload.round_id)
             async with session.lock:
-                if sessions.get(payload.round_id) is not session:
-                    continue
+                if session.closed:
+                    return TickResponse(version=payload.version, tick_id=payload.tick_id, actions=[])
 
                 cached = session.ticks.get(payload.tick_id)
                 if cached is not None:
@@ -173,7 +222,11 @@ class AgentService:
                     event_count=len(payload.events),
                 )
                 try:
-                    fits = getattr(self.provider, "request_fits", None)
+                    factory = getattr(self.provider, "create_session", None)
+                    if session.provider is None and factory is not None:
+                        session.provider = factory()
+                    provider = session.provider if factory is not None else self.provider
+                    fits = getattr(provider, "request_fits", None)
                     evicted = 0
                     if fits is not None:
                         while not fits(messages) and len(messages) > 2:
@@ -182,7 +235,7 @@ class AgentService:
                         if not fits(messages):
                             raise ContextBudgetError("current request exceeds context budget")
                     async with asyncio.timeout(self.generation_deadline_seconds):
-                        actions = await self.provider.generate(messages)
+                        actions = await provider.generate(messages)
                         generated_action_count = len(actions)
                 except ContextBudgetError:
                     outcome = "context_budget_exceeded"
@@ -225,6 +278,8 @@ class AgentService:
                     )
                     raise
 
+                if session.closed:
+                    return TickResponse(version=payload.version, tick_id=payload.tick_id, actions=[])
                 actions = session.ledger.filter_actions(
                     payload,
                     actions,
