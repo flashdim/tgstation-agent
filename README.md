@@ -143,6 +143,23 @@ The current observation, current laws and bounded communication ledger remain av
 conversational context may be lost. Tool replies acknowledge validated proposals as **not executed**.
 Actions are published only after turn completion; the game still validates and executes them.
 
+Ordinary conversational replies use `say_radio`, just like other radio speech; native model text,
+audio, or transcription is not delivered to players or converted into actions. A Live turn with native
+output but no tool calls is a provider error, not a quiet success. Metadata-only `provider.live_output`
+diagnostics distinguish `native_output`, `tool_calls`, and genuinely `empty` turns. The prompt asks
+the model to end after proposing tools without spoken commentary, but complete turns are still drained
+before actions are returned. The OpenAI-compatible provider likewise rejects text-only replies without
+tools, reporting metadata-only `provider.output result="native_output"` rather than silently losing them.
+
+After provider failure or generation timeout, the agent retains crew `radio`/`speech` events for the next
+generation in that round, including a cold Live connection. The model sees these as older
+`pending_events` alongside current laws and perception, not as fresh state. Retention stops after the
+next successful generation, including intentional silence; it is not proof of delivery or an
+exactly-once retry. Reset/restart discards this buffer. It holds at most 50 events and 64 KiB of serialized
+event data, dropping oldest complete tick batches with a warning when full. Under request-budget
+pressure, complete history pairs are evicted first, then oldest pending batches; current input and
+laws are never truncated. These are internal model-input fields, not new DM wire fields.
+
 Live setup explicitly enables `session_resumption` and `context_window_compression.sliding_window`.
 Require `0 < target < trigger < context - output`. The request estimate includes setup, tools, current
 laws and input, output reservation, and a full trigger-sized reservation for provider-managed context.
@@ -196,6 +213,11 @@ clear or replace the Gemini fallback explicitly; a fallback must be supported by
 
 Keep **provider timeout < agent deadline < DM `AI_AGENT_TIMEOUT_SECONDS`**. With the agent defaults
 of 9s/10s, configure the game timeout to greater than 10s (its current default is 10s).
+The coordinated game default for `AI_AGENT_TICK_INTERVAL_DS` is `10` (1 second), down from `30`.
+This is a delay **after processing a completed response**, not a 1-second generation deadline or
+start-to-start period. The single-in-flight lock and roughly 1-second subsystem polling granularity
+still apply; explicit game configuration overrides the default. Lower intervals increase request
+frequency and cost. Do not shorten provider timeouts to compensate for slow inference.
 Fallback is attempted once only after an explicit HTTP/API 429. Both providers share the original
 generation deadline across attempts. Gemini Live also shares its provider timeout across attempts;
 the OpenAI-compatible provider applies its timeout to each request. Fallback is not a switch to a

@@ -10,6 +10,7 @@ from app.protocol import MAX_CAMERA_DESTINATIONS, Action, TickRequest
 from app.provider import (
     GeminiLiveProvider,
     OpenAICompatibleProvider,
+    ProviderError,
     _function_tools,
     _live_function_declarations,
 )
@@ -163,6 +164,32 @@ def test_repeated_jump_does_not_renew_verification_allowance():
     assert responses[0].actions[0].target_ref == "camera-ref"
     assert responses[1].actions[0].target_ref == "camera-ref"
     assert not responses[2].actions
+
+
+def test_jump_for_retained_observation_allows_one_verification():
+    class RecoveringProvider(Provider):
+        async def generate(self, messages):
+            if not self.calls:
+                self.calls.append(deepcopy(messages))
+                raise ProviderError("synthetic failure")
+            return await super().generate(messages)
+
+    async def exercise():
+        camera = {**CAMERA, "destinations": DESTINATIONS}
+        jump = {"type": "jump_to_camera", "target_ref": "camera-ref"}
+        speech = {"type": "say_radio", "channel": "Common", "message": "Cannot confirm."}
+        provider = RecoveringProvider([[jump], [speech], [speech]])
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(tick(1, camera, events=[
+            {"type": "radio", "time": 1, "text": "Check the camera"},
+        ]), sessions)
+        assert (await service.process_tick(tick(2, camera), sessions)).actions[0].type == (
+            "jump_to_camera"
+        )
+        assert (await service.process_tick(tick(3, camera), sessions)).actions[0].type == "say_radio"
+        assert not (await service.process_tick(tick(4, camera), sessions)).actions
+
+    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("kind", ["live", "openai"])

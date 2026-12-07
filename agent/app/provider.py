@@ -133,6 +133,12 @@ def _function_tools() -> list[dict[str, object]]:
                 "Request a camera or area from the current camera.destinations using its ref. "
                 "The new view must be verified by subsequent perception."
             )
+        elif action_type == "say_radio":
+            description = (
+                "Speak to crew over an available, authorized radio channel, including ordinary "
+                "conversation and answers to questions. Native model text/audio is not delivered "
+                "to the game; use this tool for radio replies."
+            )
         tools.append(
             {
                 "type": "function",
@@ -211,6 +217,34 @@ def _validated_live_actions(calls: list) -> list[Action]:
     except (ValidationError, AttributeError, TypeError):
         raise ProviderError("Live API returned invalid tool arguments") from None
     return actions
+
+
+def _has_native_output(event) -> bool:
+    content = getattr(event, "server_content", None)
+    if content is None:
+        return False
+    transcription = getattr(content, "output_transcription", None)
+    if getattr(transcription, "text", None):
+        return True
+    turn = getattr(content, "model_turn", None)
+    return any(
+        (getattr(part, "text", None) and not getattr(part, "thought", False))
+        or getattr(getattr(part, "inline_data", None), "data", None)
+        for part in (getattr(turn, "parts", None) or [])
+    )
+
+
+def _check_live_output(actions: list[Action], native_output: bool) -> None:
+    unsupported = native_output and not actions
+    diagnostics.summary(
+        "provider.live_output",
+        level="WARNING" if unsupported else "INFO",
+        provider="gemini_live",
+        result="native_output" if unsupported else "tool_calls" if actions else "empty",
+        action_count=len(actions),
+    )
+    if unsupported:
+        raise ProviderError("Live API returned native output without executable tools")
 
 
 class GeminiLiveProvider:
@@ -356,7 +390,9 @@ class GeminiLiveProvider:
                 async with _live_phase("send_input", attempt):
                     await session.send_realtime_input(text=messages[-1]["content"])
                 async with _live_phase("receive", attempt):
+                    native_output = False
                     async for response in session.receive():
+                        native_output |= _has_native_output(response)
                         if response.tool_call is not None:
                             calls = response.tool_call.function_calls
                             if not calls:
@@ -368,6 +404,7 @@ class GeminiLiveProvider:
                             break
                     else:
                         raise ProviderError("Live API ended without a complete response")
+                    _check_live_output(actions, native_output)
         except BaseException as exc:
             outcome = "cancelled" if isinstance(exc, asyncio.CancelledError) else "provider_error"
             ctx = diagnostics.context.get()
@@ -590,6 +627,8 @@ class OpenAICompatibleProvider:
                 ]
             }
         )
+        for choice in response.get("choices", []):
+            choice.get("message", {}).pop("refusal", None)
         diagnostics.emit(
             "provider.response", direction="inbound", operation="chat.completions.create",
             attempt=attempt, model=model, outcome="success",
@@ -646,6 +685,12 @@ class OpenAICompatibleProvider:
             raise ProviderError("LLM completion exceeded the output budget")
         message = completion.choices[0].message
         if not message.tool_calls:
+            if getattr(message, "content", None) or getattr(message, "refusal", None):
+                diagnostics.summary(
+                    "provider.output", level="WARNING", provider="openai_compatible",
+                    result="native_output", action_count=0,
+                )
+                raise ProviderError("LLM returned native output without executable tools")
             return []
         if len(message.tool_calls) > MAX_ACTIONS:
             raise ProviderError("LLM returned more actions than the protocol allows")

@@ -13,6 +13,8 @@ from app.protocol import MAX_ACTIONS, Action
 from app.provider import (
     ContextBudgetError,
     ProviderError,
+    _check_live_output,
+    _has_native_output,
     _live_function_declarations,
     _status_code,
     _validated_live_actions,
@@ -235,6 +237,7 @@ class GeminiLiveSession:
         self._handle = None
         await self._connection.send_realtime_input(text=messages[-1]["content"])
         actions: list[Action] = []
+        native_output = False
         seen = set(self._used_ids)
         ack_size = 0
         while True:
@@ -243,6 +246,7 @@ class GeminiLiveSession:
             if isinstance(event, Exception):
                 raise event
             complete = self._metadata(event)
+            native_output |= _has_native_output(event)
             tool_call = getattr(event, "tool_call", None)
             if tool_call is not None:
                 calls = tool_call.function_calls
@@ -271,6 +275,7 @@ class GeminiLiveSession:
                 await self._connection.send_tool_response(function_responses=responses)
                 actions.extend(proposed)
             if complete:
+                _check_live_output(actions, native_output)
                 self._used_ids = seen
                 self._retained += (
                     input_size + self.owner.budget.output_tokens + ack_size + 128

@@ -8,7 +8,7 @@ from collections import deque
 from dataclasses import dataclass
 
 from app import diagnostics
-from app.protocol import Action, TickRequest
+from app.protocol import Action, Event, TickRequest
 
 logger = logging.getLogger(__name__)
 
@@ -152,8 +152,8 @@ class ResponseLedger:
         # An unanswered observation gets one later successful generation to respond.
         self.followup_pending = self.tick_has_evidence and not actions
 
-    def record_jump_dispatch(self) -> None:
-        if self.tick_has_evidence or self.sequence == 1:
+    def record_jump_dispatch(self, retained_observations: bool = False) -> None:
+        if self.tick_has_evidence or retained_observations or self.sequence == 1:
             self.jump_verification_pending = True
 
     def summary(self) -> list[dict]:
@@ -226,13 +226,15 @@ class ResponseLedger:
                 kept.append(action)
         return kept
 
-    def record(self, tick: TickRequest, actions: list[Action]) -> None:
+    def record(
+        self, tick: TickRequest, actions: list[Action], pending_events: list[Event] | None = None
+    ) -> None:
         observations = [
             {
                 "type": event.type,
                 "event_id": html.escape(event.event_id, quote=True) if event.event_id else None,
             }
-            for event in tick.events
+            for event in [*tick.events, *(pending_events or [])]
         ]
         self.responses.append(
             Response(

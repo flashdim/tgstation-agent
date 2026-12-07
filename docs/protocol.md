@@ -107,6 +107,14 @@ fields (`ref`, `camera_ref`, `target_ref`, `mob_ref`, `door_ref`) must contain 1
 The request-body byte limit applies to the whole request independently of these field limits.
 The agent defaults to a 9 s provider timeout and a 10 s absolute generation deadline. Configure
 the DM timeout above 10 s with transport margin when using those defaults.
+The coordinated DM default for `AI_AGENT_TICK_INTERVAL_DS` is 10 deciseconds (1 second) after
+processing a completed response; explicit overrides are retained. The next request also waits for
+agent processing, transport and subsystem polling. The single-in-flight rule is unchanged.
+
+A successful HTTP response acknowledges the event batch to DM even if the agent's provider failed
+and `actions` is empty. The agent therefore retains bounded failed crew observations internally for
+a later generation; it does not add fields to the tick request/response or guarantee exactly-once
+answers. See the [failure-recovery behavior](../README.md#persistent-gemini-live-sessions) for retention limits.
 
 ## Tick request
 
