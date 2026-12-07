@@ -324,9 +324,10 @@ respond conversationally with paraphrased, fabricated, or false law text. The no
 applies to the action, not alternative conversational responses. TG dispatcher support is required
 before this action works.
 
-The agent's default repeat guard suppresses a `state_laws` proposal after a correlated successful
-dispatch until observed conditions change, events are dropped, a non-speech event occurs, or a
-radio/speech event matches a common State Laws request. Unrelated speech does not clear the guard.
+The agent's default repeat guard suppresses repeated `state_laws` proposals in one response and,
+after a correlated successful dispatch, until the laws change, a law-change event occurs, events
+are dropped, or a radio/speech event matches a common State Laws request. Unrelated observations
+do not clear the guard.
 Request detection is heuristic and can miss implicit or unusual requests; it can also match unrelated
 text. Failed or uncorrelated results do not authorize suppression. The guard can be disabled with
 `LLM_REPEAT_GUARD=off`; it does not guarantee delivery or filter conversational alternatives. See

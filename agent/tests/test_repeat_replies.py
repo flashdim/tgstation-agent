@@ -929,13 +929,9 @@ def test_state_laws_request_controls_deferred_quiet_response(event_type, text, r
     "overrides",
     [
         {"events": [{"type": "radio", "time": 2, "text": "State your laws again."}]},
-        {"events": [{"type": "alert", "time": 2, "text": "Emergency"}]},
+        {"events": [{"type": "law_change", "time": 2, "text": "Laws changed"}]},
         {"dropped_events": 1},
         {"laws": [{"kind": "ion", "text": "New law."}]},
-        {"status": {"name": "Synthetic AI", "health": 50, "max_health": 100, "power": "normal"}},
-        {"camera": {"area": "New area", "x": 1, "y": 2, "z": 1}},
-        {"snapshot": {"entities": []}},
-        {"station_name": "New station"},
     ],
 )
 def test_state_laws_guard_allows_new_context(overrides):
@@ -948,6 +944,69 @@ def test_state_laws_guard_allows_new_context(overrides):
         )
 
     assert asyncio.run(run()).actions[0].model_dump() == STATE_LAWS
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"events": [{"type": "alert", "time": 2, "text": "Emergency"}]},
+        {"status": {"name": "Synthetic AI", "health": 50, "max_health": 100, "power": "normal"}},
+        {"camera": {"area": "New area", "x": 1, "y": 2, "z": 1}},
+        {"snapshot": {"entities": []}},
+        {"station_name": "New station"},
+    ],
+)
+def test_state_laws_guard_survives_unrelated_context_changes(overrides):
+    async def run():
+        provider = ScriptedProvider(((STATE_LAWS,), (STATE_LAWS,)))
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(_tick(1), sessions)
+        return await service.process_tick(
+            _tick(2, {**overrides, "action_results": [LAWS_SUCCESS]}), sessions
+        )
+
+    assert asyncio.run(run()).actions == []
+
+
+def test_state_laws_guard_survives_changing_camera_and_provider_error(monkeypatch):
+    class ErrorProvider(ScriptedProvider):
+        async def generate(self, messages):
+            if len(self.calls) == 1:
+                self.calls.append(deepcopy(messages))
+                self.outputs.pop(0)
+                raise ProviderError("synthetic timeout")
+            return await super().generate(messages)
+
+    async def run():
+        provider = ErrorProvider(((STATE_LAWS,), (), (REPLY,), (STATE_LAWS,)))
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(_tick(1), sessions)
+        await service.process_tick(
+            _tick(2, {
+                "action_results": [LAWS_SUCCESS],
+                "camera": {"area": "New area", "x": 1, "y": 2, "z": 1},
+            }),
+            sessions,
+        )
+        await service.process_tick(
+            _tick(3, {"events": [{"type": "radio", "time": 3, "text": "Status?"}]}),
+            sessions,
+        )
+        return await service.process_tick(
+            _tick(4, {"camera": {"area": "Another area", "x": 3, "y": 2, "z": 1}}),
+            sessions,
+        )
+
+    monkeypatch.setenv("LLM_UNCHANGED_TICK_GUARD", "on")
+    assert asyncio.run(run()).actions == []
+
+
+def test_state_laws_duplicate_in_one_response_is_suppressed():
+    async def run():
+        provider = ScriptedProvider(((STATE_LAWS, REPLY, STATE_LAWS),))
+        return await AgentService(provider).process_tick(_tick(1), SessionStore())
+
+    assert [action.type for action in asyncio.run(run()).actions] == ["state_laws", "say_radio"]
 
 
 @pytest.mark.parametrize(
@@ -991,7 +1050,7 @@ def test_state_laws_delayed_result_and_intervening_context():
         provider = ScriptedProvider(((STATE_LAWS,), (), (STATE_LAWS,)))
         service, sessions = AgentService(provider), SessionStore()
         await service.process_tick(_tick(1), sessions)
-        overrides = {"events": [{"type": "alert", "time": 2, "text": "Emergency"}]} if changed else {}
+        overrides = {"events": [{"type": "law_change", "time": 2}]} if changed else {}
         await service.process_tick(_tick(2, overrides), sessions)
         return await service.process_tick(_tick(3, {"action_results": [LAWS_SUCCESS]}), sessions)
 

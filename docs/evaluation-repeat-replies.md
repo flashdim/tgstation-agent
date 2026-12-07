@@ -49,10 +49,10 @@ action before indexing and recording the actual response; a warning and `communi
 diagnostic report only a SHA-256 text hash, not the suppressed text. Hashes are not secret and can be
 guessed for predictable text. Diagnostics can be disabled independently with `LLM_DIAGNOSTICS`.
 
-The same guard also suppresses `state_laws` after its latest dispatch is correlated with success,
-for as long as that context remains unchanged, even after the response leaves the 16-entry ledger.
-Dropped events, non-speech events, or a change in the conditions listed above invalidate that state,
-including if conditions later revert. Unrelated radio and speech do not invalidate it, even when a
+The same guard suppresses duplicate `state_laws` actions in one response. It also suppresses
+`state_laws` after its latest dispatch is correlated with success, even after the response leaves
+the 16-entry ledger. Dropped events, law-change events, or changes to the laws invalidate that
+state, including if laws later revert. Unrelated observations do not invalidate it, even when a
 result arrives with them or the provider fails. A bounded text heuristic identifies common explicit
 requests to state or repeat laws and invalidates the guard, including across provider errors. It is
 not semantic understanding: unusual or implicit requests may be missed, and unrelated text can match.
