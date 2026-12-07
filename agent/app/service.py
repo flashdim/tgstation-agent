@@ -15,7 +15,7 @@ from app import diagnostics
 from app.ledger import ResponseLedger
 from app.personality import PersonalityProfile, profile_for_round
 from app.protocol import TickRequest, TickResponse
-from app.provider import ActionProvider, ProviderError
+from app.provider import ActionProvider, ContextBudgetError, ProviderError
 
 logger = logging.getLogger(__name__)
 
@@ -173,9 +173,23 @@ class AgentService:
                     event_count=len(payload.events),
                 )
                 try:
+                    fits = getattr(self.provider, "request_fits", None)
+                    evicted = 0
+                    if fits is not None:
+                        while not fits(messages) and len(messages) > 2:
+                            del messages[1:3]
+                            evicted += 1
+                        if evicted:
+                            diagnostics.summary("context.eviction", turns=evicted)
+                        if not fits(messages):
+                            raise ContextBudgetError("current request exceeds context budget")
                     async with asyncio.timeout(self.generation_deadline_seconds):
                         actions = await self.provider.generate(messages)
                         generated_action_count = len(actions)
+                except ContextBudgetError:
+                    outcome = "context_budget_exceeded"
+                    logger.warning("Current model request exceeds the configured context budget")
+                    actions = []
                 except TimeoutError:
                     outcome = "generation_deadline"
                     if _legacy_warning_needed():
