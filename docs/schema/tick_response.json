@@ -25,7 +25,7 @@
       "additionalProperties": false,
       "properties": {
         "target_ref": {
-          "description": "Camera or area ref",
+          "description": "Camera or area ref from current camera.destinations",
           "maxLength": 64,
           "minLength": 1,
           "title": "Target Ref",
