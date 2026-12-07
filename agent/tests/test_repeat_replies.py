@@ -728,6 +728,98 @@ def test_state_laws_success_survives_timeout_and_long_quiet_history():
     )
 
 
+def test_state_laws_success_survives_unrelated_events_and_provider_errors():
+    class ErrorProvider(ScriptedProvider):
+        async def generate(self, messages):
+            if len(self.calls) in {1, 3}:
+                self.calls.append(deepcopy(messages))
+                self.outputs.pop(0)
+                raise ProviderError("synthetic timeout")
+            return await super().generate(messages)
+
+    async def run():
+        provider = ErrorProvider(((STATE_LAWS,), (), (REPLY,), (), (), (STATE_LAWS,)))
+        service, sessions = AgentService(provider), SessionStore()
+        first = await service.process_tick(_tick(1), sessions)
+        acknowledged = await service.process_tick(
+            _tick(
+                2,
+                {
+                    "action_results": [LAWS_SUCCESS],
+                    "events": [{"type": "radio", "time": 2, "text": "Weather front clear."}],
+                },
+            ),
+            sessions,
+        )
+        response = await service.process_tick(
+            _tick(3, {"events": [{"type": "speech", "time": 3, "text": "AI, how are you?"}]}),
+            sessions,
+        )
+        await service.process_tick(
+            _tick(4, {"events": [{"type": "radio", "time": 4, "text": "Station news!"}]}),
+            sessions,
+        )
+        await service.process_tick(_tick(5), sessions)
+        final = await service.process_tick(_tick(6), sessions)
+        return first, acknowledged, response, final
+
+    first, acknowledged, response, final = asyncio.run(run())
+    assert first.actions[0].model_dump() == STATE_LAWS
+    assert acknowledged.actions == []
+    assert [action.type for action in response.actions] == ["say_radio"]
+    assert final.actions == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["State your laws again.", "What are your current laws?", "Please list your lawset."],
+)
+def test_state_laws_request_survives_provider_error(text):
+    class ErrorProvider(ScriptedProvider):
+        async def generate(self, messages):
+            if len(self.calls) == 1:
+                self.calls.append(deepcopy(messages))
+                self.outputs.pop(0)
+                raise ProviderError("synthetic timeout")
+            return await super().generate(messages)
+
+    async def run():
+        provider = ErrorProvider(((STATE_LAWS,), (), (STATE_LAWS,)))
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(_tick(1), sessions)
+        await service.process_tick(
+            _tick(2, {
+                "action_results": [LAWS_SUCCESS],
+                "events": [{"type": "radio", "time": 2, "text": text}],
+            }),
+            sessions,
+        )
+        return await service.process_tick(_tick(3), sessions)
+
+    assert asyncio.run(run()).actions[0].model_dump() == STATE_LAWS
+
+
+@pytest.mark.parametrize("event_type", ["radio", "speech"])
+def test_state_laws_unrelated_speech_does_not_allow_repeat(event_type):
+    async def run():
+        provider = ScriptedProvider(((STATE_LAWS,), (STATE_LAWS, REPLY)))
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(_tick(1), sessions)
+        return await service.process_tick(
+            _tick(2, {
+                "action_results": [LAWS_SUCCESS],
+                "events": [{
+                    "type": event_type,
+                    "time": 2,
+                    "text": "AI, why do you keep stating your laws?",
+                }],
+            }),
+            sessions,
+        )
+
+    assert [action.type for action in asyncio.run(run()).actions] == ["say_radio"]
+
+
 @pytest.mark.parametrize(
     "overrides",
     [
