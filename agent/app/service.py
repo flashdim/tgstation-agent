@@ -305,7 +305,7 @@ class AgentService:
                 if outcome == "success":
                     session.ledger.finish_tick(actions)
                     if any(action.type == "jump_to_camera" for action in actions):
-                        session.ledger.followup_pending = True
+                        session.ledger.record_jump_dispatch()
                     session.ledger.record(payload, actions)
                 if outcome == "success":
                     if actions:

@@ -153,6 +153,18 @@ def test_jump_allows_followup_with_missing_or_delayed_result(delayed):
     assert [action.model_dump() for action in responses[1].actions] == [speech]
 
 
+def test_repeated_jump_does_not_renew_verification_allowance():
+    camera = {**CAMERA, "destinations": DESTINATIONS}
+    jump = {"type": "jump_to_camera", "target_ref": "camera-ref"}
+    _, responses = asyncio.run(run(
+        [tick(1, camera), tick(2, camera), tick(3, camera)],
+        [[jump], [jump], [jump]],
+    ))
+    assert responses[0].actions[0].target_ref == "camera-ref"
+    assert responses[1].actions[0].target_ref == "camera-ref"
+    assert not responses[2].actions
+
+
 @pytest.mark.parametrize("kind", ["live", "openai"])
 def test_destination_cap_fits_default_budget_for_typical_tick(kind):
     provider = (

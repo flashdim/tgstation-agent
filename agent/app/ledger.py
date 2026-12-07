@@ -67,6 +67,7 @@ class ResponseLedger:
         self.correlation_unsafe = False
         self.last_state_laws: Dispatch | None = None
         self.followup_pending = False
+        self.jump_verification_pending = False
         self.tick_has_evidence = False
 
     def begin(self, tick: TickRequest) -> None:
@@ -83,7 +84,10 @@ class ResponseLedger:
         self.tick_has_evidence = bool(
             (changed_context and self.last_tick is not None) or tick.events or tick.dropped_events
         )
-        if self.tick_has_evidence or self.last_tick is None:
+        if self.jump_verification_pending:
+            self.followup_pending = True
+            self.jump_verification_pending = False
+        elif self.tick_has_evidence or self.last_tick is None:
             self.followup_pending = True
         if changed_context or tick.events:
             self.epoch += 1
@@ -149,6 +153,10 @@ class ResponseLedger:
     def finish_tick(self, actions: list[Action]) -> None:
         # An unanswered observation gets one later successful generation to respond.
         self.followup_pending = self.tick_has_evidence and not actions
+
+    def record_jump_dispatch(self) -> None:
+        if self.tick_has_evidence or self.sequence == 1:
+            self.jump_verification_pending = True
 
     def summary(self) -> list[dict]:
         entries = []
