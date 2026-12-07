@@ -329,6 +329,8 @@ class AgentService:
             "with paraphrased, fabricated, or false law text. When choosing state_laws, provide no "
             "law text; the game determines what it displays. This restriction applies only to "
             "state_laws, not to alternative conversational responses. "
+            "After successfully stating laws, do not state them again without a new request or "
+            "relevant change in circumstances. "
             "The latest status contains the current AI name; earlier observations "
             "may be outdated. The latest station_name is the current station name; if it is null, "
             "the station name is unavailable. Do not invent one or rely on earlier names. Action "

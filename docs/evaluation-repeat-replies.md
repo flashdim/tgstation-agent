@@ -49,6 +49,15 @@ action before indexing and recording the actual response; a warning and `communi
 diagnostic report only a SHA-256 text hash, not the suppressed text. Hashes are not secret and can be
 guessed for predictable text. Diagnostics can be disabled independently with `LLM_DIAGNOSTICS`.
 
+The same guard also suppresses `state_laws` after its latest dispatch is correlated with success,
+for as long as that context remains unchanged, even after the response leaves the 16-entry ledger.
+Any event, dropped events, or change in the conditions listed above invalidates that state, including
+if conditions later revert. A fresh request can therefore prompt another statement, as can other
+new context. Failed, missing, ambiguous or conflicting results do not authorize suppression, and a
+newer dispatch replaces the earlier state. Results can only be correlated while their response remains
+in the ledger. The guard does not filter alternative conversational responses, and the zero-argument
+action still delegates law text to the game. Suppression emits `state_laws.suppressed` without law text.
+
 This is not semantic deduplication: paraphrases, changed text, unknown results and old messages may
 repeat. A quiet tick cannot reveal an emergency or new information that the game did not report, so
 an identical urgent message in that case could be suppressed; disable the guard if this tradeoff is
@@ -67,6 +76,14 @@ as chat messages. The Gemini Live adapter sends old user/model turns through `se
 `send_realtime_input`. In both paths, the service's historical assistant actions are compact JSON
 **text**; they are not replayed as structured historical function/tool calls. This difference merits
 provider evaluation but does not demonstrate a cause for repeated model output.
+
+In [issue #112](https://github.com/flashdim/tgstation-agent/issues/112), the player request and
+`state_laws` proposal at tick 46 can appear in history on later calls. The successful result at tick 47
+updates the ledger even though that generation times out, but previously neither the communication
+summary nor the radio-only guard handled `state_laws`. Thus the model could propose it again on a new,
+quiet tick; the logs do not establish why the model chose to do so. The reported provider timeouts
+return empty actions and are separate from the successful proposals at ticks 46 and 61. This does not
+establish the cause of the timeouts or change their configuration.
 
 ## Scope and related work
 
