@@ -90,7 +90,7 @@
               "items": {
                 "$ref": "#/$defs/CameraDestination"
               },
-              "maxItems": 100,
+              "maxItems": 20,
               "type": "array"
             },
             {

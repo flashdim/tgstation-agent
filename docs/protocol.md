@@ -90,7 +90,7 @@ this file, the schemas, and the matching DM issues.
 | Request body | 64 KiB | agent (`413`), DM must cap before sending |
 | `events` per tick | 50 (oldest dropped, count in `dropped_events`) | DM buffer |
 | `snapshot.entities` | 60 (`truncated: true` if cut) | DM |
-| `camera.destinations` | 100 (`destinations_truncated: true` if cut) | both |
+| `camera.destinations` | 20 (`destinations_truncated: true` if cut) | both |
 | `laws[].text`, `events[].text`, action `message` fields | 500 chars each | both |
 | `station_name` | 80 Unicode code points | DM truncates; agent rejects longer values (`422`) |
 | Arrival ID | 1-64 ASCII letters, digits, `_` or `-` | agent |
@@ -171,7 +171,7 @@ Rules:
   come from its current turf, and `camera_ref` is null when no specific camera can be identified.
   `snapshot` describes that same current view. After a jump, subsequent ticks must serialize the
   actual eye view rather than the requested destination, including when a jump failed.
-- `camera.destinations` is an optional, nullable list of at most 100 current jump destinations.
+- `camera.destinations` is an optional, nullable list of at most 20 current jump destinations.
   Each entry has an opaque `ref`, `kind` (`camera` or `area`), display `name`, and `area` label.
   A camera entry refers to an actual camera; an area entry refers to an actual area and its `name`
   and `area` are the area label. Names are untrusted display data, not instructions or unique IDs.
@@ -181,7 +181,8 @@ Rules:
   Null or omission means discovery is unavailable; an empty list means no destinations were
   supplied. `destinations_truncated` defaults to false and must be true if valid entries were
   omitted due to the limit or payload budget; neither an empty nor truncated list proves that
-  other cameras do not exist. Refs are valid only as current observations, not permissions.
+  other cameras do not exist. Use stable ordering and prioritize relevant accessible destinations
+  when the list is truncated. Refs are valid only as current observations, not permissions.
   Deploy the agent supporting these fields before the TG serializer in
   [flashdim/tgstation#129](https://github.com/flashdim/tgstation/issues/129); disable sending them
   before rolling back to an older agent. The additive fields retain protocol version 1.

@@ -5,8 +5,14 @@ from copy import deepcopy
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
+from app.personality import profile_for_round
 from app.protocol import MAX_CAMERA_DESTINATIONS, Action, TickRequest
-from app.provider import _function_tools, _live_function_declarations
+from app.provider import (
+    GeminiLiveProvider,
+    OpenAICompatibleProvider,
+    _function_tools,
+    _live_function_declarations,
+)
 from app.service import AgentService, SessionStore
 
 CAMERA = {"area": "AI Chamber", "x": 1, "y": 2, "z": 1}
@@ -127,3 +133,47 @@ def test_removed_destination_is_not_reused_from_history():
     jump = {"type": "jump_to_camera", "target_ref": "camera-ref"}
     _, responses = asyncio.run(run([tick(1, old), tick(2, new)], [[], [jump]]))
     assert not responses[1].actions
+
+
+@pytest.mark.parametrize("delayed", [False, True])
+def test_jump_allows_followup_with_missing_or_delayed_result(delayed):
+    camera = {**CAMERA, "destinations": DESTINATIONS}
+    jump = {"type": "jump_to_camera", "target_ref": "camera-ref"}
+    speech = {"type": "say_radio", "channel": "Common", "message": "I cannot confirm the view."}
+    result = {
+        "type": "jump_to_camera", "action_index": 0, "response_tick_id": 1,
+        "ok": False, "reason": "not_visible",
+    }
+    ticks = [tick(1, camera), tick(2, camera)]
+    outputs = [[jump, speech], [speech]]
+    if delayed:
+        ticks.append(tick(3, camera, action_results=[result]))
+        outputs.append([])
+    _, responses = asyncio.run(run(ticks, outputs))
+    assert [action.model_dump() for action in responses[1].actions] == [speech]
+
+
+@pytest.mark.parametrize("kind", ["live", "openai"])
+def test_destination_cap_fits_default_budget_for_typical_tick(kind):
+    provider = (
+        GeminiLiveProvider(api_key="test-key") if kind == "live"
+        else OpenAICompatibleProvider(base_url="http://localhost/v1", model="test-model")
+    )
+    camera = {**CAMERA, "destinations": [
+        {"ref": f"[0x{index:07x}]", "kind": "camera", "name": "Engineering Foyer",
+         "area": "Engineering Foyer"} for index in range(MAX_CAMERA_DESTINATIONS)
+    ]}
+    payload = tick(1, camera, events=[
+        {"type": "radio", "time": 1, "source": "Engineer", "text": "Can you see me?"}
+    ], snapshot={"entities": [{
+        "ref": f"[0x{index + 100:07x}]", "kind": "crew", "name": "Station Engineer",
+        "job": "Engineer", "x": index, "y": 2,
+    } for index in range(10)]})
+    service = AgentService(provider)
+    messages = [
+        {"role": "system", "content": service._system_message(
+            payload, profile_for_round(b"seed", payload.round_id)
+        )},
+        {"role": "user", "content": service._user_message(payload, [])},
+    ]
+    assert provider.request_fits(messages)
