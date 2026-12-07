@@ -3,6 +3,7 @@
 import hashlib
 import html
 import logging
+import re
 from collections import deque
 from dataclasses import dataclass
 
@@ -17,6 +18,27 @@ GUARD_WINDOW = 8
 
 def normalize(text: str) -> str:
     return " ".join(text.split()).casefold()
+
+
+def is_state_laws_request(tick: TickRequest) -> bool:
+    request_verbs = r"(?:state|list|show|tell|recite|read|give)"
+    patterns = (
+        rf"\b{request_verbs}\b.*\blaws?\b",
+        rf"\blaws?\b.*\b{request_verbs}\b",
+        r"\bwhat(?:'s|\s+is|\s+are)\b.*\blaws?\b",
+        r"\bwhat\s+(?:(?:your|the|current)\s+)*laws?\b",
+        r"\blaws?\b\s*,?\s+please\b",
+    )
+    exclusion = r"\b(?:not|never|don't|stop|avoid|refrain|why|how often|what makes)\b"
+    return any(
+        event.type in {"radio", "speech"}
+        and any(
+            not re.search(exclusion, sentence)
+            and re.search("|".join(f"(?:{pattern})" for pattern in patterns), sentence)
+            for sentence in re.split(r"[.!?;]+", event.text.casefold())
+        )
+        for event in tick.events
+    )
 
 
 @dataclass
@@ -44,6 +66,8 @@ class ResponseLedger:
         self.last_tick: int | None = None
         self.correlation_unsafe = False
         self.last_state_laws: Dispatch | None = None
+        self.followup_pending = False
+        self.tick_has_evidence = False
 
     def begin(self, tick: TickRequest) -> None:
         conditions = tick.model_dump_json(
@@ -51,13 +75,26 @@ class ResponseLedger:
         )
         if self.last_tick is not None and tick.tick_id <= self.last_tick:
             self.correlation_unsafe = True
-        if (
+        changed_context = (
             self.conditions != conditions
-            or tick.events
             or tick.dropped_events
             or (self.last_tick is not None and tick.tick_id <= self.last_tick)
-        ):
+        )
+        self.tick_has_evidence = bool(
+            (changed_context and self.last_tick is not None) or tick.events or tick.dropped_events
+        )
+        if self.tick_has_evidence or self.last_tick is None:
+            self.followup_pending = True
+        if changed_context or tick.events:
             self.epoch += 1
+        if (
+            changed_context
+            or any(
+                event.type in {"alert", "law_change", "human_arrival"}
+                for event in tick.events
+            )
+            or is_state_laws_request(tick)
+        ):
             self.last_state_laws = None
         self.conditions = conditions
         self.last_tick = tick.tick_id
@@ -87,10 +124,31 @@ class ResponseLedger:
             if result.response_tick_id is None and response.sequence != self.sequence - 1:
                 continue
             new_result = "ok" if result.ok else "failed"
+            previous_result = dispatch.result
             if dispatch.result == "unknown":
                 dispatch.result = new_result
             elif dispatch.result != new_result:
                 dispatch.result = "conflicting"
+            if dispatch.result != previous_result and (
+                dispatch.result != "ok"
+                or dispatch.action.type
+                not in {"say_radio", "ai_announcement", "pda_message", "state_laws"}
+            ):
+                self.tick_has_evidence = True
+                self.followup_pending = True
+
+    def filter_unchanged_actions(self, actions: list[Action], enabled: bool) -> list[Action]:
+        if enabled and not self.followup_pending and actions:
+            logger.warning("Suppressed actions on unchanged tick")
+            diagnostics.summary(
+                "unchanged_tick.suppressed", result="unchanged", action_count=len(actions)
+            )
+            return []
+        return actions
+
+    def finish_tick(self, actions: list[Action]) -> None:
+        # An unanswered observation gets one later successful generation to respond.
+        self.followup_pending = self.tick_has_evidence and not actions
 
     def summary(self) -> list[dict]:
         entries = []
