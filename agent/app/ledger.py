@@ -3,6 +3,7 @@
 import hashlib
 import html
 import logging
+import re
 from collections import deque
 from dataclasses import dataclass
 
@@ -13,6 +14,15 @@ logger = logging.getLogger(__name__)
 
 MAX_RESPONSES = 16
 GUARD_WINDOW = 8
+LAW_REQUEST = re.compile(
+    r"\b(?:state|list|show|tell|recite|read|give|repeat|share|announce|report|say|"
+    r"remind|provide|display|describe|broadcast|hear|enumerate)\b"
+    r".*\b(?:laws?|lawset)\b"
+    r"|\b(?:what|which)\b.*\b(?:laws?|lawset)\b"
+    r"|\b(?:laws?|lawset)\b.*\b(?:please|again|state|list|recite|read|repeat)\b"
+    r"|\b(?:repeat|say|state|read)\s+(?:them|those|that)\s+again\b",
+    re.IGNORECASE,
+)
 
 
 def normalize(text: str) -> str:
@@ -51,13 +61,17 @@ class ResponseLedger:
         )
         if self.last_tick is not None and tick.tick_id <= self.last_tick:
             self.correlation_unsafe = True
-        if (
+        changed = (
             self.conditions != conditions
-            or tick.events
             or tick.dropped_events
             or (self.last_tick is not None and tick.tick_id <= self.last_tick)
-        ):
+        )
+        if changed or tick.events:
             self.epoch += 1
+        if changed or any(
+            event.type not in {"radio", "speech"} or LAW_REQUEST.search(normalize(event.text))
+            for event in tick.events
+        ):
             self.last_state_laws = None
         self.conditions = conditions
         self.last_tick = tick.tick_id
@@ -123,7 +137,7 @@ class ResponseLedger:
     def filter_actions(
         self, tick: TickRequest, actions: list[Action], enabled: bool
     ) -> list[Action]:
-        if not enabled or tick.events or tick.dropped_events:
+        if not enabled:
             return actions
         kept = []
         for action in actions:
@@ -138,7 +152,9 @@ class ResponseLedger:
             matches = [
                 dispatch
                 for response in self.responses
-                if response.epoch == self.epoch
+                if not tick.events
+                and not tick.dropped_events
+                and response.epoch == self.epoch
                 and self.sequence - response.sequence <= GUARD_WINDOW
                 for dispatch in response.dispatches
                 if action.type == "say_radio"

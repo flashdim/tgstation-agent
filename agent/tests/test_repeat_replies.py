@@ -772,7 +772,14 @@ def test_state_laws_success_survives_unrelated_events_and_provider_errors():
 
 @pytest.mark.parametrize(
     "text",
-    ["State your laws again.", "What are your current laws?", "Please list your lawset."],
+    [
+        "State your laws again.",
+        "What are your current laws?",
+        "Please list your lawset.",
+        "Could you remind us of your laws?",
+        "Your laws, please.",
+        "Repeat them again.",
+    ],
 )
 def test_state_laws_request_survives_provider_error(text):
     class ErrorProvider(ScriptedProvider):
@@ -892,6 +899,20 @@ def test_state_laws_delayed_result_and_intervening_context():
 
     assert asyncio.run(run(False)).actions == []
     assert asyncio.run(run(True)).actions[0].model_dump() == STATE_LAWS
+
+
+def test_state_laws_delayed_success_survives_unrelated_speech():
+    async def run():
+        provider = ScriptedProvider(((STATE_LAWS,), (), (STATE_LAWS,)))
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(_tick(1), sessions)
+        await service.process_tick(
+            _tick(2, {"events": [{"type": "radio", "time": 2, "text": "Captain on board."}]}),
+            sessions,
+        )
+        return await service.process_tick(_tick(3, {"action_results": [LAWS_SUCCESS]}), sessions)
+
+    assert asyncio.run(run()).actions == []
 
 
 def test_state_laws_latest_failed_attempt_and_reset(monkeypatch):
