@@ -89,9 +89,40 @@ See [docs/protocol.md](docs/protocol.md) for the wire protocol and `docs/schema/
 | `LLM_TIMEOUT_SECONDS` | Positive finite request timeout, default `9` |
 | `LLM_DEADLINE_SECONDS` | Positive finite total generation deadline, default `10` |
 | `LLM_FALLBACK_MODEL` | Defaults to `gemini-3.8-live` for Live; empty disables it; custom endpoints have no implicit fallback |
+| `LLM_CONTEXT_TOKENS` | Positive total context budget for both primary and fallback, default `32768` |
+| `LLM_OUTPUT_TOKENS` | Positive reserved output tokens, less than context budget, default `1024` |
 | `LLM_REPEAT_GUARD` | Acknowledged quiet-tick radio and State Laws repeat guard: `on` (default), or `off`, `false`, or `0` to disable; see [evaluation](docs/evaluation-repeat-replies.md) |
 | `LLM_DIAGNOSTICS` | `summary` (default when unset); `on`, `true`, or `1` adds detailed diagnostics; `off`, `false`, or `0` disables application diagnostics |
 | `LLM_TRAFFIC_REPORT` | Per-tick message reports: `off` (default); `on`, `true`, or `1` enables them independently of diagnostics |
+
+### Request context budget
+
+Set `LLM_CONTEXT_TOKENS` no higher than the smallest usable context window of the configured
+primary **and** fallback models, including any endpoint-specific limits. Recheck it whenever the
+provider or either model changes. The default is an operational budget, not model discovery or a
+guarantee that an arbitrary endpoint has that window. `LLM_OUTPUT_TOKENS` is reserved within it
+and sent as `max_tokens` for OpenAI-compatible chat or `max_output_tokens` for Gemini Live.
+Servers must honor that parameter and support tool calls; Live audio and hidden reasoning may
+have provider-specific accounting or limits. A server that rejects the parameter fails closed.
+
+Before each generation, the agent serializes a provider-specific request representation with
+ASCII-escaped JSON and charges one budget unit per serialized byte, plus 1,024 units of fixed
+framing allowance and 64 units per message, plus the output reservation. This includes current
+system instructions and laws, current observation and ledger, all retained messages, tool
+declarations, and provider-specific setup and framing. It does not call a token-count API. The
+byte charge and allowances deliberately overestimate typical text tokenization, including Unicode,
+but are **not exact token counts** or a universal upper bound on opaque provider processing,
+audio, hidden instructions, or arbitrary tokenizers. Operators must allow further headroom and
+validate against their provider/model; provider-side context errors can still occur.
+
+Oldest complete user/assistant pairs are removed first, in order, until the request fits. The
+existing 12-turn cap still applies; no rolling summary is used. Current laws and observation are
+never truncated. If even those and the tools do not fit, no generation is sent and the tick
+returns the existing empty-action failure response; a warning and `context_budget_exceeded`
+diagnostic identify the failure. Successful evictions emit `context.eviction` with
+`evicted_turns`, without logging content. Failed attempts do not commit evictions or history and
+can be retried. Sessions and their histories remain isolated by round and are cleared by `/reset`
+or restart.
 
 Gemini Live is a separate WebSocket API, not an OpenAI chat-completions transport. The default
 Gemini URL (with or without its trailing slash) is a provider selector for Live. Ollama, vLLM,
@@ -289,7 +320,10 @@ docker compose logs tgstation-agent-llm
 ```
 
 Allow at least 3 GB disk for the GGUF, additional image space, and roughly 6 GB available RAM for the
-4B model plus an 8192-token context; actual usage varies. `LLM_LOCAL_THREADS` defaults to `4`;
+4B model; the default 32768-token context needs additional memory, and actual usage varies.
+The local server's `--ctx-size` follows `LLM_CONTEXT_TOKENS`; set both according to available
+memory and model support before starting. A smaller window may reject even the minimum request.
+`LLM_LOCAL_THREADS` defaults to `4`;
 `LLM_LOCAL_ALIAS` defaults to `local` and must match `LLM_MODEL`. Missing weights prevent model startup.
 The server publishes no host port. Recreating it retains weights; after downloading the model and
 pulling the images, inference needs no network download. Remove the specific model file manually when

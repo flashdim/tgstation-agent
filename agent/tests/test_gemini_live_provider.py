@@ -110,6 +110,7 @@ def test_live_sends_input_and_returns_validated_actions(monkeypatch, capsys):
     assert connects[0]["model"] == "gemini-4-live"
     assert connects[0]["config"]["system_instruction"] == "Authoritative laws"
     assert connects[0]["config"]["output_audio_transcription"] == {}
+    assert connects[0]["config"]["max_output_tokens"] == provider.budget.output_tokens
     assert "history_config" not in connects[0]["config"]
     session.send_client_content.assert_not_awaited()
     session.send_realtime_input.assert_awaited_once_with(text="Observation")

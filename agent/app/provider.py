@@ -241,7 +241,7 @@ class GeminiLiveProvider:
 
     def request_fits(self, messages: list[dict[str, str]]) -> bool:
         request = {
-            "model": max((self.model, self.fallback_model or ""), key=len),
+            "model": max((self.model, self.fallback_model or ""), key=lambda m: len(json.dumps(m))),
             "config": {
                 "response_modalities": ["AUDIO"],
                 "output_audio_transcription": {},
@@ -456,7 +456,7 @@ class OpenAICompatibleProvider:
 
     def request_fits(self, messages: list[dict[str, str]]) -> bool:
         request = {
-            "model": max((self.model, self.fallback_model or ""), key=len),
+            "model": max((self.model, self.fallback_model or ""), key=lambda m: len(json.dumps(m))),
             "messages": messages,
             "tools": _function_tools(),
             "tool_choice": "auto",

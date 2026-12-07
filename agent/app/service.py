@@ -179,8 +179,6 @@ class AgentService:
                         while not fits(messages) and len(messages) > 2:
                             del messages[1:3]
                             evicted += 1
-                        if evicted:
-                            diagnostics.summary("context.eviction", turns=evicted)
                         if not fits(messages):
                             raise ContextBudgetError("current request exceeds context budget")
                     async with asyncio.timeout(self.generation_deadline_seconds):
@@ -288,6 +286,8 @@ class AgentService:
                     }
                 )
                 session.messages = messages[1:][-MAX_HISTORY_TURNS * 2 :]
+                if evicted:
+                    diagnostics.summary("context.eviction", evicted_turns=evicted)
                 return response
 
     def _user_message(self, payload: TickRequest, communications: list[dict] | None = None) -> str:
