@@ -3,6 +3,7 @@
 import hashlib
 import html
 import logging
+import re
 from collections import deque
 from dataclasses import dataclass
 
@@ -17,6 +18,21 @@ GUARD_WINDOW = 8
 
 def normalize(text: str) -> str:
     return " ".join(text.split()).casefold()
+
+
+def is_state_laws_request(tick: TickRequest) -> bool:
+    request_verbs = r"(?:state|list|show|tell|recite|read|give)"
+    patterns = (
+        rf"\b{request_verbs}\b.*\blaws?\b",
+        rf"\blaws?\b.*\b{request_verbs}\b",
+        r"\bwhat(?:'s|\s+is|\s+are)\b.*\b(?:current\s+)?laws?\b",
+        r"\bcurrent\s+(?:active\s+)?laws?\b",
+    )
+    return any(
+        event.type in {"radio", "speech"}
+        and re.search("|".join(f"(?:{pattern})" for pattern in patterns), event.text.casefold())
+        for event in tick.events
+    )
 
 
 @dataclass
@@ -53,7 +69,11 @@ class ResponseLedger:
             self.correlation_unsafe = True
         if (
             self.conditions != conditions
-            or tick.events
+            or tick.events and any(
+                event.type in {"alert", "law_change", "human_arrival"}
+                or (event.type in {"radio", "speech"} and is_state_laws_request(tick))
+                for event in tick.events
+            )
             or tick.dropped_events
             or (self.last_tick is not None and tick.tick_id <= self.last_tick)
         ):

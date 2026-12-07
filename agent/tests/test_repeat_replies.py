@@ -728,6 +728,38 @@ def test_state_laws_success_survives_timeout_and_long_quiet_history():
     )
 
 
+def test_state_laws_success_survives_unrelated_radio_and_ends_quiet_repeat():
+    async def run():
+        provider = ScriptedProvider(((STATE_LAWS,), (), (), (STATE_LAWS,)))
+        service, sessions = AgentService(provider), SessionStore()
+        first = await service.process_tick(_tick(1), sessions)
+        result = await service.process_tick(
+            _tick(2, {"action_results": [LAWS_SUCCESS]}),
+            sessions,
+        )
+        unrelated = await service.process_tick(
+            _tick(
+                3,
+                {
+                    "events": [{
+                        "type": "radio",
+                        "time": 3,
+                        "source": "Kaiden Warren",
+                        "channel": "Common",
+                        "text": "AI, why do you keep stating your laws?",
+                    }]
+                },
+            ),
+            sessions,
+        )
+        final = await service.process_tick(_tick(4), sessions)
+        return first, result, unrelated, final
+
+    first, result, unrelated, final = asyncio.run(run())
+    assert first.actions[0].model_dump() == STATE_LAWS
+    assert result.actions == unrelated.actions == final.actions == []
+
+
 @pytest.mark.parametrize(
     "overrides",
     [

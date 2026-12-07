@@ -51,9 +51,10 @@ guessed for predictable text. Diagnostics can be disabled independently with `LL
 
 The same guard also suppresses `state_laws` after its latest dispatch is correlated with success,
 for as long as that context remains unchanged, even after the response leaves the 16-entry ledger.
-Any event, dropped events, or change in the conditions listed above invalidates that state, including
-if conditions later revert. A fresh request can therefore prompt another statement, as can other
-new context. Failed, missing, ambiguous or conflicting results do not authorize suppression, and a
+Dropped events or changes in the conditions listed above invalidate that state. Alerts, law-change
+events, arrivals and explicit crew State Laws requests also invalidate it. Unrelated radio or speech
+does not turn a prior successful statement into a fresh State Laws request. A fresh explicit request
+can therefore prompt another statement, as can relevant new context. Failed, missing, ambiguous or conflicting results do not authorize suppression, and a
 newer dispatch replaces the earlier state. Results can only be correlated while their response remains
 in the ledger. The guard does not filter alternative conversational responses, and the zero-argument
 action still delegates law text to the game. Suppression emits `state_laws.suppressed` without law text.
