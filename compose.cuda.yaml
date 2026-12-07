@@ -3,7 +3,7 @@ services:
     image: ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:ee14771752d4bbddfef9acd9511660c974cd4e8f53fe2930d751dd541bbc2c99
     command: >
       -m /models/model.gguf --alias ${LLM_LOCAL_ALIAS:-local}
-      --jinja --host 0.0.0.0 --port 8080 --ctx-size 8192 --parallel 1
+      --jinja --host 0.0.0.0 --port 8080 --ctx-size ${LLM_CONTEXT_TOKENS:-32768} --parallel 1
       --threads ${LLM_LOCAL_THREADS:-4} -ngl 999
     deploy:
       resources:

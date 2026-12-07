@@ -25,6 +25,9 @@ DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 DEFAULT_MODEL = "gemini-4-live"
 DEFAULT_FALLBACK_MODEL = "gemini-3.8-live"
 DEFAULT_TIMEOUT_SECONDS = 9.0
+DEFAULT_CONTEXT_TOKENS = 32768
+DEFAULT_OUTPUT_TOKENS = 1024
+REQUEST_FRAMING_ALLOWANCE = 1024
 
 
 class ProviderError(Exception):
@@ -33,6 +36,42 @@ class ProviderError(Exception):
 
 class ProviderConfigurationError(Exception):
     """The model endpoint or model name is missing or invalid."""
+
+
+class ContextBudgetError(ProviderError):
+    """The current request cannot fit without discarding authoritative input."""
+
+
+def _positive_integer_from_environment(name: str, default: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except ValueError:
+        raise ProviderConfigurationError(f"{name} must be a positive integer") from None
+    if value <= 0:
+        raise ProviderConfigurationError(f"{name} must be a positive integer")
+    return value
+
+
+class RequestBudget:
+    def __init__(self, context_tokens: int, output_tokens: int):
+        if context_tokens <= 0 or output_tokens <= 0 or output_tokens >= context_tokens:
+            raise ProviderConfigurationError("output budget must be positive and below context budget")
+        self.context_tokens = context_tokens
+        self.output_tokens = output_tokens
+
+    @classmethod
+    def from_environment(cls) -> "RequestBudget":
+        return cls(
+            _positive_integer_from_environment("LLM_CONTEXT_TOKENS", DEFAULT_CONTEXT_TOKENS),
+            _positive_integer_from_environment("LLM_OUTPUT_TOKENS", DEFAULT_OUTPUT_TOKENS),
+        )
+
+    def estimate(self, request: dict, message_count: int) -> int:
+        serialized = json.dumps(request, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+        return len(serialized) + REQUEST_FRAMING_ALLOWANCE + 64 * message_count
+
+    def fits(self, request: dict, message_count: int) -> bool:
+        return self.estimate(request, message_count) + self.output_tokens <= self.context_tokens
 
 
 @asynccontextmanager
@@ -174,6 +213,7 @@ class GeminiLiveProvider:
         model: str = DEFAULT_MODEL,
         fallback_model: str | None = DEFAULT_FALLBACK_MODEL,
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        budget: RequestBudget | None = None,
     ) -> None:
         if not (api_key or "").strip():
             raise ProviderConfigurationError("LLM_API_KEY is required for the default cloud provider")
@@ -185,6 +225,7 @@ class GeminiLiveProvider:
         self.model = model
         self.fallback_model = (fallback_model or "").strip() or None
         self.timeout_seconds = timeout_seconds
+        self.budget = budget or RequestBudget(DEFAULT_CONTEXT_TOKENS, DEFAULT_OUTPUT_TOKENS)
 
     @classmethod
     def from_environment(cls) -> "GeminiLiveProvider":
@@ -195,7 +236,28 @@ class GeminiLiveProvider:
             timeout_seconds=duration_from_environment(
                 "LLM_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS
             ),
+            budget=RequestBudget.from_environment(),
         )
+
+    def request_fits(self, messages: list[dict[str, str]]) -> bool:
+        request = {
+            "model": max((self.model, self.fallback_model or ""), key=lambda m: len(json.dumps(m))),
+            "config": {
+                "response_modalities": ["AUDIO"],
+                "output_audio_transcription": {},
+                "system_instruction": messages[0]["content"],
+                "tools": [{"function_declarations": _live_function_declarations()}],
+                "history_config": {"initial_history_in_client_content": True},
+                "max_output_tokens": self.budget.output_tokens,
+            },
+            "history": [
+                {"role": "model" if m["role"] == "assistant" else "user",
+                 "parts": [{"text": m["content"]}]}
+                for m in messages[1:-1]
+            ],
+            "input": {"text": messages[-1]["content"]},
+        }
+        return self.budget.fits(request, len(messages))
 
     async def _complete(self, model: str, messages: list[dict[str, str]]) -> list[Action]:
         if (
@@ -217,6 +279,7 @@ class GeminiLiveProvider:
             "output_audio_transcription": {},
             "system_instruction": messages[0]["content"],
             "tools": [{"function_declarations": _live_function_declarations()}],
+            "max_output_tokens": self.budget.output_tokens,
         }
         if history:
             config["history_config"] = {"initial_history_in_client_content": True}
@@ -302,6 +365,8 @@ class GeminiLiveProvider:
 
     async def generate(self, messages: list[dict[str, str]]) -> list[Action]:
         try:
+            if not self.request_fits(messages):
+                raise ContextBudgetError("request exceeds context budget")
             async with asyncio.timeout(self.timeout_seconds):
                 try:
                     return await self._complete(self.model, messages)
@@ -354,6 +419,7 @@ class OpenAICompatibleProvider:
         api_key: str | None = None,
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         fallback_model: str | None = None,
+        budget: RequestBudget | None = None,
     ) -> None:
         if not model.strip():
             raise ProviderConfigurationError("LLM_MODEL must be configured")
@@ -366,6 +432,7 @@ class OpenAICompatibleProvider:
         self.model = model
         self.fallback_model = (fallback_model or "").strip() or None
         self.timeout_seconds = timeout_seconds
+        self.budget = budget or RequestBudget(DEFAULT_CONTEXT_TOKENS, DEFAULT_OUTPUT_TOKENS)
         self._diagnostic_secrets = (api_key,) if api_key else ()
         self.client = AsyncOpenAI(
             base_url=base_url,
@@ -384,7 +451,19 @@ class OpenAICompatibleProvider:
                 "LLM_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS
             ),
             fallback_model=os.getenv("LLM_FALLBACK_MODEL") or None,
+            budget=RequestBudget.from_environment(),
         )
+
+    def request_fits(self, messages: list[dict[str, str]]) -> bool:
+        request = {
+            "model": max((self.model, self.fallback_model or ""), key=lambda m: len(json.dumps(m))),
+            "messages": messages,
+            "tools": _function_tools(),
+            "tool_choice": "auto",
+            "parallel_tool_calls": True,
+            "max_tokens": self.budget.output_tokens,
+        }
+        return self.budget.fits(request, len(messages))
 
     async def _complete(self, model: str, messages: list[dict[str, str]]) -> ChatCompletion:
         tools = _function_tools()
@@ -408,6 +487,7 @@ class OpenAICompatibleProvider:
                 tools=tools,
                 tool_choice="auto",
                 parallel_tool_calls=True,
+                max_tokens=self.budget.output_tokens,
             )
         except (APIError, asyncio.CancelledError) as exc:
             outcome = (
@@ -483,6 +563,8 @@ class OpenAICompatibleProvider:
         return completion
 
     async def generate(self, messages: list[dict[str, str]]) -> list[Action]:
+        if not self.request_fits(messages):
+            raise ContextBudgetError("request exceeds context budget")
         try:
             try:
                 completion = await self._complete(self.model, messages)
@@ -517,6 +599,8 @@ class OpenAICompatibleProvider:
 
         if not completion.choices:
             raise ProviderError("LLM returned an empty completion")
+        if getattr(completion.choices[0], "finish_reason", None) == "length":
+            raise ProviderError("LLM completion exceeded the output budget")
         message = completion.choices[0].message
         if not message.tool_calls:
             return []

@@ -26,6 +26,7 @@ _SUMMARY_FIELDS = {
     "timeout_ms",
     "action_count",
     "event_count",
+    "evicted_turns",
     "status",
     "request_id",
     "round_id",

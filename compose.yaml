@@ -9,6 +9,8 @@ services:
     container_name: tgstation-agent
     restart: unless-stopped
     env_file: .env
+    environment:
+      LLM_CONTEXT_TOKENS: ${LLM_CONTEXT_TOKENS:-32768}
     expose:
       - "8000"
     extra_hosts:
@@ -25,7 +27,7 @@ services:
     command: >
       -m /models/model.gguf
       --alias ${LLM_LOCAL_ALIAS:-local} --jinja --host 0.0.0.0 --port 8080
-      --ctx-size 8192 --parallel 1 --threads ${LLM_LOCAL_THREADS:-4}
+      --ctx-size ${LLM_CONTEXT_TOKENS:-32768} --parallel 1 --threads ${LLM_LOCAL_THREADS:-4}
     volumes:
       - ./models:/models:ro
     expose:
