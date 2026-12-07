@@ -364,9 +364,9 @@ class GeminiLiveProvider:
         return actions
 
     async def generate(self, messages: list[dict[str, str]]) -> list[Action]:
-        if not self.request_fits(messages):
-            raise ContextBudgetError("request exceeds context budget")
         try:
+            if not self.request_fits(messages):
+                raise ContextBudgetError("request exceeds context budget")
             async with asyncio.timeout(self.timeout_seconds):
                 try:
                     return await self._complete(self.model, messages)

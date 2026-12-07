@@ -63,6 +63,16 @@ def test_provider_budget_counts_unicode_tools_and_output(monkeypatch, kind):
     assert not provider.request_fits(messages)
 
 
+@pytest.mark.parametrize(
+    "messages",
+    [[], [{"role": "system", "content": "laws"}, {"role": "user"}]],
+)
+def test_live_malformed_conversations_raise_provider_error(messages):
+    provider = GeminiLiveProvider(api_key="test-key")
+    with pytest.raises(ProviderError):
+        asyncio.run(provider.generate(messages))
+
+
 def test_eviction_preserves_latest_complete_turns_and_laws(capsys):
     async def exercise():
         provider = openai_provider()
