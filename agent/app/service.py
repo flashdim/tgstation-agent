@@ -282,6 +282,16 @@ class AgentService:
 
                 if session.closed:
                     return TickResponse(version=payload.version, tick_id=payload.tick_id, actions=[])
+                if any(action.type == "jump_to_camera" for action in actions):
+                    destinations = {item.ref for item in payload.camera.destinations or []}
+                    actions = [
+                        action for action in actions
+                        if (
+                            action.type == "jump_to_camera" and action.target_ref in destinations
+                        ) or action.type not in {
+                            "jump_to_camera", "say_radio", "ai_announcement", "pda_message"
+                        }
+                    ]
                 actions = session.ledger.filter_actions(
                     payload,
                     actions,
@@ -294,6 +304,8 @@ class AgentService:
                 )
                 if outcome == "success":
                     session.ledger.finish_tick(actions)
+                    if any(action.type == "jump_to_camera" for action in actions):
+                        session.ledger.followup_pending = True
                     session.ledger.record(payload, actions)
                 if outcome == "success":
                     if actions:
@@ -412,7 +424,17 @@ class AgentService:
             "relevant change in circumstances. "
             "The latest status contains the current AI name; earlier observations "
             "may be outdated. The latest station_name is the current station name; if it is null, "
-            "the station name is unavailable. Do not invent one or rely on earlier names. Action "
+            "the station name is unavailable. Do not invent one or rely on earlier names. "
+            "Camera destinations are in the latest camera.destinations: choose jump_to_camera "
+            "targets only by their listed camera or area ref, never by inventing or reusing a ref. "
+            "Null means destinations are unavailable; an empty or truncated list is not proof "
+            "that other cameras do not exist. A jump is only a request, and even a successful "
+            "dispatch result does not establish the new view. Wait for subsequent camera and "
+            "snapshot perception before describing the current view, location, or visible crew. "
+            "A failed, missing, delayed, or conflicting result does not prove a switch; do not "
+            "claim to have checked a destination without supporting perception. Use the latest "
+            "perception, not a destination name or previous snapshot, to answer location questions. "
+            "Action "
             "results describe prior dispatches and may be delayed or absent; a successful result "
             "does not prove a player received a communication. Recent outgoing communications "
             "list observations present at generation, not proven answers or causal attribution. "

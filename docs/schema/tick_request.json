@@ -84,6 +84,27 @@
           "default": null,
           "title": "Camera Ref"
         },
+        "destinations": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/CameraDestination"
+              },
+              "maxItems": 20,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Destinations"
+        },
+        "destinations_truncated": {
+          "default": false,
+          "title": "Destinations Truncated",
+          "type": "boolean"
+        },
         "x": {
           "title": "X",
           "type": "integer"
@@ -104,6 +125,41 @@
         "z"
       ],
       "title": "Camera",
+      "type": "object"
+    },
+    "CameraDestination": {
+      "additionalProperties": false,
+      "properties": {
+        "area": {
+          "title": "Area",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "camera",
+            "area"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "ref": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Ref",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "kind",
+        "name",
+        "area"
+      ],
+      "title": "CameraDestination",
       "type": "object"
     },
     "Entity": {

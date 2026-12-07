@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 PROTOCOL_VERSION = 1
 MAX_EVENTS = 50
 MAX_ENTITIES = 60
+MAX_CAMERA_DESTINATIONS = 20
 MAX_ACTIONS = 3
 MAX_TEXT = 500
 MAX_STATION_NAME = 80
@@ -50,12 +51,23 @@ class Status(_Model):
     shunted: bool = False
 
 
+class CameraDestination(_Model):
+    ref: Ref
+    kind: Literal["camera", "area"]
+    name: str
+    area: str
+
+
 class Camera(_Model):
     area: str
     camera_ref: Ref | None = None
     x: int
     y: int
     z: int
+    destinations: list[CameraDestination] | None = Field(
+        default=None, max_length=MAX_CAMERA_DESTINATIONS
+    )
+    destinations_truncated: bool = False
 
 
 class Event(_Model):
@@ -267,7 +279,7 @@ class PdaMessage(_Model):
 
 class JumpToCamera(_Model):
     type: Literal["jump_to_camera"]
-    target_ref: Ref = Field(description="Camera or area ref")
+    target_ref: Ref = Field(description="Camera or area ref from current camera.destinations")
 
 
 class TrackMob(_Model):
