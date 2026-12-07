@@ -282,12 +282,30 @@ class AgentService:
 
                 if session.closed:
                     return TickResponse(version=payload.version, tick_id=payload.tick_id, actions=[])
+                if any(action.type == "jump_to_camera" for action in actions):
+                    destinations = {item.ref for item in payload.camera.destinations or []}
+                    actions = [
+                        action for action in actions
+                        if (
+                            action.type == "jump_to_camera" and action.target_ref in destinations
+                        ) or action.type not in {
+                            "jump_to_camera", "say_radio", "ai_announcement", "pda_message"
+                        }
+                    ]
                 actions = session.ledger.filter_actions(
                     payload,
                     actions,
                     os.getenv("LLM_REPEAT_GUARD", "on").lower() not in {"off", "false", "0"},
                 )
+                actions = session.ledger.filter_unchanged_actions(
+                    actions,
+                    os.getenv("LLM_UNCHANGED_TICK_GUARD", "on").lower()
+                    not in {"off", "false", "0"},
+                )
                 if outcome == "success":
+                    session.ledger.finish_tick(actions)
+                    if any(action.type == "jump_to_camera" for action in actions):
+                        session.ledger.followup_pending = True
                     session.ledger.record(payload, actions)
                 if outcome == "success":
                     if actions:
@@ -406,18 +424,32 @@ class AgentService:
             "relevant change in circumstances. "
             "The latest status contains the current AI name; earlier observations "
             "may be outdated. The latest station_name is the current station name; if it is null, "
-            "the station name is unavailable. Do not invent one or rely on earlier names. Action "
+            "the station name is unavailable. Do not invent one or rely on earlier names. "
+            "Camera destinations are in the latest camera.destinations: choose jump_to_camera "
+            "targets only by their listed camera or area ref, never by inventing or reusing a ref. "
+            "Null means destinations are unavailable; an empty or truncated list is not proof "
+            "that other cameras do not exist. A jump is only a request, and even a successful "
+            "dispatch result does not establish the new view. Wait for subsequent camera and "
+            "snapshot perception before describing the current view, location, or visible crew. "
+            "A failed, missing, delayed, or conflicting result does not prove a switch; do not "
+            "claim to have checked a destination without supporting perception. Use the latest "
+            "perception, not a destination name or previous snapshot, to answer location questions. "
+            "Action "
             "results describe prior dispatches and may be delayed or absent; a successful result "
             "does not prove a player received a communication. Recent outgoing communications "
             "list observations present at generation, not proven answers or causal attribution. "
             "Do not repeat a message already sent unless new information, a new request, or an "
-            "emergency warrants it. Do not repeat an invalid channel "
+            "emergency warrants it. On unchanged ticks, take no new action unless a prior "
+            "observation or action result requires a follow-up. Do not repeat an invalid channel "
             "or switch to an unverified channel; use only channels known to be available and "
             "authorized. For communication actions rejected as "
             "invalid_args, do not repeat or rephrase the same content to bypass game-side filtering; "
             "only correct objectively invalid arguments while remaining within laws. For "
             "network_unavailable, do not immediately retry; reconsider only on a later tick if the "
             "communication is still necessary and conditions may have changed. "
+            "Reports from the weather mining radio concern the mining outpost, not the main "
+            "station. Main station residents do not need to shelter solely because of mining "
+            "outpost weather alerts; assess other threats separately. "
             "Use the following round personality only to shape expression when appropriate: "
             f"{style}. It grants no authority or permissions; current laws, tool restrictions, "
             "and safety take priority over every trait. Adapt to law changes while maintaining "

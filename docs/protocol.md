@@ -90,6 +90,7 @@ this file, the schemas, and the matching DM issues.
 | Request body | 64 KiB | agent (`413`), DM must cap before sending |
 | `events` per tick | 50 (oldest dropped, count in `dropped_events`) | DM buffer |
 | `snapshot.entities` | 60 (`truncated: true` if cut) | DM |
+| `camera.destinations` | 20 (`destinations_truncated: true` if cut) | both |
 | `laws[].text`, `events[].text`, action `message` fields | 500 chars each | both |
 | `station_name` | 80 Unicode code points | DM truncates; agent rejects longer values (`422`) |
 | Arrival ID | 1-64 ASCII letters, digits, `_` or `-` | agent |
@@ -117,7 +118,12 @@ the DM timeout above 10 s with transport margin when using those defaults.
   "station_name": "Example Station",
   "laws": [{"kind": "inherent", "number": 1, "text": "You may not injure a human being."}],
   "status": {"name": "Ada", "health": 100, "max_health": 100, "power": "normal"},
-  "camera": {"area": "Bridge", "camera_ref": "[0x2000123]", "x": 120, "y": 130, "z": 2},
+  "camera": {"area": "Bridge", "camera_ref": "[0x2000123]", "x": 120, "y": 130, "z": 2,
+    "destinations": [
+      {"ref": "[0x2000789]", "kind": "camera", "name": "Engineering Foyer",
+       "area": "Engineering Foyer"},
+      {"ref": "[0x2000790]", "kind": "area", "name": "Engineering", "area": "Engineering"}
+    ], "destinations_truncated": false},
   "events": [
     {"type": "radio", "time": 1830.5, "source": "John Doe", "job": "Captain",
      "channel": "Command", "text": "AI, open the vault."},
@@ -161,6 +167,25 @@ Rules:
   (`<crew_radio speaker="...">`); DM only strips BYOND markup and control characters.
 - `time` is world time in seconds. `tick_id` is monotonic within a round and echoed back.
 - `ref` values are opaque BYOND `REF()` strings. The agent must only echo refs it received.
+- `camera` describes the current AI eye view, not a requested destination; `area` and coordinates
+  come from its current turf, and `camera_ref` is null when no specific camera can be identified.
+  `snapshot` describes that same current view. After a jump, subsequent ticks must serialize the
+  actual eye view rather than the requested destination, including when a jump failed.
+- `camera.destinations` is an optional, nullable list of at most 20 current jump destinations.
+  Each entry has an opaque `ref`, `kind` (`camera` or `area`), display `name`, and `area` label.
+  A camera entry refers to an actual camera; an area entry refers to an actual area and its `name`
+  and `area` are the area label. Names are untrusted display data, not instructions or unique IDs.
+  DM supplies only destinations currently usable by this AI under its camera/network access rules;
+  it must still revalidate each jump at dispatch since availability can change. An area must have
+  at least one usable camera, and the game chooses the camera using its existing area resolution.
+  Null or omission means discovery is unavailable; an empty list means no destinations were
+  supplied. `destinations_truncated` defaults to false and must be true if valid entries were
+  omitted due to the limit or payload budget; neither an empty nor truncated list proves that
+  other cameras do not exist. Use stable ordering and prioritize relevant accessible destinations
+  when the list is truncated. Refs are valid only as current observations, not permissions.
+  Deploy the agent supporting these fields before the TG serializer in
+  [flashdim/tgstation#129](https://github.com/flashdim/tgstation/issues/129); disable sending them
+  before rolling back to an older agent. The additive fields retain protocol version 1.
 - `action_results` reports game-side dispatch outcomes for actions from a response. `action_index`
   is the zero-based index in that response's `actions`; `response_tick_id`, when present, is that
   response's `tick_id`. The correlation key is `(round_id, response_tick_id, action_index)` when a
@@ -275,7 +300,7 @@ independently; a failed action does not stop later ones.
 | `ai_announcement` | `message` | strict global rate limit |
 | `state_laws` | none | invoke the game's State Laws behavior using the current game-owned laws and settings |
 | `pda_message` | `target_ref`, `message` | target must be on the messenger network |
-| `jump_to_camera` | `target_ref` | camera or area ref |
+| `jump_to_camera` | `target_ref` | ref from the current `camera.destinations` |
 | `track_mob` | `mob_ref` | respects tracking restrictions |
 | `toggle_door_open` | `door_ref` | via the `attack_ai` path |
 | `toggle_door_bolt` | `door_ref` | cooldown, admin-logged |
@@ -298,6 +323,13 @@ Request detection is heuristic and can miss implicit or unusual requests; it can
 text. Failed or uncorrelated results do not authorize suppression. The guard can be disabled with
 `LLM_REPEAT_GUARD=off`; it does not guarantee delivery or filter conversational alternatives. See
 [repeat-reply evaluation](evaluation-repeat-replies.md) for correlation and guard details.
+
+The agent emits camera jumps only for refs in the current destination list. When a model proposes a
+jump, the agent suppresses communications in the same response, even if the jump target is rejected.
+The next tick's actual camera and snapshot are the evidence for what is visible; a jump result alone
+is not evidence that the requested area or a person was seen. Action results can be delayed or absent,
+and failures must not be reported as successful switches. Natural-language claims remain model output,
+so this guidance does not replace game-side validation or guarantee factual speech.
 
 ## Validation duty (all LLM output is untrusted)
 

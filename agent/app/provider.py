@@ -128,6 +128,11 @@ def _function_tools() -> list[dict[str, object]]:
                 "Invoke the game's State Laws behavior using its current laws and settings. "
                 "Provide no law text."
             )
+        elif action_type == "jump_to_camera":
+            description = (
+                "Request a camera or area from the current camera.destinations using its ref. "
+                "The new view must be verified by subsequent perception."
+            )
         tools.append(
             {
                 "type": "function",
