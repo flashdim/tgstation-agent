@@ -51,12 +51,15 @@ guessed for predictable text. Diagnostics can be disabled independently with `LL
 
 The same guard also suppresses `state_laws` after its latest dispatch is correlated with success,
 for as long as that context remains unchanged, even after the response leaves the 16-entry ledger.
-Any event, dropped events, or change in the conditions listed above invalidates that state, including
-if conditions later revert. A fresh request can therefore prompt another statement, as can other
-new context. Failed, missing, ambiguous or conflicting results do not authorize suppression, and a
-newer dispatch replaces the earlier state. Results can only be correlated while their response remains
-in the ledger. The guard does not filter alternative conversational responses, and the zero-argument
-action still delegates law text to the game. Suppression emits `state_laws.suppressed` without law text.
+Dropped events, non-speech events, or a change in the conditions listed above invalidate that state,
+including if conditions later revert. Unrelated radio and speech do not invalidate it, even when a
+result arrives with them or the provider fails. A bounded text heuristic identifies common explicit
+requests to state or repeat laws and invalidates the guard, including across provider errors. It is
+not semantic understanding: unusual or implicit requests may be missed, and unrelated text can match.
+Failed, missing, ambiguous or conflicting results do not authorize suppression, and a newer dispatch
+replaces the earlier state. Results can only be correlated while their response remains in the ledger.
+The guard does not filter alternative conversational responses, and the zero-argument action still
+delegates law text to the game. Suppression emits `state_laws.suppressed` without law text.
 
 This is not semantic deduplication: paraphrases, changed text, unknown results and old messages may
 repeat. A quiet tick cannot reveal an emergency or new information that the game did not report, so
