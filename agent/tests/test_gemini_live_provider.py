@@ -177,6 +177,40 @@ def test_no_tools_on_completed_turn_and_incomplete_stream(monkeypatch):
         asyncio.run(provider.generate(MESSAGES))
 
 
+@pytest.mark.parametrize("content", [
+    types.LiveServerContent(output_transcription=types.Transcription(text="private reply")),
+    types.LiveServerContent(model_turn=types.Content(parts=[types.Part(text="private reply")])),
+    types.LiveServerContent(model_turn=types.Content(parts=[
+        types.Part(inline_data=types.Blob(data=b"private audio", mime_type="audio/pcm"))
+    ])),
+])
+def test_native_output_without_tools_is_not_a_quiet_success(monkeypatch, capsys, content):
+    monkeypatch.setenv("LLM_DIAGNOSTICS", "summary")
+    session = FakeSession([
+        types.LiveServerMessage(server_content=content),
+        types.LiveServerMessage(server_content=types.LiveServerContent(turn_complete=True)),
+    ])
+    install_client(monkeypatch, [session])
+    with pytest.raises(ProviderError, match="native output"):
+        asyncio.run(GeminiLiveProvider(api_key="secret").generate(MESSAGES))
+    output = capsys.readouterr().out
+    assert 'provider.live_output provider="gemini_live" result="native_output"' in output
+    assert "private" not in output
+
+
+def test_native_output_with_a_tool_keeps_only_the_validated_action(monkeypatch):
+    session = FakeSession([
+        types.LiveServerMessage(server_content=types.LiveServerContent(
+            output_transcription=types.Transcription(text="not an extra action")
+        )),
+        tool_response(call()),
+    ])
+    install_client(monkeypatch, [session])
+    assert [action.model_dump() for action in asyncio.run(
+        GeminiLiveProvider(api_key="secret").generate(MESSAGES)
+    )] == [ARGS]
+
+
 @pytest.mark.parametrize(
     "error",
     [

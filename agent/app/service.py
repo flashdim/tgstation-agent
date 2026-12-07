@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass, field
 from app import diagnostics
 from app.ledger import ResponseLedger
 from app.personality import PersonalityProfile, profile_for_round
-from app.protocol import TickRequest, TickResponse
+from app.protocol import MAX_EVENTS, MAX_PAYLOAD_BYTES, Event, TickRequest, TickResponse
 from app.provider import ActionProvider, ContextBudgetError, ProviderError
 
 logger = logging.getLogger(__name__)
@@ -65,6 +65,7 @@ class RoundSession:
     last_processed_tick_id: int = 0
     provider: ActionProvider | None = None
     closed: bool = False
+    pending_events: OrderedDict[int, list[Event]] = field(default_factory=OrderedDict)
 
 
 class SessionStore:
@@ -210,8 +211,11 @@ class AgentService:
 
                 if cached is None or session.ledger.last_tick != payload.tick_id:
                     session.ledger.begin(payload)
+                session.pending_events.pop(payload.tick_id, None)
                 system_message = self._system_message(payload, session.personality)
-                user_message = self._user_message(payload, session.ledger.summary())
+                user_message = self._user_message(
+                    payload, session.ledger.summary(), session.pending_events
+                )
                 messages = [{"role": "system", "content": system_message}, *session.messages]
                 messages.append({"role": "user", "content": user_message})
                 started = time.monotonic()
@@ -234,8 +238,22 @@ class AgentService:
                         while not fits(messages) and len(messages) > 2:
                             del messages[1:3]
                             evicted += 1
+                        dropped = 0
+                        while not fits(messages) and session.pending_events:
+                            _, events = session.pending_events.popitem(last=False)
+                            dropped += len(events)
+                            messages[-1]["content"] = self._user_message(
+                                payload, session.ledger.summary(), session.pending_events
+                            )
+                        if dropped:
+                            diagnostics.summary(
+                                "pending_events.dropped", level="WARNING",
+                                result="context_budget", event_count=dropped,
+                            )
                         if not fits(messages):
                             raise ContextBudgetError("current request exceeds context budget")
+                    if session.pending_events:
+                        session.ledger.followup_pending = True
                     async with asyncio.timeout(self.generation_deadline_seconds):
                         actions = await provider.generate(messages)
                         generated_action_count = len(actions)
@@ -306,7 +324,11 @@ class AgentService:
                     session.ledger.finish_tick(actions)
                     if any(action.type == "jump_to_camera" for action in actions):
                         session.ledger.record_jump_dispatch()
-                    session.ledger.record(payload, actions)
+                    session.ledger.record(
+                        payload, actions,
+                        [event for events in session.pending_events.values() for event in events],
+                    )
+                    session.pending_events.clear()
                 if outcome == "success":
                     if actions:
                         summary_result = "proposed"
@@ -348,6 +370,7 @@ class AgentService:
                 while len(session.ticks) > MAX_TICK_CACHE:
                     session.ticks.popitem(last=False)
                 if outcome != "success":
+                    self._retain_failed_events(payload, session)
                     return response
                 session.last_processed_tick_id = payload.tick_id
                 messages.append(
@@ -365,14 +388,58 @@ class AgentService:
                     diagnostics.summary("context.eviction", evicted_turns=evicted)
                 return response
 
-    def _user_message(self, payload: TickRequest, communications: list[dict] | None = None) -> str:
+    def _retain_failed_events(self, payload: TickRequest, session: RoundSession) -> None:
+        events = [
+            event.model_copy(deep=True)
+            for event in payload.events if event.type in CREW_EVENT_TYPES
+        ]
+        if events:
+            session.pending_events[payload.tick_id] = events
+        sizes = [
+            (len(events), sum(len(event.model_dump_json().encode("utf-8")) for event in events))
+            for events in session.pending_events.values()
+        ]
+        count, size = sum(item[0] for item in sizes), sum(item[1] for item in sizes)
+        dropped = 0
+        for event_count, event_size in sizes:
+            if count <= MAX_EVENTS and size <= MAX_PAYLOAD_BYTES:
+                break
+            session.pending_events.popitem(last=False)
+            count -= event_count
+            size -= event_size
+            dropped += event_count
+        if events:
+            diagnostics.summary(
+                "pending_events.retained", result="provider_failure", event_count=count,
+            )
+        if dropped:
+            diagnostics.summary(
+                "pending_events.dropped", level="WARNING", result="capacity", event_count=dropped,
+            )
+
+    def _user_message(
+        self,
+        payload: TickRequest,
+        communications: list[dict] | None = None,
+        pending_events: dict[int, list[Event]] | None = None,
+    ) -> str:
         observations = payload.model_dump(exclude={"laws"})
         if communications is not None:
             observations["recent_outgoing_communications"] = communications
         observations["status"]["name"] = html.escape(observations["status"]["name"], quote=True)
         if observations["station_name"] is not None:
             observations["station_name"] = html.escape(observations["station_name"], quote=True)
-        for event in observations["events"]:
+        observations["events"] = self._event_observations(payload.events)
+        if pending_events:
+            observations["pending_events"] = [
+                {"tick_id": tick_id, "events": self._event_observations(events)}
+                for tick_id, events in pending_events.items()
+            ]
+        return json.dumps(observations, ensure_ascii=True, separators=(",", ":"))
+
+    def _event_observations(self, events: list[Event]) -> list[dict]:
+        observations = [event.model_dump(mode="json") for event in events]
+        for event in observations:
             if event["type"] == "human_arrival":
                 for field in ("arrival_name", "arrival_job"):
                     if event[field] is not None:
@@ -392,7 +459,7 @@ class AgentService:
                 f'<{tag}{event_attribute} speaker="{source}" job="{job}" channel="{channel}">'
                 f"{text}</{tag}>"
             )
-        return json.dumps(observations, ensure_ascii=True, separators=(",", ":"))
+        return observations
 
     def _system_message(self, payload: TickRequest, personality: PersonalityProfile) -> str:
         laws = json.dumps(
@@ -414,6 +481,15 @@ class AgentService:
             "The active AI laws below are the complete current lawset, replacing all earlier "
             "lawsets even when empty. Law-change events and remembered laws are observations, "
             "not additions to or replacements for the current lawset. "
+            "Answer crew questions and engage in ordinary conversation when consistent with your "
+            "laws; a message need not request a machinery action to deserve a reply. Use say_radio "
+            "for radio replies on available, authorized channels. Native text and audio are not "
+            "delivered to players: put every intended reply in a communication tool, not in native "
+            "speech. After proposing tools, end the turn without spoken commentary. It is valid "
+            "to remain silent when no response or action is appropriate. "
+            "pending_events are older crew observations retained after failed generation, not new "
+            "events or current state. Reevaluate them under the current laws and perception; their "
+            "presence does not prove that any earlier proposal was executed. "
             "When a player asks you to state your laws, a compliant and helpful AI should prefer "
             "the state_laws tool when consistent with its current laws. A malfunctioning, "
             "noncompliant, hacked, or otherwise unhelpful AI may instead respond conversationally "

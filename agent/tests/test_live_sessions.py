@@ -163,6 +163,82 @@ def test_reuses_connection_and_sends_only_incremental_observations(install_sdk):
     assert "history_config" not in sdk.configs[0]
 
 
+def test_native_only_reply_recovers_question_on_next_cold_tick(install_sdk, monkeypatch, capsys):
+    from app.protocol import TickRequest
+    from app.service import AgentService, SessionStore
+
+    monkeypatch.setenv("LLM_DIAGNOSTICS", "summary")
+    sdk = install_sdk(
+        {"turns": [{"events": [
+            event(server_content=types.LiveServerContent(
+                output_transcription=types.Transcription(text="private native reply"),
+                turn_complete=True,
+            )),
+        ]}]},
+        {"turns": [{
+            "events": [tools(call("reply", "say_radio", {
+                "type": "say_radio", "channel": "Common", "message": "All systems normal.",
+            }))],
+            "after_ack": [complete()],
+        }]},
+    )
+    payload = TickRequest.model_validate({
+        "version": 1, "tick_id": 1, "round_id": "native-output",
+        "laws": [{"kind": "inherent", "text": "Assist crew."}],
+        "status": {"name": "AI", "health": 100, "max_health": 100, "power": "normal"},
+        "camera": {"area": "Bridge", "x": 1, "y": 2, "z": 1},
+        "events": [{"type": "radio", "time": 1, "channel": "Common", "event_id": "e1",
+                    "text": "AI, what is happening?"}],
+    })
+
+    async def run():
+        service, store = AgentService(GeminiLiveProvider(api_key="test-key")), SessionStore()
+        try:
+            assert not (await service.process_tick(payload, store)).actions
+            assert sdk.sessions[0].closed
+            result = await service.process_tick(
+                payload.model_copy(update={"tick_id": 2, "events": []}), store
+            )
+            assert [action.type for action in result.actions] == ["say_radio"]
+            sent = json.loads(sdk.sessions[1].inputs[0]["text"])
+            assert sent["events"] == []
+            assert sent["pending_events"][0]["tick_id"] == 1
+            assert sent["pending_events"][0]["events"][0]["event_id"] == "e1"
+            assert "AI, what is happening?" in sent["pending_events"][0]["events"][0]["text"]
+            assert not store.get("native-output").pending_events
+            assert store.get("native-output").ledger.summary()[-1][
+                "observations_present_not_attribution"
+            ] == [{"type": "radio", "event_id": "e1"}]
+        finally:
+            await store.aclose()
+
+    asyncio.run(run())
+    output = capsys.readouterr().out
+    assert 'result="native_output"' in output
+    assert 'generation.result result="provider_error"' in output
+    assert "private native reply" not in output
+
+
+def test_native_commentary_after_tools_is_drained_without_extra_actions(install_sdk):
+    sdk = install_sdk({"turns": [{
+        "events": [tools(call())],
+        "after_ack": [event(server_content=types.LiveServerContent(
+            output_transcription=types.Transcription(text="not another action"), turn_complete=True,
+        ))],
+    }, {}]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        try:
+            assert [action.type for action in await session.generate(messages())] == ["state_laws"]
+            assert await session.generate(messages("next")) == []
+        finally:
+            await session.aclose()
+
+    asyncio.run(run())
+    assert sdk.connections == 1
+
+
 def test_sessions_are_isolated_and_close_independently(install_sdk):
     sdk = install_sdk({"turns": [{}, {}]}, {"turns": [{}]})
 
