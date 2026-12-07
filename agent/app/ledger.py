@@ -152,8 +152,8 @@ class ResponseLedger:
         # An unanswered observation gets one later successful generation to respond.
         self.followup_pending = self.tick_has_evidence and not actions
 
-    def record_jump_dispatch(self) -> None:
-        if self.tick_has_evidence or self.sequence == 1:
+    def record_jump_dispatch(self, retained_observations: bool = False) -> None:
+        if self.tick_has_evidence or retained_observations or self.sequence == 1:
             self.jump_verification_pending = True
 
     def summary(self) -> list[dict]:

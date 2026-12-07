@@ -627,6 +627,8 @@ class OpenAICompatibleProvider:
                 ]
             }
         )
+        for choice in response.get("choices", []):
+            choice.get("message", {}).pop("refusal", None)
         diagnostics.emit(
             "provider.response", direction="inbound", operation="chat.completions.create",
             attempt=attempt, model=model, outcome="success",
@@ -683,7 +685,7 @@ class OpenAICompatibleProvider:
             raise ProviderError("LLM completion exceeded the output budget")
         message = completion.choices[0].message
         if not message.tool_calls:
-            if getattr(message, "content", None):
+            if getattr(message, "content", None) or getattr(message, "refusal", None):
                 diagnostics.summary(
                     "provider.output", level="WARNING", provider="openai_compatible",
                     result="native_output", action_count=0,

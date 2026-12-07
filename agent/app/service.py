@@ -211,10 +211,15 @@ class AgentService:
 
                 if cached is None or session.ledger.last_tick != payload.tick_id:
                     session.ledger.begin(payload)
-                session.pending_events.pop(payload.tick_id, None)
                 system_message = self._system_message(payload, session.personality)
+                pending_events = OrderedDict(
+                    (tick_id, session.pending_events[tick_id])
+                    for tick_id in sorted(session.pending_events)
+                    if tick_id < payload.tick_id
+                )
+                communications = session.ledger.summary()
                 user_message = self._user_message(
-                    payload, session.ledger.summary(), session.pending_events
+                    payload, communications, pending_events
                 )
                 messages = [{"role": "system", "content": system_message}, *session.messages]
                 messages.append({"role": "user", "content": user_message})
@@ -238,21 +243,30 @@ class AgentService:
                         while not fits(messages) and len(messages) > 2:
                             del messages[1:3]
                             evicted += 1
+                        while not fits(messages) and communications:
+                            communications.pop(0)
+                            messages[-1]["content"] = self._user_message(
+                                payload, communications, pending_events
+                            )
                         dropped = 0
-                        while not fits(messages) and session.pending_events:
-                            _, events = session.pending_events.popitem(last=False)
+                        dropped_ticks = []
+                        while not fits(messages) and pending_events:
+                            tick_id, events = pending_events.popitem(last=False)
+                            dropped_ticks.append(tick_id)
                             dropped += len(events)
                             messages[-1]["content"] = self._user_message(
-                                payload, session.ledger.summary(), session.pending_events
+                                payload, communications, pending_events
                             )
+                        if not fits(messages):
+                            raise ContextBudgetError("current request exceeds context budget")
+                        for tick_id in dropped_ticks:
+                            session.pending_events.pop(tick_id)
                         if dropped:
                             diagnostics.summary(
                                 "pending_events.dropped", level="WARNING",
                                 result="context_budget", event_count=dropped,
                             )
-                        if not fits(messages):
-                            raise ContextBudgetError("current request exceeds context budget")
-                    if session.pending_events:
+                    if pending_events:
                         session.ledger.followup_pending = True
                     async with asyncio.timeout(self.generation_deadline_seconds):
                         actions = await provider.generate(messages)
@@ -323,12 +337,13 @@ class AgentService:
                 if outcome == "success":
                     session.ledger.finish_tick(actions)
                     if any(action.type == "jump_to_camera" for action in actions):
-                        session.ledger.record_jump_dispatch()
+                        session.ledger.record_jump_dispatch(bool(pending_events))
                     session.ledger.record(
                         payload, actions,
-                        [event for events in session.pending_events.values() for event in events],
+                        [event for events in pending_events.values() for event in events],
                     )
-                    session.pending_events.clear()
+                    for tick_id in (*pending_events, payload.tick_id):
+                        session.pending_events.pop(tick_id, None)
                 if outcome == "success":
                     if actions:
                         summary_result = "proposed"
@@ -487,9 +502,11 @@ class AgentService:
             "delivered to players: put every intended reply in a communication tool, not in native "
             "speech. After proposing tools, end the turn without spoken commentary. It is valid "
             "to remain silent when no response or action is appropriate. "
-            "pending_events are older crew observations retained after failed generation, not new "
-            "events or current state. Reevaluate them under the current laws and perception; their "
-            "presence does not prove that any earlier proposal was executed. "
+            "Only pending_events in the latest user message are awaiting recovery; historical "
+            "pending_events are not pending work. They are older crew observations retained after "
+            "failed generation, not new events or current state. Reevaluate them under the current "
+            "laws and perception; their presence does not prove that any earlier proposal was "
+            "executed. "
             "When a player asks you to state your laws, a compliant and helpful AI should prefer "
             "the state_laws tool when consistent with its current laws. A malfunctioning, "
             "noncompliant, hacked, or otherwise unhelpful AI may instead respond conversationally "

@@ -134,6 +134,23 @@ def test_text_only_reply_is_a_provider_error_but_empty_turn_is_allowed(monkeypat
     assert "private conversational reply" not in output
 
 
+@pytest.mark.parametrize("verbosity", ["summary", "on"])
+def test_refusal_only_reply_is_a_provider_error_without_logging_text(monkeypatch, capsys, verbosity):
+    monkeypatch.setenv("LLM_DIAGNOSTICS", verbosity)
+    provider = OpenAICompatibleProvider(base_url="http://localhost/v1", model="test-model")
+    message = SimpleNamespace(tool_calls=[], content=None, refusal="private refusal")
+    completion = SimpleNamespace(
+        choices=[SimpleNamespace(message=message)],
+        model_dump=lambda **kwargs: {"choices": [{"message": {
+            "content": None, "refusal": message.refusal, "tool_calls": [],
+        }}]},
+    )
+    provider.client.chat.completions.create = AsyncMock(return_value=completion)
+    with pytest.raises(ProviderError, match="native output"):
+        asyncio.run(provider.generate([{"role": "user", "content": "Hello"}]))
+    assert "private refusal" not in capsys.readouterr().out
+
+
 def test_provider_rejects_malformed_tool_call_arguments():
     provider = OpenAICompatibleProvider(base_url="http://localhost:11434/v1", model="test-model")
     provider.client.chat.completions.create = AsyncMock(
