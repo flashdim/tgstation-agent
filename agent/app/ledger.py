@@ -64,6 +64,7 @@ class ResponseLedger:
         self.sequence = 0
         self.epoch = 0
         self.conditions: str | None = None
+        self.laws: str | None = None
         self.last_tick: int | None = None
         self.correlation_unsafe = False
         self.last_state_laws: Dispatch | None = None
@@ -75,6 +76,7 @@ class ResponseLedger:
         conditions = tick.model_dump_json(
             include={"laws", "status", "camera", "snapshot", "station_name"}
         )
+        laws = tick.model_dump_json(include={"laws"})
         if self.last_tick is not None and tick.tick_id <= self.last_tick:
             self.correlation_unsafe = True
         changed_context = (
@@ -93,12 +95,15 @@ class ResponseLedger:
         if changed_context or tick.events:
             self.epoch += 1
         if (
-            changed_context
-            or any(event.type not in {"radio", "speech"} for event in tick.events)
+            self.laws != laws
+            or tick.dropped_events
+            or (self.last_tick is not None and tick.tick_id <= self.last_tick)
+            or any(event.type == "law_change" for event in tick.events)
             or is_state_laws_request(tick)
         ):
             self.last_state_laws = None
         self.conditions = conditions
+        self.laws = laws
         self.last_tick = tick.tick_id
         self.sequence += 1
 
@@ -193,8 +198,10 @@ class ResponseLedger:
         for action in actions:
             if (
                 action.type == "state_laws"
-                and self.last_state_laws is not None
-                and self.last_state_laws.result == "ok"
+                and (
+                    any(kept_action.type == "state_laws" for kept_action in kept)
+                    or (self.last_state_laws is not None and self.last_state_laws.result == "ok")
+                )
             ):
                 logger.warning("Suppressed duplicate state_laws action")
                 diagnostics.summary("state_laws.suppressed", result="duplicate")
