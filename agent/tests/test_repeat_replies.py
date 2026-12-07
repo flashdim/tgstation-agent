@@ -32,6 +32,12 @@ SUCCESS = {"action_index": 0, "type": "say_radio", "ok": True, "reason": None}
 ACTION_ADAPTER = TypeAdapter(Action)
 
 
+@pytest.fixture(autouse=True)
+def isolate_repeat_guard(monkeypatch):
+    """Exercise the repeat guard independently of the broader unchanged-tick policy."""
+    monkeypatch.setenv("LLM_UNCHANGED_TICK_GUARD", "off")
+
+
 @dataclass(frozen=True)
 class Scenario:
     name: str
