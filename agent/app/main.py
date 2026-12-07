@@ -5,6 +5,7 @@ import os
 import secrets
 import time
 import uuid
+from contextlib import asynccontextmanager
 from functools import lru_cache
 from typing import Annotated
 
@@ -22,9 +23,26 @@ from app.provider import (
     ProviderConfigurationError,
     duration_from_environment,
 )
-from app.service import GENERATION_DEADLINE_SECONDS, AgentService, SessionStore, TickConflictError
+from app.service import (
+    GENERATION_DEADLINE_SECONDS,
+    AgentService,
+    SessionCapacityError,
+    SessionStore,
+    TickConflictError,
+)
 
-app = FastAPI(title="tgstation-agent")
+
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    if application.state.sessions._closed:
+        application.state.sessions = SessionStore()
+    try:
+        yield
+    finally:
+        await application.state.sessions.aclose()
+
+
+app = FastAPI(title="tgstation-agent", lifespan=lifespan)
 app.state.sessions = SessionStore()
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -290,6 +308,8 @@ async def tick(payload: TickRequest, request: Request) -> TickResponse:
         )
     try:
         response = await service.process_tick(payload, request.app.state.sessions)
+    except SessionCapacityError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except TickConflictError as exc:
         ctx = diagnostics.context.get()
         if ctx is not None:

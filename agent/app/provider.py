@@ -7,7 +7,7 @@ import math
 import os
 import time
 from contextlib import asynccontextmanager
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from google import genai
 from google.genai.errors import APIError as GeminiAPIError
@@ -18,6 +18,9 @@ from websockets.exceptions import InvalidStatus
 
 from app import diagnostics
 from app.protocol import MAX_ACTIONS, Action, TickResponse
+
+if TYPE_CHECKING:
+    from app.live_session import GeminiLiveSession
 
 logger = logging.getLogger(__name__)
 _ACTION_ADAPTER = TypeAdapter(Action)
@@ -214,6 +217,8 @@ class GeminiLiveProvider:
         fallback_model: str | None = DEFAULT_FALLBACK_MODEL,
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         budget: RequestBudget | None = None,
+        compression_trigger_tokens: int | None = None,
+        compression_target_tokens: int | None = None,
     ) -> None:
         if not (api_key or "").strip():
             raise ProviderConfigurationError("LLM_API_KEY is required for the default cloud provider")
@@ -226,9 +231,32 @@ class GeminiLiveProvider:
         self.fallback_model = (fallback_model or "").strip() or None
         self.timeout_seconds = timeout_seconds
         self.budget = budget or RequestBudget(DEFAULT_CONTEXT_TOKENS, DEFAULT_OUTPUT_TOKENS)
+        self.compression_trigger_tokens = (
+            compression_trigger_tokens
+            if compression_trigger_tokens is not None
+            else self.budget.context_tokens // 2
+        )
+        self.compression_target_tokens = (
+            compression_target_tokens
+            if compression_target_tokens is not None
+            else self.compression_trigger_tokens // 2
+        )
+        if not (
+            type(self.compression_target_tokens) is int
+            and type(self.compression_trigger_tokens) is int
+            and 0 < self.compression_target_tokens < self.compression_trigger_tokens
+            < self.budget.context_tokens - self.budget.output_tokens
+        ):
+            raise ProviderConfigurationError(
+                "Live compression requires 0 < target < trigger < context minus output reserve"
+            )
 
     @classmethod
     def from_environment(cls) -> "GeminiLiveProvider":
+        budget = RequestBudget.from_environment()
+        trigger = _positive_integer_from_environment(
+            "LLM_LIVE_COMPRESSION_TRIGGER_TOKENS", budget.context_tokens // 2
+        )
         return cls(
             api_key=os.getenv("LLM_API_KEY", ""),
             model=os.getenv("LLM_MODEL", DEFAULT_MODEL),
@@ -236,8 +264,18 @@ class GeminiLiveProvider:
             timeout_seconds=duration_from_environment(
                 "LLM_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS
             ),
-            budget=RequestBudget.from_environment(),
+            budget=budget,
+            compression_trigger_tokens=trigger,
+            compression_target_tokens=_positive_integer_from_environment(
+                "LLM_LIVE_COMPRESSION_TARGET_TOKENS", trigger // 2
+            ),
         )
+
+    def create_session(self) -> "GeminiLiveSession":
+        """Create private, disposable conversation state for one round."""
+        from app.live_session import GeminiLiveSession
+
+        return GeminiLiveSession(self)
 
     def request_fits(self, messages: list[dict[str, str]]) -> bool:
         request = {

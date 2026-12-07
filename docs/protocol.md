@@ -38,8 +38,11 @@ this file, the schemas, and the matching DM issues.
   Failed entries retain only their fingerprint, to reject conflicting reuse while retained. If a
   failed entry is evicted before a higher tick succeeds, its ID can be attempted again with any
   payload. The highest-successful-ID watermark remains until reset. Round state is isolated;
-  `/reset` waits for generation holding that round's lock, then removes its history and replay
-  state. An omitted or null reset round clears all rounds; a new round ID starts a fresh state.
+  `/reset` invalidates that round before cancelling queued/active generation, discarding late
+  results, and closing its provider session. Old queued work cannot attach to a replacement round.
+  An omitted or null reset round clears all rounds; a new round ID starts a fresh state.
+  Reset-invalidated waiters return empty actions. There are at most 64 round states per process;
+  starting another returns `503` until unused rounds are reset.
 - A provider error or generation deadline still returns `200` with empty actions, as before, but
   is not cached as a successful response and is not appended to history. Concurrent waiters share
   that result; a later identical retry can invoke the provider again unless it has become stale.
