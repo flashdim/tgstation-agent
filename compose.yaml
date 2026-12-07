@@ -9,6 +9,8 @@ services:
     container_name: tgstation-agent
     restart: unless-stopped
     env_file: .env
+    environment:
+      LLM_CONTEXT_TOKENS: ${LLM_CONTEXT_TOKENS:-32768}
     expose:
       - "8000"
     extra_hosts:

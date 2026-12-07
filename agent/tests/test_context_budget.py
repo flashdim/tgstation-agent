@@ -12,6 +12,7 @@ from app.provider import (
     GeminiLiveProvider,
     OpenAICompatibleProvider,
     ProviderConfigurationError,
+    ProviderError,
     RequestBudget,
 )
 from app.service import AgentService, SessionStore
@@ -160,3 +161,24 @@ def test_budget_configuration_validates_and_applies_to_fallback(monkeypatch):
     monkeypatch.setenv("LLM_OUTPUT_TOKENS", "20000")
     with pytest.raises(ProviderConfigurationError):
         OpenAICompatibleProvider.from_environment()
+
+
+def test_output_limit_is_a_retryable_provider_failure():
+    async def exercise():
+        provider = openai_provider()
+        provider.client.chat.completions.create = AsyncMock(return_value=SimpleNamespace(
+            choices=[SimpleNamespace(finish_reason="length", message=SimpleNamespace(tool_calls=[]))]
+        ))
+        with pytest.raises(ProviderError, match="output budget"):
+            await provider.generate([
+                {"role": "system", "content": "laws"},
+                {"role": "user", "content": "observation"},
+            ])
+        service = AgentService(provider, personality_seed=b"seed")
+        sessions = SessionStore()
+        await service.process_tick(tick(), sessions)
+        assert sessions.get("a").messages == []
+        await service.process_tick(tick(), sessions)
+        assert provider.client.chat.completions.create.await_count == 3
+
+    asyncio.run(exercise())

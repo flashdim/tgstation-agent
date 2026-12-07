@@ -599,6 +599,8 @@ class OpenAICompatibleProvider:
 
         if not completion.choices:
             raise ProviderError("LLM returned an empty completion")
+        if getattr(completion.choices[0], "finish_reason", None) == "length":
+            raise ProviderError("LLM completion exceeded the output budget")
         message = completion.choices[0].message
         if not message.tool_calls:
             return []
