@@ -148,6 +148,37 @@ def test_cancelled_reset_waiter_does_not_cancel_provider_cleanup():
     asyncio.run(exercise())
 
 
+def test_global_reset_closes_providers_concurrently():
+    class SlowCloseProvider(RoundProvider):
+        async def aclose(self):
+            closing.add(self)
+            if len(closing) == 2:
+                both_closing.set()
+            await release.wait()
+            await super().aclose()
+
+    async def exercise():
+        nonlocal both_closing, release
+        both_closing, release = asyncio.Event(), asyncio.Event()
+        factory = ProviderFactory(SlowCloseProvider)
+        store = SessionStore()
+        service = AgentService(factory)
+        await service.process_tick(tick(), store)
+        await service.process_tick(tick(1, "b"), store)
+        reset = asyncio.create_task(store.reset(None))
+        try:
+            async with asyncio.timeout(0.5):
+                await both_closing.wait()
+        finally:
+            release.set()
+            await reset
+        assert all(child.closed for child in factory.children)
+
+    closing = set()
+    both_closing = release = None
+    asyncio.run(exercise())
+
+
 def test_capacity_is_bounded_and_reset_releases_slots(monkeypatch):
     monkeypatch.setattr("app.service.MAX_ROUND_SESSIONS", 2)
 

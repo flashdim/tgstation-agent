@@ -356,6 +356,8 @@ class GeminiLiveSession:
                     timeout_ms=round(self.owner.timeout_seconds * 1000),
                 )
                 await self._stop()
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
                 raise ProviderError("Live session cancelled or timed out") from None
 
     async def _stop(self) -> None:

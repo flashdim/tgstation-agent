@@ -106,7 +106,7 @@ class SessionStore:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        for session in removed:
+        async def close_provider(session: RoundSession) -> None:
             close = getattr(session.provider, "aclose", None)
             if close is not None:
                 try:
@@ -116,6 +116,8 @@ class SessionStore:
                     diagnostics.summary(
                         "session.close", result="error", error_type=type(exc).__name__
                     )
+
+        await asyncio.gather(*(close_provider(session) for session in removed))
 
     async def aclose(self) -> None:
         self._closed = True

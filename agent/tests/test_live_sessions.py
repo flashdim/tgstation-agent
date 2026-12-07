@@ -371,7 +371,7 @@ def test_cancellation_closes_in_owner_task_and_discards_resume(install_sdk):
             await asyncio.sleep(0)
         await sdk.sessions[0].sent.wait()
         task.cancel()
-        with pytest.raises(ProviderError, match="cancelled"):
+        with pytest.raises(asyncio.CancelledError):
             await task
         assert session._handle is None and sdk.sessions[0].closed
         await session.aclose()
@@ -395,6 +395,20 @@ def test_aclose_cancels_pending_turn_and_prevents_reuse(install_sdk):
         with pytest.raises(ProviderError, match="closed"):
             await session.generate(messages())
         assert session._handle is None and sdk.sessions[0].closed
+
+    asyncio.run(run())
+
+
+def test_external_service_deadline_remains_timeout_error_after_cleanup(install_sdk):
+    sdk = install_sdk({"turns": [{"events": [resume()]}]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key", timeout_seconds=9).create_session()
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.03):
+                await session.generate(messages())
+        assert session._handle is None and sdk.sessions[0].closed
+        await session.aclose()
 
     asyncio.run(run())
 
