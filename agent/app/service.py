@@ -157,7 +157,8 @@ class AgentService:
                         self._personality_seed, payload.round_id
                     )
 
-                session.ledger.begin(payload)
+                if cached is None or session.ledger.last_tick != payload.tick_id:
+                    session.ledger.begin(payload)
                 system_message = self._system_message(payload, session.personality)
                 user_message = self._user_message(payload, session.ledger.summary())
                 messages = [{"role": "system", "content": system_message}, *session.messages]
@@ -217,7 +218,8 @@ class AgentService:
                     actions,
                     os.getenv("LLM_REPEAT_GUARD", "on").lower() not in {"off", "false", "0"},
                 )
-                session.ledger.record(payload, actions)
+                if outcome == "success":
+                    session.ledger.record(payload, actions)
                 if outcome == "success":
                     if actions:
                         summary_result = "proposed"
@@ -329,6 +331,8 @@ class AgentService:
             "with paraphrased, fabricated, or false law text. When choosing state_laws, provide no "
             "law text; the game determines what it displays. This restriction applies only to "
             "state_laws, not to alternative conversational responses. "
+            "After successfully stating laws, do not state them again without a new request or "
+            "relevant change in circumstances. "
             "The latest status contains the current AI name; earlier observations "
             "may be outdated. The latest station_name is the current station name; if it is null, "
             "the station name is unavailable. Do not invent one or rely on earlier names. Action "

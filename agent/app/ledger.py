@@ -43,6 +43,7 @@ class ResponseLedger:
         self.conditions: str | None = None
         self.last_tick: int | None = None
         self.correlation_unsafe = False
+        self.last_state_laws: Dispatch | None = None
 
     def begin(self, tick: TickRequest) -> None:
         conditions = tick.model_dump_json(
@@ -57,6 +58,7 @@ class ResponseLedger:
             or (self.last_tick is not None and tick.tick_id <= self.last_tick)
         ):
             self.epoch += 1
+            self.last_state_laws = None
         self.conditions = conditions
         self.last_tick = tick.tick_id
         self.sequence += 1
@@ -125,6 +127,14 @@ class ResponseLedger:
             return actions
         kept = []
         for action in actions:
+            if (
+                action.type == "state_laws"
+                and self.last_state_laws is not None
+                and self.last_state_laws.result == "ok"
+            ):
+                logger.warning("Suppressed duplicate state_laws action")
+                diagnostics.summary("state_laws.suppressed", result="duplicate")
+                continue
             matches = [
                 dispatch
                 for response in self.responses
@@ -175,3 +185,6 @@ class ResponseLedger:
                 observations=observations,
             )
         )
+        for dispatch in self.responses[-1].dispatches:
+            if dispatch.action.type == "state_laws":
+                self.last_state_laws = dispatch

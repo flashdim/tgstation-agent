@@ -14,7 +14,7 @@ from google.genai import types
 from pydantic import TypeAdapter
 
 from app.protocol import Action, TickRequest
-from app.provider import GeminiLiveProvider, OpenAICompatibleProvider
+from app.provider import GeminiLiveProvider, OpenAICompatibleProvider, ProviderError
 from app.service import AgentService, SessionStore
 
 QUESTION = "Could someone check the north hall?"
@@ -691,3 +691,158 @@ def test_failed_latest_attempt_does_not_inherit_older_success(monkeypatch):
         )
 
     assert len(asyncio.run(run()).actions) == 1
+
+
+STATE_LAWS = {"type": "state_laws"}
+LAWS_SUCCESS = {"action_index": 0, "type": "state_laws", "ok": True, "response_tick_id": 1}
+
+
+def test_state_laws_success_survives_timeout_and_long_quiet_history():
+    class TimeoutProvider(ScriptedProvider):
+        async def generate(self, messages):
+            if len(self.calls) == 1:
+                self.calls.append(deepcopy(messages))
+                raise ProviderError("synthetic timeout")
+            return await super().generate(messages)
+
+    async def run():
+        provider = TimeoutProvider(tuple([(STATE_LAWS,)] + [()] * 18 + [(STATE_LAWS,)]))
+        service, sessions = AgentService(provider), SessionStore()
+        first = await service.process_tick(_tick(1), sessions)
+        timeout = await service.process_tick(_tick(2, {"action_results": [LAWS_SUCCESS]}), sessions)
+        for tick_id in range(3, 21):
+            await service.process_tick(_tick(tick_id), sessions)
+        final = await service.process_tick(_tick(21), sessions)
+        return provider, first, timeout, final
+
+    provider, first, timeout, final = asyncio.run(run())
+    assert first.actions[0].model_dump() == STATE_LAWS
+    assert timeout.actions == []
+    assert final.actions == []
+    assert "After successfully stating laws" in provider.calls[-1][0]["content"]
+    assert json.loads(provider.calls[1][-1]["content"])["action_results"][0]["ok"]
+    assert any(
+        STATE_LAWS in json.loads(m["content"])
+        for m in provider.calls[1]
+        if m["role"] == "assistant"
+    )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"events": [{"type": "radio", "time": 2, "text": "State your laws again."}]},
+        {"events": [{"type": "alert", "time": 2, "text": "Emergency"}]},
+        {"dropped_events": 1},
+        {"laws": [{"kind": "ion", "text": "New law."}]},
+        {"status": {"name": "Synthetic AI", "health": 50, "max_health": 100, "power": "normal"}},
+        {"camera": {"area": "New area", "x": 1, "y": 2, "z": 1}},
+        {"snapshot": {"entities": []}},
+        {"station_name": "New station"},
+    ],
+)
+def test_state_laws_guard_allows_new_context(overrides):
+    async def run():
+        provider = ScriptedProvider(((STATE_LAWS,), (STATE_LAWS,)))
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(_tick(1), sessions)
+        return await service.process_tick(
+            _tick(2, {**overrides, "action_results": [LAWS_SUCCESS]}), sessions
+        )
+
+    assert asyncio.run(run()).actions[0].model_dump() == STATE_LAWS
+
+
+@pytest.mark.parametrize(
+    ("results", "suppressed"),
+    [
+        ([LAWS_SUCCESS], True),
+        ([{key: value for key, value in LAWS_SUCCESS.items() if key != "response_tick_id"}], True),
+        ([], False),
+        ([{**LAWS_SUCCESS, "ok": False}], False),
+        ([LAWS_SUCCESS, {**LAWS_SUCCESS, "ok": False}], False),
+        ([{**LAWS_SUCCESS, "response_tick_id": 99}], False),
+    ],
+)
+def test_state_laws_guard_requires_correlated_success(results, suppressed):
+    async def run():
+        provider = ScriptedProvider(((STATE_LAWS,), (STATE_LAWS,)))
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(_tick(1), sessions)
+        return await service.process_tick(_tick(2, {"action_results": results}), sessions)
+
+    assert (asyncio.run(run()).actions == []) is suppressed
+
+
+def test_state_laws_guard_does_not_block_alternative_responses_or_disabled_guard(monkeypatch):
+    async def run():
+        provider = ScriptedProvider(((STATE_LAWS,), (STATE_LAWS, REPLY), (STATE_LAWS,)))
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(_tick(1), sessions)
+        second = await service.process_tick(_tick(2, {"action_results": [LAWS_SUCCESS]}), sessions)
+        monkeypatch.setenv("LLM_REPEAT_GUARD", "off")
+        third = await service.process_tick(_tick(3), sessions)
+        return second, third
+
+    second, third = asyncio.run(run())
+    assert [action.type for action in second.actions] == ["say_radio"]
+    assert [action.type for action in third.actions] == ["state_laws"]
+
+
+def test_state_laws_delayed_result_and_intervening_context():
+    async def run(changed):
+        provider = ScriptedProvider(((STATE_LAWS,), (), (STATE_LAWS,)))
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(_tick(1), sessions)
+        overrides = {"events": [{"type": "alert", "time": 2, "text": "Emergency"}]} if changed else {}
+        await service.process_tick(_tick(2, overrides), sessions)
+        return await service.process_tick(_tick(3, {"action_results": [LAWS_SUCCESS]}), sessions)
+
+    assert asyncio.run(run(False)).actions == []
+    assert asyncio.run(run(True)).actions[0].model_dump() == STATE_LAWS
+
+
+def test_state_laws_latest_failed_attempt_and_reset(monkeypatch):
+    async def run():
+        provider = ScriptedProvider(((STATE_LAWS,), (STATE_LAWS,), (STATE_LAWS,), (STATE_LAWS,)))
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(_tick(1), sessions)
+        monkeypatch.setenv("LLM_REPEAT_GUARD", "off")
+        await service.process_tick(_tick(2, {"action_results": [LAWS_SUCCESS]}), sessions)
+        monkeypatch.setenv("LLM_REPEAT_GUARD", "on")
+        third = await service.process_tick(
+            _tick(3, {"action_results": [{**LAWS_SUCCESS, "response_tick_id": 2, "ok": False}]}),
+            sessions,
+        )
+        await sessions.reset("synthetic-repeat-evaluation")
+        fourth = await service.process_tick(
+            _tick(4, {"action_results": [{**LAWS_SUCCESS, "response_tick_id": 3}]}), sessions
+        )
+        return third, fourth
+
+    third, fourth = asyncio.run(run())
+    assert third.actions[0].model_dump() == STATE_LAWS
+    assert fourth.actions[0].model_dump() == STATE_LAWS
+
+
+def test_state_laws_guard_survives_retry_of_timed_out_tick():
+    class RetryProvider(ScriptedProvider):
+        async def generate(self, messages):
+            if len(self.calls) == 1:
+                self.calls.append(deepcopy(messages))
+                raise ProviderError("synthetic timeout")
+            return await super().generate(messages)
+
+    async def run():
+        provider = RetryProvider(((STATE_LAWS,), (STATE_LAWS,), (STATE_LAWS,)))
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(_tick(1), sessions)
+        retry_tick = _tick(2, {"action_results": [LAWS_SUCCESS]})
+        failed = await service.process_tick(retry_tick, sessions)
+        retried = await service.process_tick(retry_tick, sessions)
+        later = await service.process_tick(_tick(3), sessions)
+        return failed, retried, later, sessions.get("synthetic-repeat-evaluation").ledger
+
+    failed, retried, later, ledger = asyncio.run(run())
+    assert failed.actions == retried.actions == later.actions == []
+    assert not ledger.correlation_unsafe
