@@ -823,3 +823,26 @@ def test_state_laws_latest_failed_attempt_and_reset(monkeypatch):
     third, fourth = asyncio.run(run())
     assert third.actions[0].model_dump() == STATE_LAWS
     assert fourth.actions[0].model_dump() == STATE_LAWS
+
+
+def test_state_laws_guard_survives_retry_of_timed_out_tick():
+    class RetryProvider(ScriptedProvider):
+        async def generate(self, messages):
+            if len(self.calls) == 1:
+                self.calls.append(deepcopy(messages))
+                raise ProviderError("synthetic timeout")
+            return await super().generate(messages)
+
+    async def run():
+        provider = RetryProvider(((STATE_LAWS,), (STATE_LAWS,), (STATE_LAWS,)))
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(_tick(1), sessions)
+        retry_tick = _tick(2, {"action_results": [LAWS_SUCCESS]})
+        failed = await service.process_tick(retry_tick, sessions)
+        retried = await service.process_tick(retry_tick, sessions)
+        later = await service.process_tick(_tick(3), sessions)
+        return failed, retried, later, sessions.get("synthetic-repeat-evaluation").ledger
+
+    failed, retried, later, ledger = asyncio.run(run())
+    assert failed.actions == retried.actions == later.actions == []
+    assert not ledger.correlation_unsafe

@@ -157,7 +157,8 @@ class AgentService:
                         self._personality_seed, payload.round_id
                     )
 
-                session.ledger.begin(payload)
+                if cached is None or session.ledger.last_tick != payload.tick_id:
+                    session.ledger.begin(payload)
                 system_message = self._system_message(payload, session.personality)
                 user_message = self._user_message(payload, session.ledger.summary())
                 messages = [{"role": "system", "content": system_message}, *session.messages]
@@ -217,7 +218,8 @@ class AgentService:
                     actions,
                     os.getenv("LLM_REPEAT_GUARD", "on").lower() not in {"off", "false", "0"},
                 )
-                session.ledger.record(payload, actions)
+                if outcome == "success":
+                    session.ledger.record(payload, actions)
                 if outcome == "success":
                     if actions:
                         summary_result = "proposed"
