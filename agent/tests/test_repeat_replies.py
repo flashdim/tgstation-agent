@@ -549,6 +549,32 @@ def test_guard_does_not_block_other_channel_or_announcement():
     assert len(asyncio.run(run()).actions) == 2
 
 
+@pytest.mark.parametrize("timeout", [False, True])
+def test_fresh_radio_request_allows_deferred_identical_reply(timeout):
+    class DeferredProvider(ScriptedProvider):
+        async def generate(self, messages):
+            if timeout and len(self.calls) == 1:
+                self.calls.append(deepcopy(messages))
+                self.outputs.pop(0)
+                raise ProviderError("synthetic timeout")
+            return await super().generate(messages)
+
+    async def run():
+        provider = DeferredProvider(((REPLY,), (), (REPLY,)))
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(_tick(1), sessions)
+        await service.process_tick(
+            _tick(2, {
+                "action_results": [{**SUCCESS, "response_tick_id": 1}],
+                "events": [{"type": "radio", "time": 2, "text": "Please make that announcement again."}],
+            }),
+            sessions,
+        )
+        return await service.process_tick(_tick(3), sessions)
+
+    assert asyncio.run(run()).actions[0].model_dump() == REPLY
+
+
 def test_delayed_explicit_result_and_legacy_ambiguity():
     async def run(explicit):
         provider = ScriptedProvider(((REPLY,), (REPLY,), (REPLY,)))
@@ -758,6 +784,40 @@ def test_state_laws_success_survives_unrelated_radio_and_ends_quiet_repeat():
     first, result, unrelated, final = asyncio.run(run())
     assert first.actions[0].model_dump() == STATE_LAWS
     assert result.actions == unrelated.actions == final.actions == []
+
+
+@pytest.mark.parametrize("event_type", ["radio", "speech"])
+@pytest.mark.parametrize(
+    ("text", "requested"),
+    [
+        ("AI, do not state your laws again", False),
+        ("AI, don't state your laws again", False),
+        ("Why do you state your laws so often?", False),
+        ("What makes you state your laws so often?", False),
+        ("AI, laws please?", True),
+        ("What laws do you have?", True),
+        ("What are your current laws?", True),
+        ("Could you please state your laws?", True),
+        ("Your laws, please state them.", True),
+        ("Don't state your laws. What laws do you have?", True),
+    ],
+)
+def test_state_laws_request_controls_deferred_quiet_response(event_type, text, requested):
+    async def run():
+        provider = ScriptedProvider(((STATE_LAWS,), (), (STATE_LAWS,)))
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(_tick(1), sessions)
+        await service.process_tick(
+            _tick(2, {
+                "action_results": [LAWS_SUCCESS],
+                "events": [{"type": event_type, "time": 2, "text": text}],
+            }),
+            sessions,
+        )
+        return await service.process_tick(_tick(3), sessions)
+
+    actions = asyncio.run(run()).actions
+    assert [action.model_dump() for action in actions] == ([STATE_LAWS] if requested else [])
 
 
 @pytest.mark.parametrize(

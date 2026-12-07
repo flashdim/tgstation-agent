@@ -25,12 +25,18 @@ def is_state_laws_request(tick: TickRequest) -> bool:
     patterns = (
         rf"\b{request_verbs}\b.*\blaws?\b",
         rf"\blaws?\b.*\b{request_verbs}\b",
-        r"\bwhat(?:'s|\s+is|\s+are)\b.*\b(?:current\s+)?laws?\b",
-        r"\bcurrent\s+(?:active\s+)?laws?\b",
+        r"\bwhat(?:'s|\s+is|\s+are)\b.*\blaws?\b",
+        r"\bwhat\s+(?:(?:your|the|current)\s+)*laws?\b",
+        r"\blaws?\b\s*,?\s+please\b",
     )
+    exclusion = r"\b(?:not|never|don't|stop|avoid|refrain|why|how often|what makes)\b"
     return any(
         event.type in {"radio", "speech"}
-        and re.search("|".join(f"(?:{pattern})" for pattern in patterns), event.text.casefold())
+        and any(
+            not re.search(exclusion, sentence)
+            and re.search("|".join(f"(?:{pattern})" for pattern in patterns), sentence)
+            for sentence in re.split(r"[.!?;]+", event.text.casefold())
+        )
         for event in tick.events
     )
 
@@ -67,17 +73,21 @@ class ResponseLedger:
         )
         if self.last_tick is not None and tick.tick_id <= self.last_tick:
             self.correlation_unsafe = True
-        if (
+        changed_context = (
             self.conditions != conditions
-            or tick.events and any(
-                event.type in {"alert", "law_change", "human_arrival"}
-                or (event.type in {"radio", "speech"} and is_state_laws_request(tick))
-                for event in tick.events
-            )
             or tick.dropped_events
             or (self.last_tick is not None and tick.tick_id <= self.last_tick)
-        ):
+        )
+        if changed_context or tick.events:
             self.epoch += 1
+        if (
+            changed_context
+            or any(
+                event.type in {"alert", "law_change", "human_arrival"}
+                for event in tick.events
+            )
+            or is_state_laws_request(tick)
+        ):
             self.last_state_laws = None
         self.conditions = conditions
         self.last_tick = tick.tick_id
