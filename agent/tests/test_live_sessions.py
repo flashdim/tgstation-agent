@@ -704,3 +704,25 @@ def test_usage_is_cleared_even_when_next_request_is_oversized(install_sdk):
 
     asyncio.run(run())
     assert sdk.sessions[0].closed
+
+
+def test_persistent_worker_uses_current_request_diagnostic_context(install_sdk, capsys):
+    install_sdk({"turns": [{}, {}]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        for tick in (1, 2):
+            token = diagnostics.context.set({"round_id": "round", "tick_id": tick})
+            try:
+                await session.generate(messages(str(tick)))
+            finally:
+                diagnostics.context.reset(token)
+        await session.aclose()
+
+    asyncio.run(run())
+    turns = [
+        line for line in capsys.readouterr().out.splitlines() if "provider.live_turn" in line
+    ]
+    assert len(turns) == 2
+    assert "tick_id=1" in turns[0]
+    assert "tick_id=2" in turns[1]

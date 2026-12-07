@@ -115,6 +115,7 @@ class GeminiLiveSession:
         self._rotate = False
 
     async def _read(self) -> None:
+        diagnostics.context.set(None)
         try:
             while True:
                 received = False
@@ -234,6 +235,7 @@ class GeminiLiveSession:
         await self._connection.send_realtime_input(text=messages[-1]["content"])
         actions: list[Action] = []
         seen = set(self._used_ids)
+        ack_size = 0
         while True:
             self._phase = "receive"
             event = await self._events.get()
@@ -259,17 +261,18 @@ class GeminiLiveSession:
                 seen.update(ids)
                 self._phase = "tool_ack"
                 self._handle = None
-                await self._connection.send_tool_response(function_responses=[
+                responses = [
                     {"id": call.id, "name": call.name,
                      "response": {"status": "proposed, not executed"}}
                     for call in calls
-                ])
+                ]
+                ack_size += len(json.dumps(responses, ensure_ascii=True)) + 64 * len(calls)
+                await self._connection.send_tool_response(function_responses=responses)
                 actions.extend(proposed)
             if complete:
                 self._used_ids = seen
                 self._retained += (
-                    input_size + self.owner.budget.output_tokens
-                    + len(json.dumps([a.model_dump() for a in actions])) + 128
+                    input_size + self.owner.budget.output_tokens + ack_size + 128
                 )
                 if "prompt_token_count" in self.last_usage:
                     self._retained = (
@@ -278,7 +281,7 @@ class GeminiLiveSession:
                             "response_token_count", self.owner.budget.output_tokens
                         )
                         + self.last_usage.get("tool_use_prompt_token_count", 0)
-                        + self.last_usage.get("thoughts_token_count", 0) + 128
+                        + self.last_usage.get("thoughts_token_count", 0) + ack_size + 128
                     )
                 diagnostics.summary(
                     "provider.live_turn", provider="gemini_live", result="success",
@@ -289,11 +292,13 @@ class GeminiLiveSession:
                 return actions
 
     async def _run(self) -> None:
+        diagnostics.context.set(None)
         try:
             while True:
-                messages, result = await self._commands.get()
+                messages, result, context = await self._commands.get()
                 self._active_result = result
                 started = time.monotonic()
+                token = diagnostics.context.set(context)
                 try:
                     actions = await self._turn(messages)
                 except Exception as exc:  # noqa: BLE001 - SDK failures must fail closed.
@@ -309,6 +314,8 @@ class GeminiLiveSession:
                 else:
                     if not result.done():
                         result.set_result(actions)
+                finally:
+                    diagnostics.context.reset(token)
                 self._active_result = None
         finally:
             if self._active_result is not None and not self._active_result.done():
@@ -326,9 +333,15 @@ class GeminiLiveSession:
             if self._worker is None:
                 self._worker = asyncio.create_task(self._run())
             result = asyncio.get_running_loop().create_future()
+            context = {
+                key: value for key, value in (diagnostics.context.get() or {}).items()
+                if key in {"request_id", "round_id", "tick_id"}
+            }
             try:
                 async with asyncio.timeout(self.owner.timeout_seconds):
-                    await self._commands.put(([dict(message) for message in messages], result))
+                    await self._commands.put((
+                        [dict(message) for message in messages], result, context
+                    ))
                     return await result
             except (asyncio.CancelledError, TimeoutError) as exc:
                 outcome = (
