@@ -231,14 +231,14 @@ class AgentService:
                 )
                 messages = [{"role": "system", "content": system_message}, *session.messages]
                 messages.append({"role": "user", "content": user_message})
-                if not self._summaries_enabled():
-                    if session.summary or (
-                        session.summary_task is not None and not session.summary_task.done()
-                    ):
-                        session.summary_revision += 1
-                        session.summary = ""
-                        if session.summary_task is not None:
-                            session.summary_task.cancel()
+                if not self._summaries_enabled() and (
+                    session.summary
+                    or (session.summary_task is not None and not session.summary_task.done())
+                ):
+                    session.summary_revision += 1
+                    session.summary = ""
+                    if session.summary_task is not None:
+                        session.summary_task.cancel()
                 summary_included = bool(session.summary and self._summaries_enabled())
                 if summary_included:
                     messages[-1]["content"] = self._with_summary(user_message, session.summary)
