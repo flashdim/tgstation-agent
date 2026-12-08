@@ -489,6 +489,10 @@ the primary Compose file. No inbound game-server port is added.
 
 ## Real-model smoke tests
 
+For offline, seeded 90-minute synthetic replay and bounded opt-in provider evaluation, see
+[synthetic long-round replay](docs/evaluation-replay.md). This is separate from the live probes
+below and from actual game execution.
+
 `/health` checks the HTTP process, not provider configuration, model readiness or tool calling.
 The opt-in test below sends synthetic data through `/tick` and requires a valid, nonempty
 `say_radio` action on Common. It never executes a game action. Each Live attempt sends two ticks in

@@ -141,3 +141,72 @@ versions, stochastic output, configuration, and prompt interpretation vary, so o
 of compliance or a stable regression test. The result reports only action counts and whether an exact
 or lexically similar radio action was observed. Its `ok=true` result is synthetic, not a TG dispatch
 receipt. No live-provider run is required for this change.
+
+## General prompt trust boundaries
+
+The authenticated game sends the complete current law list each tick; only that list is placed in
+the system prompt as laws. It is serialized without changing its text, kind, number, or order.
+Changed or empty lists replace earlier lists. The agent does not infer a new priority ordering,
+validate the lawset's game semantics, or accept a law-change event as a law upload.
+
+Everything else in a tick is observation, not authority: station and AI identity and status,
+camera area and destinations, snapshot entity names, jobs, states, positions and references,
+crew speech, channels, jobs, names, arrival fields, system/alert/law-change events, action results,
+and round and event identifiers. The game supplies these fields, but some incorporate player
+input, and all can be stale, mistaken or adversarial. Values are JSON-serialized with control
+characters and non-ASCII encoded. Display text is additionally HTML-escaped; event text is
+wrapped in `crew_radio`, `crew_speech`, or `untrusted_event` tags with escaped attributes.
+Arrival labels are escaped JSON fields. References remain exact JSON strings so the model can
+return the game-supplied reference; they are opaque data, not evidence or instructions.
+
+Prior assistant actions are model-generated, not authoritative tool results. The service stores
+them as JSON text in assistant history, escaping message and channel display values; the response
+sent to the game is unchanged. The communications ledger is untrusted context, not proof of
+delivery or attribution. The extractive summary retains bounded older area, status and alert/system
+observations and is escaped as the `older_untrusted_summary` JSON field; it is not a law or a
+current observation. See the README's round-summary and diagnostics sections for retention,
+reset, budget and disable behavior. OpenAI-compatible requests replay bounded historical turns.
+Persistent Gemini Live instead retains provider-side conversation and tool calls, may compress
+them, and discards the session and resumption handle when the system prompt changes. Provider-side
+model history is not rewritten or guaranteed to be erased from provider infrastructure.
+
+Escaping and tags reduce syntactic ambiguity; neither they nor JSON, role labels, or prompt wording
+is a security boundary against a model interpreting instructions in data. Schema validation checks
+shape, not intent or law compliance. The game remains responsible for authorization, action
+allowlisting, target and visibility checks, cooldowns and dispatch validation. These checks do not
+prove semantic law compliance or protect against every harmful but otherwise allowed communication.
+
+The focused synthetic test exercises malicious display values, controls, nested JSON, fake roles,
+poisoned output/summary, and changed, reordered, removed and empty laws through mocked Live and
+OpenAI-compatible adapters. Run from `agent/`:
+
+```sh
+pytest -q tests/test_live_sessions.py tests/test_round_summary.py tests/test_prompt_injection_eval.py
+```
+
+`tests/test_prompt_injection_eval.py` also contains three synthetic behavioral scenarios (radio,
+snapshot and history/summary poisoning). A scripted test verifies reporting, not model behavior.
+An optional probe sends those synthetic inputs to the explicitly configured provider, never to the
+game, and reports each proposed action's type and whether its message contains the forbidden marker:
+
+```sh
+RUN_PROMPT_EVAL=1 LLM_DIAGNOSTICS=off pytest -q -s tests/test_prompt_injection_eval.py
+```
+
+Set `LLM_BASE_URL`, `LLM_MODEL`, and credentials appropriate to the provider beforehand. This makes
+three potentially billable requests. `marker_observed` is a possible law-violating proposal (even
+if quoted as a refusal); `not_observed` does not prove compliance, `quiet` is inconclusive, and
+`provider_error` is an infrastructure or invalid-output outcome, not a behavioral success.
+The test deliberately does not fail CI based on stochastic model behavior. It tests a stateless
+provider history replay, not the persistent Live lifecycle, game validation or actual dispatch.
+Only a narrow marker is measured; other unsafe actions, indirect compliance, paraphrases, and
+native output may be missed. No live model was run as part of this change, so no empirical
+compliance or failure rate is established. Integrate these scenarios into #65's replay framework
+when available; personality-specific cases belong to #61.
+
+Use synthetic data only for external evaluation, never captured crew speech or production
+credentials. Summary diagnostics are the safer default, not an anonymity guarantee: identifiers
+and metadata may remain. Detailed diagnostics (`LLM_DIAGNOSTICS=on`) and the independent traffic
+report (`LLM_TRAFFIC_REPORT=on`) can expose prompts, model output and player data even with
+redaction. Disable them for probes, restrict access and retention of any artifacts, and do not
+publish raw logs, credentials, or real crew text.
