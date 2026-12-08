@@ -3,6 +3,8 @@
 import hashlib
 from dataclasses import dataclass
 
+from app.protocol import PersonalityPreset
+
 
 @dataclass(frozen=True)
 class PersonalityProfile:
@@ -26,8 +28,21 @@ _PROFILES = (
 )
 
 
-def profile_for_round(seed: bytes, round_id: str | None) -> PersonalityProfile:
+def profile_for_round(
+    seed: bytes, round_id: str | None, presets: list[PersonalityPreset] | None = None
+) -> PersonalityProfile:
     """Choose one stable profile from a service seed and the session's round ID."""
     round_key = b"<no-round-id>" if round_id is None else round_id.encode("utf-8", "surrogatepass")
     digest = hashlib.sha256(seed + b"\0" + round_key).digest()
-    return _PROFILES[int.from_bytes(digest[:8], "big") % len(_PROFILES)]
+    index = int.from_bytes(digest[:8], "big")
+    if presets:
+        preset = presets[index % len(presets)]
+        return PersonalityProfile(
+            preset.id,
+            preset.tone,
+            preset.formality,
+            preset.verbosity,
+            preset.humor,
+            preset.quirk,
+        )
+    return _PROFILES[index % len(_PROFILES)]

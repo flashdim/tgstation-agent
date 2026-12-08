@@ -15,6 +15,8 @@ MAX_STATION_NAME = 80
 MAX_ARRIVAL_ID = 64
 MAX_ARRIVAL_LABEL = 80
 MAX_EVENT_ID = 64
+MAX_PERSONALITY_PRESETS = 16
+MAX_PERSONALITY_PRESET_ID = 32
 MAX_PAYLOAD_BYTES = 64 * 1024
 
 Text = Annotated[str, Field(max_length=MAX_TEXT)]
@@ -28,6 +30,31 @@ ArrivalLabel = Annotated[
 ]
 EventId = Annotated[
     str, Field(min_length=1, max_length=MAX_EVENT_ID, pattern=r"^[A-Za-z0-9_-]+$")
+]
+PersonalityPresetId = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=MAX_PERSONALITY_PRESET_ID,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]*$",
+    ),
+]
+
+Tone = Literal[
+    "calm", "warm", "measured", "curious", "upbeat", "steady", "thoughtful", "wry"
+]
+Formality = Literal["formal", "casual", "neutral"]
+Verbosity = Literal["concise", "balanced"]
+Humor = Literal["none", "light", "dry"]
+Quirk = Literal[
+    "plain-spoken",
+    "encouraging",
+    "observant",
+    "inquisitive",
+    "supportive",
+    "practical",
+    "reflective",
+    "understated",
 ]
 
 
@@ -238,6 +265,15 @@ class ArrivalContact(_Model):
     route: Text | None = None
 
 
+class PersonalityPreset(_Model):
+    id: PersonalityPresetId
+    tone: Tone
+    formality: Formality
+    verbosity: Verbosity
+    humor: Humor
+    quirk: Quirk
+
+
 class TickRequest(_Model):
     model_config = ConfigDict(
         extra="forbid",
@@ -277,6 +313,9 @@ class TickRequest(_Model):
     tick_id: int = Field(ge=1, description="Monotonic per round; echoed in the response")
     round_id: str | None = None
     station_name: str | None = Field(default=None, max_length=MAX_STATION_NAME)
+    personality_presets: list[PersonalityPreset] | None = Field(
+        default=None, max_length=MAX_PERSONALITY_PRESETS
+    )
     laws: list[Law]
     status: Status
     camera: Camera
@@ -294,6 +333,10 @@ class TickRequest(_Model):
             self.round_id is None or not self.round_id.strip()
         ):
             raise ValueError("round_id is required for human_arrival or arrival_contacts")
+        if self.personality_presets is not None:
+            preset_ids = [preset.id for preset in self.personality_presets]
+            if len(preset_ids) != len(set(preset_ids)):
+                raise ValueError("personality preset IDs must be unique")
         return self
 
 

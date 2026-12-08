@@ -225,7 +225,7 @@ class AgentService:
 
                 if session.personality is None:
                     session.personality = profile_for_round(
-                        self._personality_seed, payload.round_id
+                        self._personality_seed, payload.round_id, payload.personality_presets
                     )
 
                 if cached is None or session.ledger.last_tick != payload.tick_id:
@@ -561,7 +561,7 @@ class AgentService:
         pending_events: dict[int, list[Event]] | None = None,
         greeting: dict | None = None,
     ) -> str:
-        observations = payload.model_dump(exclude={"laws"})
+        observations = payload.model_dump(exclude={"laws", "personality_presets"})
         if communications is not None:
             observations["recent_outgoing_communications"] = communications
         observations["status"]["name"] = html.escape(observations["status"]["name"], quote=True)
