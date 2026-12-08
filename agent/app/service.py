@@ -230,7 +230,7 @@ class AgentService:
 
                 if cached is None or session.ledger.last_tick != payload.tick_id:
                     session.ledger.begin(payload)
-                session.greetings.observe(payload)
+                session.greetings.observe(payload, not session.ledger.correlation_unsafe)
                 greeting_contact = session.greetings.candidate(payload)
                 greeting = session.greetings.observation(greeting_contact)
                 system_message = self._system_message(
@@ -377,13 +377,15 @@ class AgentService:
                     actions,
                     os.getenv("LLM_REPEAT_GUARD", "on").lower() not in {"off", "false", "0"},
                 )
-                if greeting_contact is not None:
-                    session.ledger.followup_pending = True
-                actions = session.ledger.filter_unchanged_actions(
-                    actions,
+                unchanged_allowed = session.ledger.filter_unchanged_actions(
+                    [action for action in actions if action is not introduction],
                     os.getenv("LLM_UNCHANGED_TICK_GUARD", "on").lower()
                     not in {"off", "false", "0"},
                 )
+                actions = [
+                    action for action in actions
+                    if action is introduction or action in unchanged_allowed
+                ]
                 if outcome == "success":
                     session.greetings.record(payload, greeting_contact, introduction, actions)
                     session.ledger.finish_tick(actions)

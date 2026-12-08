@@ -343,3 +343,33 @@ def test_dropped_arrivals_cannot_be_reconstructed_from_contacts():
     state.observe(payload)
     assert not state.pending
     assert state.candidate(payload) is None
+
+
+def test_candidate_does_not_authorize_unrelated_actions_on_quiet_tick():
+    async def scenario():
+        door = {"type": "toggle_door_open", "door_ref": "door"}
+        provider = Provider([[], [], [], [door], [door, message()]])
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(tick(1), sessions)
+        await service.process_tick(tick(2, events=[arrival()]), sessions)
+        await service.process_tick(tick(3), sessions)
+        response = await service.process_tick(tick(4, arrival_contacts=[contact()]), sessions)
+        assert not response.actions
+        response = await service.process_tick(tick(5, arrival_contacts=[contact()]), sessions)
+        assert [action.type for action in response.actions] == ["pda_message"]
+        assert sessions.get("arrivals").greetings.pending["a"].dispatch == (5, 0)
+    asyncio.run(scenario())
+
+
+def test_unsafe_tick_order_disables_greeting_result_correlation():
+    async def scenario():
+        provider = Provider([[], None, [message()], []])
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(tick(1, events=[arrival()]), sessions)
+        await service.process_tick(tick(3), sessions)
+        await service.process_tick(tick(2, arrival_contacts=[contact()]), sessions)
+        await service.process_tick(tick(4, action_results=[result(2)]), sessions)
+        session = sessions.get("arrivals")
+        assert session.ledger.correlation_unsafe
+        assert session.greetings.pending["a"].dispatch == (2, 0)
+    asyncio.run(scenario())

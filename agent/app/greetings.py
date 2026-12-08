@@ -62,7 +62,7 @@ class Greetings:
         del self.pending[arrival_id]
         diagnostics.summary("greeting.closed", result=reason)
 
-    def observe(self, payload: TickRequest) -> None:
+    def observe(self, payload: TickRequest, can_correlate: bool = True) -> None:
         now = time.monotonic()
         for arrival_id, item in list(self.pending.items()):
             if now >= item.expires:
@@ -72,7 +72,8 @@ class Greetings:
                 continue
             results = [
                 result for result in payload.action_results
-                if (result.response_tick_id, result.action_index) == item.dispatch
+                if can_correlate
+                and (result.response_tick_id, result.action_index) == item.dispatch
                 and result.type == "pda_message"
             ]
             outcomes = {(result.ok, result.reason) for result in results}

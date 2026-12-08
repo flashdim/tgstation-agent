@@ -373,7 +373,7 @@ contact by matching an arrival's display name/job to a snapshot, announcement or
   powered, non-carded/non-shunted AI. Laws, cooldowns and urgent communications take priority.
   Quiet generations, ordinary PDA messages, provider failures and unavailable contacts do not
   complete pending work. A candidate allows a greeting follow-up on otherwise unchanged ticks,
-  without disabling the existing repeat guards or expanding the three-action limit.
+  without authorizing unrelated actions, disabling repeat guards or expanding the three-action limit.
 - Both providers expose the agent-internal `introduce_arrival` tool (`type`, `arrival_id`, `message`).
   It is **not a DM wire action**. The service accepts only the current candidate's ID, at most once
   per response, and resolves its current contact into an ordinary `pda_message`. Incorrect,
@@ -381,6 +381,8 @@ contact by matching an arrival's display name/job to a snapshot, announcement or
   A camera jump suppresses the communication as usual; only a retained final dispatch is tracked.
 - Results must match the final `(round_id, response_tick_id, action_index)` and `pda_message` type.
   Legacy uncorrelated, wrong-type/index and duplicate old results do not complete another attempt.
+  Unsafe tick ordering disables result correlation for the rest of the session, as with the
+  existing response ledger; pending dispatches then expire as uncertain.
   A successful result closes pending work as **dispatch accepted, not receipt/read confirmation**.
   Conflicting results in one batch close it as uncertain. Later results cannot reopen closed work.
 - Explicit failures `cooldown`, `rate_limited`, `disabled`, `network_unavailable`, `invalid_ref` and
