@@ -346,11 +346,18 @@ def test_crew_appearance_and_held_are_optional_and_explicit_about_empty_hands():
     assert entity.held[1].item is None
 
 
+def test_held_hand_requires_item():
+    with pytest.raises(ValidationError) as exc_info:
+        _entity(held=[{"hand": "left"}])
+    assert exc_info.value.errors()[0]["type"] == "missing"
+
+
 @pytest.mark.parametrize(
     "extra",
     [
         {"held": [{"hand": "left", "item": "a"}, {"hand": "left", "item": None}]},
-        {"held": [{"hand": "left"}, {"hand": "right"}, {"hand": "left"}]},
+        {"held": [{"hand": "left", "item": None}, {"hand": "right", "item": None},
+                  {"hand": "left", "item": None}]},
         {"held": [{"hand": "left", "item": "x" * 81}]},
         {"held": [{"hand": "left", "item": "  "}]},
         {"held": [{"hand": "middle", "item": "a"}]},

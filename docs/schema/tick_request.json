@@ -578,13 +578,13 @@
               "type": "null"
             }
           ],
-          "default": null,
           "description": "Held item name; null means the hand is explicitly empty",
           "title": "Item"
         }
       },
       "required": [
-        "hand"
+        "hand",
+        "item"
       ],
       "title": "HeldHand",
       "type": "object"

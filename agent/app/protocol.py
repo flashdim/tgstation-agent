@@ -204,7 +204,7 @@ class WornItem(_Model):
 class HeldHand(_Model):
     hand: Literal["left", "right"]
     item: ItemLabel | None = Field(
-        default=None, description="Held item name; null means the hand is explicitly empty"
+        description="Held item name; null means the hand is explicitly empty"
     )
 
 
