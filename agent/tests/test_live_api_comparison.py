@@ -382,9 +382,11 @@ def test_comparison_requires_credential_safe_gemini_https_endpoint(base_url, exp
 )
 def test_gemini_live_api_comparison(monkeypatch, capsys):
     api_key = os.getenv("LLM_API_KEY")
-    live_model = os.getenv("GEMINI_LIVE_MODEL")
+    live_models = [
+        m.strip() for m in os.getenv("GEMINI_LIVE_MODELS", "").split(",") if m.strip()
+    ]
     assert api_key, "LLM_API_KEY must be configured"
-    assert live_model, "GEMINI_LIVE_MODEL must identify an available Live API model"
+    assert live_models, "GEMINI_LIVE_MODELS must list available Live API models"
 
     base_url = os.getenv("LLM_BASE_URL", DEFAULT_BASE_URL)
     if not _is_gemini_https_endpoint(base_url):
@@ -399,7 +401,7 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
     monkeypatch.setenv("LLM_DIAGNOSTICS", "off")
     provider = _ComparisonProvider(
         base_url=base_url,
-        model=live_model,
+        model=live_models[0],
         api_key=api_key,
         timeout_seconds=timeout,
         fallback_model=None,
@@ -438,7 +440,7 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
         try:
             async with _live_client(api_key).aio as live_client:
                 for attempt in range(1, repeats + 1):
-                    for provider_name, model in (("live_api", live_model),):
+                    for model in live_models:
                         started = time.monotonic()
                         outcome = "success"
                         action_count = 0
@@ -451,7 +453,7 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
                         try:
                             async with asyncio.timeout(timeout):
                                 async with live_client.live.connect(
-                                    model=live_model,
+                                    model=model,
                                     config=_live_config(messages[0]["content"]),
                                 ) as session:
                                     connect_ms = round(
@@ -496,7 +498,7 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
 
                         result = {
                             "attempt": attempt,
-                            "provider": provider_name,
+                            "provider": "live_api",
                             "model": model,
                             "outcome": outcome,
                             "elapsed_ms": round((time.monotonic() - started) * 1000, 2),
@@ -520,7 +522,7 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
             result = {
                 "attempt": "setup",
                 "provider": "live_api",
-                "model": live_model,
+                "model": ",".join(live_models),
                 "outcome": "error",
                 "error_type": type(exc).__name__,
                 "validated_actions": 0,

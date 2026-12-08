@@ -209,7 +209,7 @@ jobs:
         env:
           LLM_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           LLM_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai/
-          GEMINI_LIVE_MODEL: gemini-4-live
+          GEMINI_LIVE_MODELS: gemini-4-live,gemini-3.8-live
           TGAGENT_LIVE_COMPARE: "1"
         working-directory: agent
         run: pytest -q -s tests/test_live_api_comparison.py::test_gemini_live_api_comparison

@@ -552,18 +552,18 @@ do not establish in-game readiness or replace #65/#64 replay/benchmark evidence.
 ### Optional Gemini Live API comparison
 
 To make a small descriptive probe, install the development requirements, set a Gemini API key,
-choose an accessible Live model, and run:
+list accessible Live models (comma-separated), and run:
 
 ```bash
 cd agent
 # Set LLM_API_KEY securely in the shell; do not put the key in this file or shell history.
 export LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
-export GEMINI_LIVE_MODEL=gemini-4-live
+export GEMINI_LIVE_MODELS=gemini-4-live,gemini-3.8-live
 export TGAGENT_LIVE_COMPARE=1
 pytest -q -s tests/test_live_api_comparison.py
 ```
 
-The probe sends three synthetic Live radio-action requests by default (set
+The probe sends three synthetic radio-action requests to each listed Live model by default (set
 `TGAGENT_COMPARE_REPEATS` from 1 to 5 to change this). It prints only each model name, elapsed
 milliseconds, outcome, error type, HTTP status when available, and count of protocol-validated
 actions, plus a WebSocket close code and a bounded, sanitized output transcription when available.
