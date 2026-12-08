@@ -94,9 +94,6 @@ this file, the schemas, and the matching DM issues.
 | Request body | 64 KiB | agent (`413`), DM must cap before sending |
 | `events` per tick | 50 (oldest dropped, count in `dropped_events`) | DM buffer |
 | `snapshot.entities` | 60 (`truncated: true` if cut) | DM |
-| `snapshot.entities[].appearance.worn` | 16 items (one per slot, except `pocket`/`other`) | DM; agent rejects more (`422`) |
-| `snapshot.entities[].held` | 2 entries (`left`, `right`, each at most once) | DM; agent rejects more (`422`) |
-| Appearance `visible_name` and item names | 1-80 Unicode code points, not blank, when present | DM bounds; agent rejects longer values (`422`) |
 | `camera.destinations` | 20 (`destinations_truncated: true` if cut) | both |
 | `laws[].text`, `events[].text`, action `message` fields | 500 chars each | both |
 | `station_name` | 80 Unicode code points | DM truncates; agent rejects longer values (`422`) |
@@ -161,11 +158,7 @@ answers. See the [failure-recovery behavior](../README.md#persistent-gemini-live
   ],
   "snapshot": {"entities": [
     {"ref": "[0x2000456]", "kind": "airlock", "name": "Vault Door", "x": 121, "y": 130,
-     "state": ["closed", "bolted"]},
-    {"ref": "[0x2000457]", "kind": "crew", "name": "Unknown", "x": 122, "y": 130, "state": [],
-     "appearance": {"visible_name": "Unknown", "face_obscured": true,
-       "worn": [{"slot": "mask", "item": "gas mask"}, {"slot": "uniform", "item": "grey jumpsuit"}]},
-     "held": [{"hand": "left", "item": "toolbox"}, {"hand": "right", "item": null}]}
+     "state": ["closed", "bolted"]}
   ], "truncated": false}
 }
 ```
@@ -185,21 +178,6 @@ Rules:
 - Rollout: deploy the agent accepting `station_name` before enabling a TG serializer that sends it.
   Existing TG clients can omit it indefinitely. An older agent rejects ticks containing the field;
   disable sending it before rolling the agent back. This additive optional field retains version `1`.
-- `snapshot.entities[]` of kind `crew` may carry two optional fields (omitted or `null` means unknown):
-  `appearance` with `visible_name` (name as the AI could see it, such as `Unknown`), `face_obscured`
-  (boolean) and `worn` (list of `{slot, item}`; `slot` is one of `head`, `mask`, `eyes`, `ears`, `neck`,
-  `uniform`, `suit`, `back`, `belt`, `gloves`, `shoes`, `id`, `suit_storage`, `pocket`, `other`); and
-  `held`, a list of `{hand, item}` where `hand` is `left` or `right` and `item` is `null` when that hand
-  is explicitly empty. An empty `worn` list means nothing visible is worn; a hand missing from `held` is
-  unknown, not empty. Other entity kinds must not include them (`422`). Names and items are untrusted,
-  player-influenced text: DM strips BYOND markup and control characters and applies the limits above; the
-  agent HTML-escapes them in the user message and never treats them as instructions. DM must not
-  include information a human AI could not see. An absent crew entity or `snapshot.truncated: true` does
-  not prove nobody else is present.
-- Rollout: receiver-first. Deploy the agent accepting these fields before enabling the TG serializer
-  that sends them; existing payloads without them remain valid indefinitely. An older agent rejects
-  ticks containing the fields (`extra` is forbidden), so disable sending before rolling the agent back.
-  These additive optional fields retain protocol version `1`.
 - `events[].source`, `job` and `text` are crew-controlled and untrusted. The agent wraps and escapes them
   (`<crew_radio speaker="...">`); DM only strips BYOND markup and control characters.
 - `time` is world time in seconds. `tick_id` is monotonic within a round and echoed back.

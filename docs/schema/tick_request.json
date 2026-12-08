@@ -101,59 +101,6 @@
       "title": "ActionResult",
       "type": "object"
     },
-    "Appearance": {
-      "additionalProperties": false,
-      "properties": {
-        "face_obscured": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "True when the face is hidden; null means unknown",
-          "title": "Face Obscured"
-        },
-        "visible_name": {
-          "anyOf": [
-            {
-              "maxLength": 80,
-              "minLength": 1,
-              "pattern": "\\S",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Name visible to the AI; untrusted player-controlled data",
-          "title": "Visible Name"
-        },
-        "worn": {
-          "anyOf": [
-            {
-              "items": {
-                "$ref": "#/$defs/WornItem"
-              },
-              "maxItems": 16,
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Visible worn items; null means unknown, an empty list means none visible",
-          "title": "Worn"
-        }
-      },
-      "title": "Appearance",
-      "type": "object"
-    },
     "Camera": {
       "additionalProperties": false,
       "properties": {
@@ -256,35 +203,6 @@
     "Entity": {
       "additionalProperties": false,
       "properties": {
-        "appearance": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Appearance"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Crew entities only; visible identity and worn items"
-        },
-        "held": {
-          "anyOf": [
-            {
-              "items": {
-                "$ref": "#/$defs/HeldHand"
-              },
-              "maxItems": 2,
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Crew entities only; one entry per known hand, item null when empty",
-          "title": "Held"
-        },
         "job": {
           "anyOf": [
             {
@@ -593,40 +511,6 @@
       "title": "Event",
       "type": "object"
     },
-    "HeldHand": {
-      "additionalProperties": false,
-      "properties": {
-        "hand": {
-          "enum": [
-            "left",
-            "right"
-          ],
-          "title": "Hand",
-          "type": "string"
-        },
-        "item": {
-          "anyOf": [
-            {
-              "maxLength": 80,
-              "minLength": 1,
-              "pattern": "\\S",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Held item name; null means the hand is explicitly empty",
-          "title": "Item"
-        }
-      },
-      "required": [
-        "hand",
-        "item"
-      ],
-      "title": "HeldHand",
-      "type": "object"
-    },
     "Law": {
       "additionalProperties": false,
       "properties": {
@@ -728,46 +612,6 @@
         "power"
       ],
       "title": "Status",
-      "type": "object"
-    },
-    "WornItem": {
-      "additionalProperties": false,
-      "properties": {
-        "item": {
-          "description": "Visible item name; untrusted observation data",
-          "maxLength": 80,
-          "minLength": 1,
-          "pattern": "\\S",
-          "title": "Item",
-          "type": "string"
-        },
-        "slot": {
-          "enum": [
-            "head",
-            "mask",
-            "eyes",
-            "ears",
-            "neck",
-            "uniform",
-            "suit",
-            "back",
-            "belt",
-            "gloves",
-            "shoes",
-            "id",
-            "suit_storage",
-            "pocket",
-            "other"
-          ],
-          "title": "Slot",
-          "type": "string"
-        }
-      },
-      "required": [
-        "slot",
-        "item"
-      ],
-      "title": "WornItem",
       "type": "object"
     }
   },
