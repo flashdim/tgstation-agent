@@ -216,6 +216,14 @@ async def run_replay(
             measured.payload = payload
             if scripted:
                 provider.case = case
+            result_ok += sum(item.ok for item in payload.action_results)
+            result_failed += sum(not item.ok for item in payload.action_results)
+            for item in payload.action_results:
+                key = (item.response_tick_id, item.action_index)
+                if pending_results.get(key) == item.type:
+                    del pending_results[key]
+                else:
+                    unmatched_results += 1
             context = {}
             token = diagnostics.context.set(context)
             start = time.monotonic()
@@ -230,14 +238,6 @@ async def run_replay(
             result = context.get("summary_result", "missing")
             outcomes[result] += 1
             action_count += len(response.actions)
-            result_ok += sum(item.ok for item in payload.action_results)
-            result_failed += sum(not item.ok for item in payload.action_results)
-            for item in payload.action_results:
-                key = (item.response_tick_id, item.action_index)
-                if pending_results.get(key) == item.type:
-                    del pending_results[key]
-                else:
-                    unmatched_results += 1
             for index, action in enumerate(response.actions):
                 pending_results[(payload.tick_id, index)] = action.type
             properties["action_bound_failures"] += len(response.actions) > MAX_ACTIONS
