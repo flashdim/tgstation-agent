@@ -615,6 +615,82 @@
       "title": "Law",
       "type": "object"
     },
+    "PersonalityPreset": {
+      "additionalProperties": false,
+      "properties": {
+        "formality": {
+          "enum": [
+            "formal",
+            "casual",
+            "neutral"
+          ],
+          "title": "Formality",
+          "type": "string"
+        },
+        "humor": {
+          "enum": [
+            "none",
+            "light",
+            "dry"
+          ],
+          "title": "Humor",
+          "type": "string"
+        },
+        "id": {
+          "maxLength": 32,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "quirk": {
+          "enum": [
+            "plain-spoken",
+            "encouraging",
+            "observant",
+            "inquisitive",
+            "supportive",
+            "practical",
+            "reflective",
+            "understated"
+          ],
+          "title": "Quirk",
+          "type": "string"
+        },
+        "tone": {
+          "enum": [
+            "calm",
+            "warm",
+            "measured",
+            "curious",
+            "upbeat",
+            "steady",
+            "thoughtful",
+            "wry"
+          ],
+          "title": "Tone",
+          "type": "string"
+        },
+        "verbosity": {
+          "enum": [
+            "concise",
+            "balanced"
+          ],
+          "title": "Verbosity",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "tone",
+        "formality",
+        "verbosity",
+        "humor",
+        "quirk"
+      ],
+      "title": "PersonalityPreset",
+      "type": "object"
+    },
     "Snapshot": {
       "additionalProperties": false,
       "properties": {
@@ -770,6 +846,22 @@
       },
       "title": "Laws",
       "type": "array"
+    },
+    "personality_presets": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/PersonalityPreset"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Personality Presets"
     },
     "round_id": {
       "anyOf": [

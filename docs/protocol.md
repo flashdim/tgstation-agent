@@ -97,6 +97,7 @@ this file, the schemas, and the matching DM issues.
 | `camera.destinations` | 20 (`destinations_truncated: true` if cut) | both |
 | `laws[].text`, `events[].text`, action `message` fields | 500 chars each | both |
 | `station_name` | 80 Unicode code points | DM truncates; agent rejects longer values (`422`) |
+| `personality_presets` | 16 presets; preset IDs 1–32 ASCII letters, digits, `_` or `-` (first char alphanumeric); style traits use closed enums | agent |
 | Arrival ID | 1-64 ASCII letters, digits, `_` or `-` | agent |
 | Speech event ID | 1-64 ASCII letters, digits, `_` or `-` | agent |
 | Action result response tick ID | positive integer when present | agent |
@@ -129,6 +130,10 @@ answers. See the [failure-recovery behavior](../README.md#persistent-gemini-live
   "tick_id": 42,
   "round_id": "r1234",
   "station_name": "Example Station",
+  "personality_presets": [
+    {"id": "calm-advisor", "tone": "calm", "formality": "formal",
+     "verbosity": "concise", "humor": "none", "quirk": "plain-spoken"}
+  ],
   "laws": [{"kind": "inherent", "number": 1, "text": "You may not injure a human being."}],
   "status": {"name": "Ada", "health": 100, "max_health": 100, "power": "normal"},
   "camera": {"area": "Bridge", "camera_ref": "[0x2000123]", "x": 120, "y": 130, "z": 2,
@@ -178,6 +183,31 @@ Rules:
 - Rollout: deploy the agent accepting `station_name` before enabling a TG serializer that sends it.
   Existing TG clients can omit it indefinitely. An older agent rejects ticks containing the field;
   disable sending it before rolling the agent back. This additive optional field retains version `1`.
+- `personality_presets` is an optional, nullable list of 1–16 game-owned presets. Each preset has a
+  unique, case-sensitive `id` (1–32 ASCII characters matching `[A-Za-z0-9][A-Za-z0-9_-]*`) and
+  `tone`, `formality`, `verbosity`, `humor`, and `quirk` values from the closed vocabularies below.
+  TG sends the full ordered list on the first tick of a round, not every tick. The agent selects and
+  caches one preset when it first initializes that round's profile; later lists in that round are
+  ignored. Preset order is significant for deterministic selection. After `/reset`, the next tick's
+  list (if present) is used; after an agent restart, TG should send the list again on that round's
+  first tick. If it is absent, the built-in presets are used. A missing, `null`, or empty list uses
+  built-ins. Malformed presets, more than 16 entries, or duplicate IDs reject the whole tick with
+  `422` before processing; there is no partial-list fallback.
+  ```text
+  tone: calm, warm, measured, curious, upbeat, steady, thoughtful, wry
+  formality: formal, casual, neutral
+  verbosity: concise, balanced
+  humor: none, light, dry
+  quirk: plain-spoken, encouraging, observant, inquisitive, supportive, practical,
+         reflective, understated
+  ```
+  These closed values are style labels, not free text, instructions, laws, actions, or permissions.
+  The agent renders only the selected preset as JSON style guidance in the system prompt. Current
+  game-supplied laws and tool restrictions always take precedence. Presets are excluded from user
+  observations and are never interpreted as authority.
+  Rollout: deploy an agent that accepts this field before TG sends it. Existing clients may omit it.
+  An older agent rejects the field because unknown request fields are forbidden; stop sending it
+  before rolling the agent back. This additive optional field retains version `1`.
 - `events[].source`, `job` and `text` are crew-controlled and untrusted. The agent wraps and escapes them
   (`<crew_radio speaker="...">`); DM only strips BYOND markup and control characters.
 - `time` is world time in seconds. `tick_id` is monotonic within a round and echoed back.

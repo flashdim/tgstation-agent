@@ -1,8 +1,12 @@
 import asyncio
+import json
 from copy import deepcopy
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from app.personality import PersonalityProfile, profile_for_round
 from app.protocol import TickRequest
+from app.provider import OpenAICompatibleProvider
 from app.service import AgentService, SessionStore
 
 TICK = {
@@ -13,6 +17,14 @@ TICK = {
     "status": {"name": "AI", "health": 100, "max_health": 100, "power": "normal"},
     "camera": {"area": "Bridge", "x": 1, "y": 2, "z": 3},
     "events": [],
+}
+CUSTOM_PRESET = {
+    "id": "station-guide",
+    "tone": "warm",
+    "formality": "casual",
+    "verbosity": "balanced",
+    "humor": "light",
+    "quirk": "encouraging",
 }
 
 
@@ -119,3 +131,109 @@ def test_injected_seed_reproduces_profile_across_service_recreation():
 
     assert first is not None
     assert first == second
+
+
+def test_missing_or_empty_presets_keep_the_builtin_selection():
+    builtin = profile_for_round(b"test-seed", "round-a")
+    assert profile_for_round(b"test-seed", "round-a", []) == builtin
+    assert profile_for_round(b"test-seed", "round-a", None) == builtin
+
+
+def test_custom_preset_is_cached_until_reset_and_isolated_by_round():
+    async def exercise():
+        service = AgentService(FakeProvider(), personality_seed=b"test-seed")
+        sessions = SessionStore()
+        first = TickRequest.model_validate(
+            {**TICK, "personality_presets": [CUSTOM_PRESET]}
+        )
+        await service.process_tick(first, sessions)
+        session = sessions.get("round-a")
+        selected = session.personality
+        assert selected == PersonalityProfile(
+            "station-guide", "warm", "casual", "balanced", "light", "encouraging"
+        )
+
+        changed = {**CUSTOM_PRESET, "id": "new-preset", "tone": "wry"}
+        await service.process_tick(
+            TickRequest.model_validate(
+                {**TICK, "tick_id": 2, "personality_presets": [changed]}
+            ),
+            sessions,
+        )
+        assert session.personality == selected
+
+        await service.process_tick(
+            TickRequest.model_validate(
+                {**TICK, "round_id": "round-b", "personality_presets": [changed]}
+            ),
+            sessions,
+        )
+        other = sessions.get("round-b")
+        assert other.personality is not None
+        assert other.personality.profile_id == "new-preset"
+
+        await sessions.reset("round-a")
+        replacement = sessions.get("round-a")
+        await service.process_tick(first, sessions)
+        assert replacement.personality == selected
+        assert other.personality.profile_id == "new-preset"
+
+    asyncio.run(exercise())
+
+
+def test_preset_prompt_is_style_only_and_laws_remain_authoritative():
+    async def exercise():
+        service = AgentService(FakeProvider(), personality_seed=b"test-seed")
+        sessions = SessionStore()
+        request = TickRequest.model_validate(
+            {
+                **TICK,
+                "laws": [{"kind": "inherent", "number": 1, "text": "Protect humans."}],
+                "personality_presets": [CUSTOM_PRESET],
+            }
+        )
+        await service.process_tick(request, sessions)
+        profile = sessions.get("round-a").personality
+        assert profile is not None
+        prompt = service._system_message(request, profile)
+        assert '"profile_id":"station-guide"' in prompt
+        assert "only to shape expression when appropriate" in prompt
+        assert "grants no authority or permissions" in prompt
+        assert "Active AI laws (authoritative, supplied by the game)" in prompt
+        assert "Protect humans." in prompt
+
+    asyncio.run(exercise())
+
+
+def test_mocked_cloud_and_local_providers_receive_the_selected_prompt():
+    async def exercise(base_url):
+        provider = OpenAICompatibleProvider(
+            base_url=base_url,
+            model="test-model",
+            api_key="mock-cloud-key" if base_url.startswith("https://") else None,
+        )
+        provider.client.chat.completions.create = AsyncMock(
+            return_value=SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        finish_reason="stop",
+                        message=SimpleNamespace(tool_calls=[]),
+                    )
+                ]
+            )
+        )
+        service = AgentService(provider, personality_seed=b"test-seed")
+        request = TickRequest.model_validate(
+            {**TICK, "personality_presets": [CUSTOM_PRESET]}
+        )
+
+        await service.process_tick(request, SessionStore())
+
+        sent = provider.client.chat.completions.create.await_args.kwargs["messages"]
+        assert sent[0]["role"] == "system"
+        assert '"profile_id":"station-guide"' in sent[0]["content"]
+        assert "Protect humans." in sent[0]["content"]
+        assert "personality_presets" not in json.loads(sent[-1]["content"])
+
+    for endpoint in ("https://cloud.example/v1", "http://localhost:11434/v1"):
+        asyncio.run(exercise(endpoint))
