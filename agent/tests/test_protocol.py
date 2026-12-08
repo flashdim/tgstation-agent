@@ -321,3 +321,48 @@ def test_action_result_schema_lists_only_documented_reasons():
 def test_committed_schemas_are_current():
     for fname, text in render().items():
         assert (OUT / fname).read_text() == text, "run: python -m app.export_schema"
+
+
+CREW = {"ref": "r1", "kind": "crew", "name": "Unknown", "x": 1, "y": 2}
+
+
+def _entity(**extra):
+    return TickRequest.model_validate({**REQ, "snapshot": {"entities": [{**CREW, **extra}]}})
+
+
+def test_crew_appearance_and_held_are_optional_and_explicit_about_empty_hands():
+    legacy = _entity().snapshot.entities[0]
+    assert legacy.appearance is None and legacy.held is None
+    entity = _entity(
+        appearance={
+            "visible_name": "Unknown",
+            "face_obscured": True,
+            "worn": [{"slot": "mask", "item": "gas mask"}, {"slot": "pocket", "item": "pen"},
+                     {"slot": "pocket", "item": "id"}],
+        },
+        held=[{"hand": "left", "item": "toolbox"}, {"hand": "right", "item": None}],
+    ).snapshot.entities[0]
+    assert entity.appearance.face_obscured is True
+    assert entity.held[1].item is None
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"held": [{"hand": "left", "item": "a"}, {"hand": "left", "item": None}]},
+        {"held": [{"hand": "left"}, {"hand": "right"}, {"hand": "left"}]},
+        {"held": [{"hand": "left", "item": "x" * 81}]},
+        {"held": [{"hand": "left", "item": "  "}]},
+        {"held": [{"hand": "middle", "item": "a"}]},
+        {"appearance": {"visible_name": "x" * 81}},
+        {"appearance": {"worn": [{"slot": "head", "item": "a"}, {"slot": "head", "item": "b"}]}},
+        {"appearance": {"worn": [{"slot": "tail", "item": "a"}]}},
+        {"appearance": {"worn": [{"slot": "other", "item": "a"}] * 17}},
+        {"appearance": {"extra": 1}},
+        {"kind": "airlock", "held": []},
+        {"kind": "alarm", "appearance": {}},
+    ],
+)
+def test_invalid_crew_appearance_or_held_is_rejected(extra):
+    with pytest.raises(ValidationError):
+        _entity(**extra)
