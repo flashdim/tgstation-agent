@@ -58,9 +58,6 @@ def test_scenario_validation_seed_and_truncation():
 
 def test_unexpected_failure_is_incomplete_and_does_not_expose_error_text():
     class BrokenProvider:
-        def request_fits(self, messages):
-            return True
-
         async def generate(self, messages):
             raise RuntimeError("private upstream error")
 

@@ -160,7 +160,8 @@ class MeasuredSession:
         self.provider = provider
 
     def request_fits(self, messages):
-        return self.provider.request_fits(messages)
+        fits = getattr(self.provider, "request_fits", None)
+        return fits(messages) if fits else True
 
     async def generate(self, messages):
         measure = self.measurement
