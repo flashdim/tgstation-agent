@@ -545,9 +545,9 @@ class AgentService:
                 destination[key] = html.escape(destination[key], quote=True)
         if observations["snapshot"] is not None:
             for entity in observations["snapshot"]["entities"]:
-                for key in ("name", "job"):
-                    if entity[key] is not None:
-                        entity[key] = html.escape(entity[key], quote=True)
+                entity["name"] = html.escape(entity["name"], quote=True)
+                if entity["job"] is not None:
+                    entity["job"] = html.escape(entity["job"], quote=True)
                 entity["state"] = [html.escape(state, quote=True) for state in entity["state"]]
         for result in observations["action_results"]:
             result["type"] = html.escape(result["type"], quote=True)

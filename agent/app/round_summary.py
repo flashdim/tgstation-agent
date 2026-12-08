@@ -26,7 +26,9 @@ async def merge_summary(previous: str, observations: list[str]) -> str:
                     "type": event["type"],
                     "text": html.escape(
                         html.unescape(
-                            event.get("text", "").partition(">")[2].rpartition("</")[0]
+                            event.get("text", "")
+                            .partition(">")[2]
+                            .rpartition("</untrusted_event>")[0]
                         )[:256],
                         quote=True,
                     ),
