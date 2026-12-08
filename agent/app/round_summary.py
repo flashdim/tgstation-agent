@@ -24,7 +24,14 @@ async def merge_summary(previous: str, observations: list[str]) -> str:
             "events": [
                 {
                     "type": event["type"],
-                    "text": html.escape(event.get("text", "")[:256], quote=True),
+                    "text": html.escape(
+                        html.unescape(
+                            event.get("text", "")
+                            .partition(">")[2]
+                            .rpartition("</untrusted_event>")[0]
+                        )[:256],
+                        quote=True,
+                    ),
                 }
                 for event in data["events"]
                 if event["type"] in {"alert", "system"}
