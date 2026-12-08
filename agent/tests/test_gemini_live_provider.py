@@ -124,6 +124,15 @@ def test_live_sends_input_and_returns_validated_actions(monkeypatch, capsys):
     assert "secret" not in output
 
 
+def test_live_accepts_internal_introduction_intent(monkeypatch):
+    intent = {"type": "introduce_arrival", "arrival_id": "arrival_1", "message": "Hello"}
+    session = FakeSession([tool_response(call("introduce_arrival", intent))])
+    install_client(monkeypatch, [session])
+    provider = GeminiLiveProvider(api_key="test-key")
+    actions = asyncio.run(provider.generate(MESSAGES))
+    assert [action.model_dump() for action in actions] == [intent]
+
+
 def test_live_receive_timeout_reports_cancelled_phase(monkeypatch, capsys):
     monkeypatch.setenv("LLM_DIAGNOSTICS", "summary")
 
