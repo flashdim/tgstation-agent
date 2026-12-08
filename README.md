@@ -93,6 +93,7 @@ See [docs/protocol.md](docs/protocol.md) for the wire protocol and `docs/schema/
 | `LLM_OUTPUT_TOKENS` | Positive reserved output tokens, less than context budget, default `1024` |
 | `LLM_LIVE_COMPRESSION_TRIGGER_TOKENS` | Live sliding-window trigger; defaults to half of `LLM_CONTEXT_TOKENS` |
 | `LLM_LIVE_COMPRESSION_TARGET_TOKENS` | Live sliding-window target; defaults to half of the trigger |
+| `LLM_ROUND_SUMMARY` | Local extractive older-context summary: `on` (default), or `off`, `false`, or `0` to disable |
 | `LLM_REPEAT_GUARD` | Acknowledged quiet-tick radio and State Laws repeat guard: `on` (default), or `off`, `false`, or `0` to disable; see [evaluation](docs/evaluation-repeat-replies.md) |
 | `LLM_UNCHANGED_TICK_GUARD` | Suppress new actions on settled unchanged ticks: `on` (default), or `off`, `false`, or `0` to disable; see [evaluation](docs/evaluation-repeat-replies.md) |
 | `LLM_DIAGNOSTICS` | `summary` (default when unset); `on`, `true`, or `1` adds detailed diagnostics; `off`, `false`, or `0` disables application diagnostics |
@@ -119,7 +120,8 @@ audio, hidden instructions, or arbitrary tokenizers. Operators must allow furthe
 validate against their provider/model; provider-side context errors can still occur.
 
 For OpenAI-compatible requests, oldest complete user/assistant pairs are removed first until the request fits. The
-existing 12-turn cap still applies; no rolling summary is used. Current laws and observation are
+existing 12-turn cap still applies. An optional older-context summary is omitted before any raw
+history is evicted if it does not fit. Current laws and observation are
 never truncated. If even those and the tools do not fit, no generation is sent and the tick
 returns the existing empty-action failure response; a warning and `context_budget_exceeded`
 diagnostic identify the failure. Successful evictions emit `context.eviction` with
@@ -127,6 +129,48 @@ diagnostic identify the failure. Successful evictions emit `context.eviction` wi
 can be retried. Sessions and their histories remain isolated by round and are cleared by `/reset`
 or restart. Persistent Live has a separate retained-context reservation described below; server-side
 compression does not replace these request and output limits.
+
+### Older-context summaries
+
+By default, successful ticks schedule a local, asynchronous **extractive**, not model-generated,
+summary of successfully committed user observations as complete history pairs are evicted by the
+12-turn cap or request budget. It records tick ID, camera area, AI health and power, and up to four
+alert/system event texts per observation. Crew radio/speech, player and entity names, action
+proposals, action results, pending failed events, and laws are not selected. Alert/system text and
+area can nevertheless contain sensitive or player-controlled information: do not assume the summary
+is anonymized. Event text and area are length-limited and escaped, and the entire summary is escaped
+again in the current user observation under `older_untrusted_summary`. It is never a system message,
+law, instruction, verified action result, or current state. Entries carry tick provenance, may be
+stale, contradictory, incomplete or incorrect, and are not fact-checked; current perception and
+the complete latest game-supplied laws take precedence. Delimiters and prompt wording are not a
+security boundary: game-side validation remains essential.
+
+The summary is a FIFO list of complete records capped at 2,048 ASCII-serialized bytes, dropping
+oldest records first. Each job reads at most 16,384 bytes of evicted observations; oversize inputs
+are skipped rather than partially parsed. At most one job per round runs, with no pending queue:
+evictions while it is busy are skipped, not retried. Jobs yield to the event loop, have a one-second
+deadline, and cannot delay tick generation by awaiting a summarizer or provider. This extraction
+uses no extra model calls, credentials, network requests, or provider retries, for either the default
+cloud or optional local provider. Sending the bounded summary in later requests can still increase
+provider tokens, cost and Live retained context; request budgeting includes its actual serialized
+representation, and omits it before evicting raw turns. It is not guaranteed to preserve every event
+or to capture observations from an individual input over the job limit.
+
+Summary failures, invalid results, timeouts, input-budget skips, busy skips and budget omissions
+leave ticks operational without claiming a successful update; the last valid summary is retained
+unless reset or disabled. Metadata-only `round_summary.updated`, `round_summary.failed`,
+`round_summary.skipped`, and `round_summary.omitted` diagnostics expose outcomes without logging
+summary content. For safe inspection, use those diagnostics in the default `LLM_DIAGNOSTICS=summary`
+mode; detailed diagnostics and traffic reports can contain summary and other player data even after
+redaction, so restrict access and retention and do not share them. No summary-inspection endpoint or
+durable storage is provided.
+
+Set `LLM_ROUND_SUMMARY=off` before startup to disable collection and injection. If changed in a
+running process, the next tick for each round clears its local summary and invalidates its job.
+Targeted `/reset` clears that round; global `/reset` and shutdown clear all rounds, cancel jobs and
+reject late results, including when a round ID is reused. Restart loses all local summaries. Reset
+cannot erase content already sent to a provider, its logs, or provider-managed Live context; provider
+retention policies still apply. In-flight inputs may remain in memory until cancellation finishes.
 
 ### Persistent Gemini Live sessions
 
@@ -165,7 +209,8 @@ Require `0 < target < trigger < context - output`. The request estimate includes
 laws and input, output reservation, and a full trigger-sized reservation for provider-managed context.
 An oversized current request fails closed, without truncating laws or observation. Compression is a
 provider-managed sliding window, not a semantic summary or a guarantee that particular observations
-survive. It does not make old laws or crew content authoritative. No asynchronous summaries are required.
+survive. It does not make old laws or crew content authoritative. The separate local summary above
+is included in the current observation, including after a cold Live rotation.
 Reported prompt/output usage informs the retained-context safety estimate. When usage is unavailable,
 the estimate grows conservatively from serialized input, reserved output and tool replies; it does not
 assume compression saved anything. Reaching the remaining context safety cap causes a cold rotation,
@@ -199,7 +244,7 @@ Where Live supplies usage metadata, numeric per-turn counts are reported; missin
 not zero. Persistent connections avoid repeated transmission, but retained context can still be
 reprocessed and billed each turn. No TPM, token-rate or cost savings are established by this change,
 and a per-request context limit does not enforce time-based quotas. Comprehensive telemetry remains
-tracked in #67, asynchronous summaries in #68, and long-round replay/benchmarks in #65/#64.
+tracked in #67, and long-round replay/benchmarks in #65/#64.
 
 References: [Live session management](https://ai.google.dev/gemini-api/docs/live-api/session-management),
 [Live best practices](https://ai.google.dev/gemini-api/docs/live-api/best-practices).
