@@ -234,7 +234,10 @@ def test_untrusted_observations_and_history_across_law_changes(kind, install_sdk
     assert observation["snapshot"]["entities"][0]["job"] == escaped
     assert observation["events"][0]["ref"] == "ref<3>"
     assert observation["events"][0]["source"] == escaped
+    assert observation["events"][0]["job"] == escaped
+    assert observation["events"][0]["channel"] == escaped
     assert escaped in observation["events"][0]["text"]
+    assert "\x01" not in history[0]["content"] and "\\u0001" in history[0]["content"]
     assert observation["action_results"][0]["type"] == escaped
     if kind == "live":
         systems = [config["system_instruction"] for config in sdk.configs]
