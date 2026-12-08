@@ -1,0 +1,66 @@
+import asyncio
+
+import pytest
+from pydantic import ValidationError
+
+from app.replay import Scenario, run_replay, synthetic_tick
+
+
+@pytest.fixture(autouse=True)
+def quiet_diagnostics(monkeypatch):
+    monkeypatch.setenv("LLM_DIAGNOSTICS", "off")
+    monkeypatch.setenv("LLM_ROUND_SUMMARY", "off")
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_seeded_replay_is_reproducible_and_distinguishes_outcomes(live):
+    async def exercise():
+        scenario = Scenario(seed=23, ticks=20)
+        first = await run_replay(scenario, mock_live=live)
+        second = await run_replay(scenario, mock_live=live)
+        first.pop("latency_ms")
+        second.pop("latency_ms")
+        assert first == second
+        assert first["outcomes"]["quiet"] > 0
+        assert first["outcomes"]["provider_error"] == 2
+        assert first["injected_outcomes"] == {
+            "malformed_rejected": 1, "provider_failure_observed": 1
+        }
+        assert first["proposed_actions"] == 3
+        assert first["observed_results"] == {"ok": 1, "failed": 1}
+        assert first["properties"]["law_checks"] == 20
+        assert first["properties"]["injection_checks"] == 1
+        assert all(value == 0 for key, value in first["properties"].items()
+                   if key.endswith(("failures", "accepted")))
+        assert first["missing_outcomes"] == first["incomplete"] == first["skipped"] == 0
+        assert 0 < first["request"]["max_history_pairs"] <= 12
+
+    asyncio.run(exercise())
+
+
+def test_scenario_validation_seed_and_truncation():
+    with pytest.raises(ValidationError):
+        Scenario(version=2)
+    with pytest.raises(ValidationError):
+        Scenario(ticks=5401)
+    first, _ = synthetic_tick(3, Scenario(seed=1))
+    again, _ = synthetic_tick(3, Scenario(seed=1))
+    other, _ = synthetic_tick(3, Scenario(seed=2))
+    assert first == again
+    assert first != other
+    result = asyncio.run(run_replay(Scenario(ticks=20), max_ticks=3))
+    assert result["skipped"] == 17
+    assert result["incomplete"] == 1
+    assert result["missing_outcomes"] == 0
+    assert result["properties"]["injection_checks"] == 0
+
+
+def test_ninety_minute_round_at_default_cadence():
+    scenario = Scenario()
+    report = asyncio.run(run_replay(scenario))
+    assert scenario.ticks * scenario.cadence_seconds == 90 * 60
+    assert report["executed"] == 5400
+    assert report["cases"]["quiet"] == 5388
+    assert report["incomplete"] == report["missing_outcomes"] == 0
+    assert report["request"]["max_history_pairs"] == 12
+    assert report["properties"]["reset_failures"] == 0
