@@ -12,6 +12,7 @@ from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 
 from app import diagnostics
+from app.greetings import INTRODUCTION_POLICY, Greetings
 from app.ledger import ResponseLedger
 from app.personality import PersonalityProfile, profile_for_round
 from app.protocol import (
@@ -70,6 +71,7 @@ class RoundSession:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     personality: PersonalityProfile | None = None
     ledger: ResponseLedger = field(default_factory=ResponseLedger)
+    greetings: Greetings = field(default_factory=Greetings)
     ticks: OrderedDict[int, CachedTick] = field(default_factory=OrderedDict)
     in_flight: dict[int, InFlightTick] = field(default_factory=dict)
     last_processed_tick_id: int = 0
@@ -228,7 +230,12 @@ class AgentService:
 
                 if cached is None or session.ledger.last_tick != payload.tick_id:
                     session.ledger.begin(payload)
-                system_message = self._system_message(payload, session.personality)
+                session.greetings.observe(payload, not session.ledger.correlation_unsafe)
+                greeting_contact = session.greetings.candidate(payload)
+                greeting = session.greetings.observation(greeting_contact)
+                system_message = self._system_message(
+                    payload, session.personality, bool(session.greetings.seen)
+                )
                 pending_events = OrderedDict(
                     (tick_id, session.pending_events[tick_id])
                     for tick_id in sorted(session.pending_events)
@@ -236,7 +243,7 @@ class AgentService:
                 )
                 communications = session.ledger.summary()
                 user_message = self._user_message(
-                    payload, communications, pending_events
+                    payload, communications, pending_events, greeting
                 )
                 messages = [{"role": "system", "content": system_message}, *session.messages]
                 messages.append({"role": "user", "content": user_message})
@@ -278,7 +285,7 @@ class AgentService:
                         while not fits(messages) and communications:
                             communications.pop(0)
                             messages[-1]["content"] = self._user_message(
-                                payload, communications, pending_events
+                                payload, communications, pending_events, greeting
                             )
                         dropped = 0
                         dropped_ticks = []
@@ -287,7 +294,7 @@ class AgentService:
                             dropped_ticks.append(tick_id)
                             dropped += len(events)
                             messages[-1]["content"] = self._user_message(
-                                payload, communications, pending_events
+                                payload, communications, pending_events, greeting
                             )
                         if not fits(messages):
                             raise ContextBudgetError("current request exceeds context budget")
@@ -346,6 +353,7 @@ class AgentService:
 
                 if session.closed:
                     return TickResponse(version=payload.version, tick_id=payload.tick_id, actions=[])
+                actions, introduction = session.greetings.prepare(greeting_contact, actions)
                 snapshot_refs = {
                     entity.ref for entity in payload.snapshot.entities
                 } if payload.snapshot is not None else set()
@@ -369,12 +377,17 @@ class AgentService:
                     actions,
                     os.getenv("LLM_REPEAT_GUARD", "on").lower() not in {"off", "false", "0"},
                 )
-                actions = session.ledger.filter_unchanged_actions(
-                    actions,
+                unchanged_allowed = session.ledger.filter_unchanged_actions(
+                    [action for action in actions if action is not introduction],
                     os.getenv("LLM_UNCHANGED_TICK_GUARD", "on").lower()
                     not in {"off", "false", "0"},
                 )
+                actions = [
+                    action for action in actions
+                    if action is introduction or action in unchanged_allowed
+                ]
                 if outcome == "success":
+                    session.greetings.record(payload, greeting_contact, introduction, actions)
                     session.ledger.finish_tick(actions)
                     if any(action.type == "jump_to_camera" for action in actions):
                         session.ledger.record_jump_dispatch(bool(pending_events))
@@ -546,6 +559,7 @@ class AgentService:
         payload: TickRequest,
         communications: list[dict] | None = None,
         pending_events: dict[int, list[Event]] | None = None,
+        greeting: dict | None = None,
     ) -> str:
         observations = payload.model_dump(exclude={"laws"})
         if communications is not None:
@@ -576,6 +590,9 @@ class AgentService:
                 if len(examine_text) > MAX_EXAMINE_PROMPT_TEXT:
                     result["examine_text"] += "[truncated]"
         observations["events"] = self._event_observations(payload.events)
+        observations.pop("arrival_contacts")
+        if greeting is not None:
+            observations["pending_introduction"] = greeting
         if pending_events:
             observations["pending_events"] = [
                 {"tick_id": tick_id, "events": self._event_observations(events)}
@@ -607,7 +624,9 @@ class AgentService:
             )
         return observations
 
-    def _system_message(self, payload: TickRequest, personality: PersonalityProfile) -> str:
+    def _system_message(
+        self, payload: TickRequest, personality: PersonalityProfile, introductions: bool = False
+    ) -> str:
         laws = json.dumps(
             [law.model_dump(mode="json") for law in payload.laws],
             ensure_ascii=True,
@@ -694,5 +713,6 @@ class AgentService:
             "compatible traits. You may remain silent when no action is needed; avoid unsolicited "
             "radio spam or repeated catchphrases just to express personality. "
             "In emergencies prioritize clear, concise, actionable communication.\n\n"
+            f"{INTRODUCTION_POLICY if introductions else ''}"
             f"Active AI laws (authoritative, supplied by the game): {laws}"
         )

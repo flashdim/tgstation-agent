@@ -1,4 +1,4 @@
-"""Opt-in synthetic comparison of Gemini chat completions and the Gemini Live API."""
+"""Opt-in synthetic probe of the Gemini Live API."""
 
 import asyncio
 import json
@@ -382,16 +382,16 @@ def test_comparison_requires_credential_safe_gemini_https_endpoint(base_url, exp
 )
 def test_gemini_live_api_comparison(monkeypatch, capsys):
     api_key = os.getenv("LLM_API_KEY")
-    live_model = os.getenv("GEMINI_LIVE_MODEL")
+    live_models = [
+        m.strip() for m in os.getenv("GEMINI_LIVE_MODELS", "").split(",") if m.strip()
+    ]
     assert api_key, "LLM_API_KEY must be configured"
-    assert live_model, "GEMINI_LIVE_MODEL must identify an available Live API model"
+    assert live_models, "GEMINI_LIVE_MODELS must list available Live API models"
 
     base_url = os.getenv("LLM_BASE_URL", DEFAULT_BASE_URL)
     if not _is_gemini_https_endpoint(base_url):
         pytest.fail("The comparison requires the credential-free Gemini Developer API HTTPS URL")
 
-    chat_model = os.getenv("TGAGENT_COMPARE_CHAT_MODEL")
-    assert chat_model, "TGAGENT_COMPARE_CHAT_MODEL must identify an available chat model"
     timeout = duration_from_environment("LLM_TIMEOUT_SECONDS", 9.0)
     deadline = duration_from_environment("LLM_DEADLINE_SECONDS", 10.0)
     assert timeout < deadline, "LLM_TIMEOUT_SECONDS must be shorter than LLM_DEADLINE_SECONDS"
@@ -401,7 +401,7 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
     monkeypatch.setenv("LLM_DIAGNOSTICS", "off")
     provider = _ComparisonProvider(
         base_url=base_url,
-        model=chat_model,
+        model=live_models[0],
         api_key=api_key,
         timeout_seconds=timeout,
         fallback_model=None,
@@ -440,10 +440,7 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
         try:
             async with _live_client(api_key).aio as live_client:
                 for attempt in range(1, repeats + 1):
-                    for provider_name, model in (
-                        ("chat_completions", chat_model),
-                        ("live_api", live_model),
-                    ):
+                    for model in live_models:
                         started = time.monotonic()
                         outcome = "success"
                         action_count = 0
@@ -454,35 +451,30 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
                         connect_ms = None
                         transcription = ""
                         try:
-                            if provider_name == "chat_completions":
-                                provider.last_error_status = None
-                                async with asyncio.timeout(timeout):
-                                    actions = await provider.generate(messages)
-                            else:
-                                async with asyncio.timeout(timeout):
-                                    async with live_client.live.connect(
-                                        model=live_model,
-                                        config=_live_config(messages[0]["content"]),
-                                    ) as session:
-                                        connect_ms = round(
-                                            (time.monotonic() - started) * 1000, 2
-                                        )
-                                        await session.send_client_content(
-                                            turns={
-                                                "role": "user",
-                                                "parts": [{"text": messages[1]["content"]}],
-                                            },
-                                            turn_complete=True,
-                                        )
-                                        calls, transcription = await _read_live_response(
-                                            session,
-                                            extra_chars=12 * max(
-                                                len(api_key),
-                                                len(os.getenv("AGENT_TOKEN", "")),
-                                                len(os.getenv("LLM_API_KEY", "")),
-                                            ),
-                                        )
-                                        actions = _validated_live_actions(calls)
+                            async with asyncio.timeout(timeout):
+                                async with live_client.live.connect(
+                                    model=model,
+                                    config=_live_config(messages[0]["content"]),
+                                ) as session:
+                                    connect_ms = round(
+                                        (time.monotonic() - started) * 1000, 2
+                                    )
+                                    await session.send_client_content(
+                                        turns={
+                                            "role": "user",
+                                            "parts": [{"text": messages[1]["content"]}],
+                                        },
+                                        turn_complete=True,
+                                    )
+                                    calls, transcription = await _read_live_response(
+                                        session,
+                                        extra_chars=12 * max(
+                                            len(api_key),
+                                            len(os.getenv("AGENT_TOKEN", "")),
+                                            len(os.getenv("LLM_API_KEY", "")),
+                                        ),
+                                    )
+                                    actions = _validated_live_actions(calls)
                             action_count = len(actions)
                             if not actions:
                                 outcome = (
@@ -500,17 +492,13 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
                         ) as exc:
                             outcome = "error"
                             error_type = type(exc).__name__
-                            status_code = (
-                                provider.last_error_status
-                                if provider_name == "chat_completions"
-                                else _status_code(exc)
-                            )
+                            status_code = _status_code(exc)
                             close_code = _websocket_close_code(exc)
                             error_field = _websocket_error_field(exc, (api_key,))
 
                         result = {
                             "attempt": attempt,
-                            "provider": provider_name,
+                            "provider": "live_api",
                             "model": model,
                             "outcome": outcome,
                             "elapsed_ms": round((time.monotonic() - started) * 1000, 2),
@@ -534,7 +522,7 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
             result = {
                 "attempt": "setup",
                 "provider": "live_api",
-                "model": live_model,
+                "model": ",".join(live_models),
                 "outcome": "error",
                 "error_type": type(exc).__name__,
                 "validated_actions": 0,

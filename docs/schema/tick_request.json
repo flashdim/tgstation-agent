@@ -101,6 +101,71 @@
       "title": "ActionResult",
       "type": "object"
     },
+    "ArrivalContact": {
+      "additionalProperties": false,
+      "properties": {
+        "arrival_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "title": "Arrival Id",
+          "type": "string"
+        },
+        "destination": {
+          "anyOf": [
+            {
+              "maxLength": 80,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Destination"
+        },
+        "duties": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Duties"
+        },
+        "route": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Route"
+        },
+        "target_ref": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Target Ref",
+          "type": "string"
+        }
+      },
+      "required": [
+        "arrival_id",
+        "target_ref"
+      ],
+      "title": "ArrivalContact",
+      "type": "object"
+    },
     "Camera": {
       "additionalProperties": false,
       "properties": {
@@ -619,22 +684,36 @@
   "allOf": [
     {
       "if": {
-        "properties": {
-          "events": {
-            "contains": {
-              "properties": {
-                "type": {
-                  "const": "human_arrival"
+        "anyOf": [
+          {
+            "properties": {
+              "events": {
+                "contains": {
+                  "properties": {
+                    "type": {
+                      "const": "human_arrival"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ]
                 }
-              },
-              "required": [
-                "type"
-              ]
-            }
+              }
+            },
+            "required": [
+              "events"
+            ]
+          },
+          {
+            "properties": {
+              "arrival_contacts": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "arrival_contacts"
+            ]
           }
-        },
-        "required": [
-          "events"
         ]
       },
       "then": {
@@ -658,6 +737,14 @@
         "$ref": "#/$defs/ActionResult"
       },
       "title": "Action Results",
+      "type": "array"
+    },
+    "arrival_contacts": {
+      "items": {
+        "$ref": "#/$defs/ArrivalContact"
+      },
+      "maxItems": 50,
+      "title": "Arrival Contacts",
       "type": "array"
     },
     "camera": {

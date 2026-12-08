@@ -551,20 +551,19 @@ do not establish in-game readiness or replace #65/#64 replay/benchmark evidence.
 
 ### Optional Gemini Live API comparison
 
-To make a small descriptive comparison, install the development requirements, set a Gemini API key,
-choose an accessible chat-completions model separately from an accessible Live model, and run:
+To make a small descriptive probe, install the development requirements, set a Gemini API key,
+list accessible Live models (comma-separated), and run:
 
 ```bash
 cd agent
 # Set LLM_API_KEY securely in the shell; do not put the key in this file or shell history.
 export LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
-export TGAGENT_COMPARE_CHAT_MODEL=gemini-3.5-flash-lite
-export GEMINI_LIVE_MODEL=gemini-4-live
+export GEMINI_LIVE_MODELS=gemini-4-live,gemini-3.8-live
 export TGAGENT_LIVE_COMPARE=1
 pytest -q -s tests/test_live_api_comparison.py
 ```
 
-The probe sends three synthetic radio-action requests to each API by default (set
+The probe sends three synthetic radio-action requests to each listed Live model by default (set
 `TGAGENT_COMPARE_REPEATS` from 1 to 5 to change this). It prints only each model name, elapsed
 milliseconds, outcome, error type, HTTP status when available, and count of protocol-validated
 actions, plus a WebSocket close code and a bounded, sanitized output transcription when available.
@@ -580,22 +579,19 @@ original action models. It collects
 transcription until the response turn completes or a tool call arrives; a tool call ends that attempt,
 so any later transcription is not collected. A transcription-only response is reported separately
 and fails the tool-call comparison: text is not a validated game action.
-`LLM_TIMEOUT_SECONDS` bounds each request and must remain shorter than `LLM_DEADLINE_SECONDS`. The chat
-side uses only the primary model, with no fallback or SDK retries. Normal unit tests skip the
+`LLM_TIMEOUT_SECONDS` bounds each request and must remain shorter than `LLM_DEADLINE_SECONDS`. Normal unit tests skip the
 comparison unless explicitly enabled.
 
 The **LLM integration probes** workflow also includes a non-blocking `live-comparison` cloud matrix
 entry on matching pull requests and manual runs. It requires the `GEMINI_API_KEY` Actions secret,
 uses 10s/11s budgets, and skips if the secret is unavailable (including fork PRs without access to
-secrets). It directly compares the separate chat and Live APIs, not the production Live adapter.
+secrets). It probes the Live API directly, not the production Live adapter; chat completions are not compared.
 Check each entry's step result and job summary for success, failure, or skip;
 the overall workflow may succeed even if a cloud probe fails. Each production Live model probe sends
 up to six requests; the comparison sends up to six more. These can consume provider quota.
 
-This is not a controlled comparison of API transport: the Live and chat models are different, so
-model capability and service behavior are confounders. It does not measure cost, sustained load,
-long history, DM/game behavior, or production reliability. Compare repeated outcomes and latency,
-not one successful action, and do not treat it as evidence that Live will remedy a chat 503.
+It does not measure cost, sustained load, long history, DM/game behavior, or production reliability.
+Compare repeated outcomes and latency, not one successful action.
 
 ## Security
 

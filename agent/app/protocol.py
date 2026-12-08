@@ -230,6 +230,14 @@ class Snapshot(_Model):
     truncated: bool = False
 
 
+class ArrivalContact(_Model):
+    arrival_id: ArrivalId
+    target_ref: Ref
+    duties: Text | None = None
+    destination: ArrivalLabel | None = None
+    route: Text | None = None
+
+
 class TickRequest(_Model):
     model_config = ConfigDict(
         extra="forbid",
@@ -237,15 +245,23 @@ class TickRequest(_Model):
             "allOf": [
                 {
                     "if": {
-                        "properties": {
-                            "events": {
-                                "contains": {
-                                    "properties": {"type": {"const": "human_arrival"}},
-                                    "required": ["type"],
-                                }
-                            }
-                        },
-                        "required": ["events"],
+                        "anyOf": [
+                            {
+                                "properties": {
+                                    "events": {
+                                        "contains": {
+                                            "properties": {"type": {"const": "human_arrival"}},
+                                            "required": ["type"],
+                                        }
+                                    }
+                                },
+                                "required": ["events"],
+                            },
+                            {
+                                "properties": {"arrival_contacts": {"minItems": 1}},
+                                "required": ["arrival_contacts"],
+                            },
+                        ]
                     },
                     "then": {
                         "required": ["round_id"],
@@ -269,14 +285,15 @@ class TickRequest(_Model):
     action_results: list[ActionResult] = Field(
         default_factory=list, description="Outcomes of the previous response's actions"
     )
+    arrival_contacts: list[ArrivalContact] = Field(default_factory=list, max_length=MAX_EVENTS)
     snapshot: Snapshot | None = None
 
     @model_validator(mode="after")
     def validate_arrival_round(self) -> Self:
-        if any(event.type == "human_arrival" for event in self.events) and (
+        if (self.arrival_contacts or any(event.type == "human_arrival" for event in self.events)) and (
             self.round_id is None or not self.round_id.strip()
         ):
-            raise ValueError("round_id is required when events include human_arrival")
+            raise ValueError("round_id is required for human_arrival or arrival_contacts")
         return self
 
 

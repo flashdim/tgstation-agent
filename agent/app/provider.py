@@ -7,23 +7,31 @@ import math
 import os
 import time
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Annotated, Protocol
 
 from google import genai
 from google.genai.errors import APIError as GeminiAPIError
 from openai import APIError, APITimeoutError, AsyncOpenAI, RateLimitError
 from openai.types.chat import ChatCompletion
-from pydantic import TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from websockets.exceptions import InvalidStatus
 
 from app import diagnostics
-from app.protocol import MAX_ACTIONS, Action, TickResponse
+from app.greetings import IntroduceArrival
+from app.protocol import MAX_ACTIONS, Action
 
 if TYPE_CHECKING:
     from app.live_session import GeminiLiveSession
 
 logger = logging.getLogger(__name__)
-_ACTION_ADAPTER = TypeAdapter(Action)
+ToolAction = Annotated[Action | IntroduceArrival, Field(discriminator="type")]
+_ACTION_ADAPTER = TypeAdapter(ToolAction)
+
+
+class _ToolResponse(BaseModel):
+    actions: list[ToolAction] = Field(max_length=MAX_ACTIONS)
+
+
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 DEFAULT_MODEL = "gemini-4-live"
 DEFAULT_FALLBACK_MODEL = "gemini-3.8-live"
@@ -108,7 +116,7 @@ def duration_from_environment(name: str, default: float) -> float:
 
 
 class ActionProvider(Protocol):
-    async def generate(self, messages: list[dict[str, str]]) -> list[Action]: ...
+    async def generate(self, messages: list[dict[str, str]]) -> list[ToolAction]: ...
 
 
 def _function_tools() -> list[dict[str, object]]:
@@ -144,6 +152,12 @@ def _function_tools() -> list[dict[str, object]]:
                 "Speak to crew over an available, authorized radio channel, including ordinary "
                 "conversation and answers to questions. Native model text/audio is not delivered "
                 "to the game; use this tool for radio replies."
+            )
+        elif action_type == "introduce_arrival":
+            description = (
+                "Introduce the latest pending_introduction.candidate privately by arrival_id "
+                "when laws allow. The service resolves its current authorized PDA contact. "
+                "Use only supplied current job guidance."
             )
         tools.append(
             {
@@ -209,17 +223,17 @@ def _status_code(exc: Exception) -> int | None:
     return value if type(value) is int and 100 <= value <= 599 else None
 
 
-def _validated_live_actions(calls: list) -> list[Action]:
+def _validated_live_actions(calls: list) -> list[ToolAction]:
     if len(calls) > MAX_ACTIONS:
         raise ProviderError("Live API returned more actions than the protocol allows")
-    actions: list[Action] = []
+    actions: list[ToolAction] = []
     try:
         for call in calls:
             action = _ACTION_ADAPTER.validate_python(call.args)
             if action.type != call.name:
                 raise ProviderError("Live tool name does not match action type")
             actions.append(action)
-        TickResponse(version=1, tick_id=1, actions=actions)
+        _ToolResponse(actions=actions)
     except (ValidationError, AttributeError, TypeError):
         raise ProviderError("Live API returned invalid tool arguments") from None
     return actions
@@ -240,7 +254,7 @@ def _has_native_output(event) -> bool:
     )
 
 
-def _check_live_output(actions: list[Action], native_output: bool) -> None:
+def _check_live_output(actions: list[ToolAction], native_output: bool) -> None:
     unsupported = native_output and not actions
     diagnostics.summary(
         "provider.live_output",
@@ -342,7 +356,7 @@ class GeminiLiveProvider:
         }
         return self.budget.fits(request, len(messages))
 
-    async def _complete(self, model: str, messages: list[dict[str, str]]) -> list[Action]:
+    async def _complete(self, model: str, messages: list[dict[str, str]]) -> list[ToolAction]:
         if (
             len(messages) < 2
             or messages[0].get("role") != "system"
@@ -449,7 +463,7 @@ class GeminiLiveProvider:
         )
         return actions
 
-    async def generate(self, messages: list[dict[str, str]]) -> list[Action]:
+    async def generate(self, messages: list[dict[str, str]]) -> list[ToolAction]:
         try:
             if not self.request_fits(messages):
                 raise ContextBudgetError("request exceeds context budget")
@@ -650,7 +664,7 @@ class OpenAICompatibleProvider:
         )
         return completion
 
-    async def generate(self, messages: list[dict[str, str]]) -> list[Action]:
+    async def generate(self, messages: list[dict[str, str]]) -> list[ToolAction]:
         if not self.request_fits(messages):
             raise ContextBudgetError("request exceeds context budget")
         try:
@@ -701,7 +715,7 @@ class OpenAICompatibleProvider:
         if len(message.tool_calls) > MAX_ACTIONS:
             raise ProviderError("LLM returned more actions than the protocol allows")
 
-        actions: list[Action] = []
+        actions: list[ToolAction] = []
         try:
             for tool_call in message.tool_calls:
                 function = tool_call.function
@@ -710,7 +724,7 @@ class OpenAICompatibleProvider:
                 if action.type != function.name:
                     raise ProviderError("Tool name does not match action type")
                 actions.append(action)
-            TickResponse(version=1, tick_id=1, actions=actions)
+            _ToolResponse(actions=actions)
         except (json.JSONDecodeError, ValidationError) as exc:
             raise ProviderError("LLM returned invalid tool arguments") from exc
         return actions

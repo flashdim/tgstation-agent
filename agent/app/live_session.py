@@ -9,10 +9,11 @@ from typing import TYPE_CHECKING
 from google import genai
 
 from app import diagnostics
-from app.protocol import MAX_ACTIONS, Action
+from app.protocol import MAX_ACTIONS
 from app.provider import (
     ContextBudgetError,
     ProviderError,
+    ToolAction,
     _check_live_output,
     _has_native_output,
     _live_function_declarations,
@@ -199,7 +200,7 @@ class GeminiLiveSession:
             raise ProviderError("Live turn was interrupted or cancelled")
         return bool(content is not None and getattr(content, "turn_complete", False))
 
-    async def _turn(self, messages: list[dict[str, str]]) -> list[Action]:
+    async def _turn(self, messages: list[dict[str, str]]) -> list[ToolAction]:
         self._phase = "prepare"
         system = messages[0]["content"]
         if self._system != system:
@@ -236,7 +237,7 @@ class GeminiLiveSession:
         # A previous completed turn's checkpoint cannot prove this turn was consumed.
         self._handle = None
         await self._connection.send_realtime_input(text=messages[-1]["content"])
-        actions: list[Action] = []
+        actions: list[ToolAction] = []
         native_output = False
         seen = set(self._used_ids)
         ack_size = 0
@@ -328,7 +329,7 @@ class GeminiLiveSession:
                 self._active_result.set_exception(ProviderError("Live session closed"))
             await self._drop()
 
-    async def generate(self, messages: list[dict[str, str]]) -> list[Action]:
+    async def generate(self, messages: list[dict[str, str]]) -> list[ToolAction]:
         async with self._lock:
             self.last_usage = {}
             if self._closed:
