@@ -18,7 +18,7 @@ async def merge_summary(previous: str, observations: list[str]) -> str:
         camera, status = data["camera"], data["status"]
         record = {
             "tick": data["tick_id"],
-            "area": html.escape(camera["area"][:128], quote=True),
+            "area": html.escape(html.unescape(camera["area"])[:128], quote=True),
             "power": status["power"],
             "health": status["health"],
             "events": [
