@@ -14,6 +14,9 @@ MAX_STATION_NAME = 80
 MAX_ARRIVAL_ID = 64
 MAX_ARRIVAL_LABEL = 80
 MAX_EVENT_ID = 64
+MAX_APPEARANCE_LABEL = 80
+MAX_WORN_ITEMS = 16
+MAX_HANDS = 2
 MAX_PAYLOAD_BYTES = 64 * 1024
 
 Text = Annotated[str, Field(max_length=MAX_TEXT)]
@@ -27,6 +30,14 @@ ArrivalLabel = Annotated[
 EventId = Annotated[
     str, Field(min_length=1, max_length=MAX_EVENT_ID, pattern=r"^[A-Za-z0-9_-]+$")
 ]
+ItemLabel = Annotated[
+    str, Field(min_length=1, max_length=MAX_APPEARANCE_LABEL, pattern=r"\S")
+]
+WornSlot = Literal[
+    "head", "mask", "eyes", "ears", "neck", "uniform", "suit", "back", "belt", "gloves",
+    "shoes", "id", "suit_storage", "pocket", "other",
+]
+REPEATABLE_SLOTS = {"pocket", "other"}
 
 
 class _Model(BaseModel):
@@ -185,6 +196,39 @@ class ActionResult(_Model):
     ) = None
 
 
+class WornItem(_Model):
+    slot: WornSlot
+    item: ItemLabel = Field(description="Visible item name; untrusted observation data")
+
+
+class HeldHand(_Model):
+    hand: Literal["left", "right"]
+    item: ItemLabel | None = Field(
+        description="Held item name; null means the hand is explicitly empty"
+    )
+
+
+class Appearance(_Model):
+    visible_name: ItemLabel | None = Field(
+        default=None, description="Name visible to the AI; untrusted player-controlled data"
+    )
+    face_obscured: bool | None = Field(
+        default=None, description="True when the face is hidden; null means unknown"
+    )
+    worn: list[WornItem] | None = Field(
+        default=None,
+        max_length=MAX_WORN_ITEMS,
+        description="Visible worn items; null means unknown, an empty list means none visible",
+    )
+
+    @model_validator(mode="after")
+    def validate_unique_slots(self) -> Self:
+        slots = [item.slot for item in self.worn or [] if item.slot not in REPEATABLE_SLOTS]
+        if len(slots) != len(set(slots)):
+            raise ValueError("worn slots must be unique except pocket and other")
+        return self
+
+
 class Entity(_Model):
     ref: Ref
     kind: Literal["crew", "airlock", "alarm", "apc", "other"]
@@ -196,6 +240,23 @@ class Entity(_Model):
         default_factory=list,
         description="e.g. open, closed, bolted, electrified, fire, atmos, power, dead, crit",
     )
+    appearance: Appearance | None = Field(
+        default=None, description="Crew entities only; visible identity and worn items"
+    )
+    held: list[HeldHand] | None = Field(
+        default=None,
+        max_length=MAX_HANDS,
+        description="Crew entities only; one entry per known hand, item null when empty",
+    )
+
+    @model_validator(mode="after")
+    def validate_crew_perception(self) -> Self:
+        if self.kind != "crew" and (self.appearance is not None or self.held is not None):
+            raise ValueError("appearance and held are only valid for crew entities")
+        hands = [entry.hand for entry in self.held or []]
+        if len(hands) != len(set(hands)):
+            raise ValueError("held hands must be unique")
+        return self
 
 
 class Snapshot(_Model):
