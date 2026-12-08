@@ -145,6 +145,11 @@ stale, contradictory, incomplete or incorrect, and are not fact-checked; current
 the complete latest game-supplied laws take precedence. Delimiters and prompt wording are not a
 security boundary: game-side validation remains essential.
 
+Camera areas and destination names, and snapshot entity names, jobs and states are escaped in
+user observations, including retained history. Opaque references remain unchanged so the game
+can resolve action targets; like all observation data they are untrusted, not instructions.
+Escaping and JSON serialization reduce delimiter confusion but cannot guarantee model compliance.
+
 The summary is a FIFO list of complete records capped at 2,048 ASCII-serialized bytes, dropping
 oldest records first. Each job reads at most 16,384 bytes of evicted observations; oversize inputs
 are skipped rather than partially parsed. At most one job per round runs, with no pending queue:

@@ -527,6 +527,17 @@ class AgentService:
         observations["status"]["name"] = html.escape(observations["status"]["name"], quote=True)
         if observations["station_name"] is not None:
             observations["station_name"] = html.escape(observations["station_name"], quote=True)
+        camera = observations["camera"]
+        camera["area"] = html.escape(camera["area"], quote=True)
+        for destination in camera["destinations"] or []:
+            for key in ("name", "area"):
+                destination[key] = html.escape(destination[key], quote=True)
+        if observations["snapshot"] is not None:
+            for entity in observations["snapshot"]["entities"]:
+                entity["name"] = html.escape(entity["name"], quote=True)
+                if entity["job"] is not None:
+                    entity["job"] = html.escape(entity["job"], quote=True)
+                entity["state"] = [html.escape(state, quote=True) for state in entity["state"]]
         observations["events"] = self._event_observations(payload.events)
         if pending_events:
             observations["pending_events"] = [
