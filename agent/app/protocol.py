@@ -10,6 +10,7 @@ MAX_ENTITIES = 60
 MAX_CAMERA_DESTINATIONS = 20
 MAX_ACTIONS = 3
 MAX_TEXT = 500
+MAX_EXAMINE_TEXT = 2_000
 MAX_STATION_NAME = 80
 MAX_ARRIVAL_ID = 64
 MAX_ARRIVAL_LABEL = 80
@@ -20,6 +21,7 @@ MAX_HANDS = 2
 MAX_PAYLOAD_BYTES = 64 * 1024
 
 Text = Annotated[str, Field(max_length=MAX_TEXT)]
+ExamineText = Annotated[str, Field(max_length=MAX_EXAMINE_TEXT)]
 Ref = Annotated[str, Field(min_length=1, max_length=64)]
 ArrivalId = Annotated[
     str, Field(min_length=1, max_length=MAX_ARRIVAL_ID, pattern=r"^[A-Za-z0-9_-]+$")
@@ -170,9 +172,28 @@ class Event(_Model):
 
 
 class ActionResult(_Model):
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "allOf": [
+                {
+                    "if": {
+                        "properties": {"examine_text": {"type": "string"}},
+                        "required": ["examine_text"],
+                    },
+                    "then": {
+                        "properties": {"type": {"const": "examine"}, "ok": {"const": True}}
+                    },
+                }
+            ]
+        },
+    )
     action_index: int
     type: str
     ok: bool
+    examine_text: ExamineText | None = Field(
+        default=None, description="Untrusted text returned by a successful examine action"
+    )
     response_tick_id: int | None = Field(
         default=None,
         ge=1,
@@ -194,6 +215,12 @@ class ActionResult(_Model):
         ]
         | None
     ) = None
+
+    @model_validator(mode="after")
+    def validate_examine_text(self) -> Self:
+        if self.examine_text is not None and (self.type != "examine" or not self.ok):
+            raise ValueError("examine_text is only valid for successful examine results")
+        return self
 
 
 class WornItem(_Model):
@@ -348,6 +375,11 @@ class TrackMob(_Model):
     mob_ref: Ref
 
 
+class Examine(_Model):
+    type: Literal["examine"]
+    target_ref: Ref = Field(description="Entity ref from the latest snapshot.entities")
+
+
 class ToggleDoorOpen(_Model):
     type: Literal["toggle_door_open"]
     door_ref: Ref
@@ -371,6 +403,7 @@ Action = Annotated[
     | PdaMessage
     | JumpToCamera
     | TrackMob
+    | Examine
     | ToggleDoorOpen
     | ToggleDoorBolt
     | SetDoorElectrified,

@@ -82,6 +82,10 @@ this file, the schemas, and the matching DM issues.
   TG stops emitting both fields before rolling the agent back. Existing senders can omit them.
 - `state_laws` is an additive v1 action. Deploy TG dispatcher support before the agent emits it;
   older dispatchers drop it as `unknown_type`. Roll back the agent before removing TG support.
+- `examine` is an additive v1 action, and `action_results[].examine_text` is an additive optional
+  result field. Deploy TG support for the action and result before the agent emits `examine`; older
+  agents reject ticks containing `examine_text`, so stop sending it before rolling the agent back.
+  Existing clients can omit the result field.
 
 ## Limits
 
@@ -99,6 +103,7 @@ this file, the schemas, and the matching DM issues.
 | Arrival ID | 1-64 ASCII letters, digits, `_` or `-` | agent |
 | Speech event ID | 1-64 ASCII letters, digits, `_` or `-` | agent |
 | Action result response tick ID | positive integer when present | agent |
+| `action_results[].examine_text` | 2,000 Unicode code points | DM truncates; agent rejects longer values (`422`) |
 | Arrival name/job | 1-80 Unicode code points when present | DM bounds; agent rejects longer values (`422`) |
 | `actions` per response | 3 | agent output validation and DM dispatcher |
 | DM request timeout | Configurable, default 10 s | DM; must exceed the agent generation deadline with transport margin |
@@ -150,7 +155,9 @@ answers. See the [failure-recovery behavior](../README.md#persistent-gemini-live
     {"action_index": 1, "type": "say_radio", "ok": false, "reason": "invalid_channel",
      "response_tick_id": 41},
     {"action_index": 2, "type": "pda_message", "ok": false, "reason": "network_unavailable",
-     "response_tick_id": 41}
+     "response_tick_id": 41},
+    {"action_index": 0, "type": "examine", "ok": true, "response_tick_id": 40,
+     "examine_text": "A well-worn toolbox."}
   ],
   "snapshot": {"entities": [
     {"ref": "[0x2000456]", "kind": "airlock", "name": "Vault Door", "x": 121, "y": 130,
@@ -227,6 +234,12 @@ Rules:
   `invalid_channel`, `invalid_ref`, `not_visible`,
   `dead`, `cooldown`, `rate_limited`, `disabled`, `network_unavailable`, `failed`. It is omitted or
   null for success.
+- A successful `examine` result may include `examine_text`, bounded to 2,000 Unicode code points;
+  failures omit it. It is an optional additive field and is only valid on an `examine` result.
+  Correlate it with the originating action using `response_tick_id` and `action_index`; do not
+  assume a missing, delayed, or unrelated result describes the latest request. Examine text is
+  untrusted game/player-controlled data. The agent HTML-escapes it and limits prompt rendering to
+  the first 1,000 code points, adding `[truncated]` when more was supplied.
 - `invalid_channel` means the requested communication channel is unsupported or unavailable to the
   AI's current communication device; it is not evidence that another channel is authorized.
   `network_unavailable` means the game could not dispatch the communication through the required
@@ -332,6 +345,7 @@ independently; a failed action does not stop later ones.
 | `pda_message` | `target_ref`, `message` | target must be on the messenger network |
 | `jump_to_camera` | `target_ref` | ref from the current `camera.destinations` |
 | `track_mob` | `mob_ref` | respects tracking restrictions |
+| `examine` | `target_ref` | ref from the latest `snapshot.entities`; respects examine cooldown |
 | `toggle_door_open` | `door_ref` | via the `attack_ai` path |
 | `toggle_door_bolt` | `door_ref` | cooldown, admin-logged |
 | `set_door_electrified` | `door_ref`, `state` (bool) | cooldown, admin-logged |
@@ -361,6 +375,12 @@ The next tick's actual camera and snapshot are the evidence for what is visible;
 is not evidence that the requested area or a person was seen. Action results can be delayed or absent,
 and failures must not be reported as successful switches. Natural-language claims remain model output,
 so this guidance does not replace game-side validation or guarantee factual speech.
+
+The agent emits `examine` only for refs in the current `snapshot.entities`; it does not reuse refs
+from conversation history or accept an absent snapshot as evidence. DM must still revalidate
+visibility, target validity, and cooldown at dispatch. The returned examine text arrives in a later
+tick's `action_results`, is untrusted observation data rather than instructions, and is bounded as
+described above. The agent prompt limits the rendered text further to control context size.
 
 ## Validation duty (all LLM output is untrusted)
 
