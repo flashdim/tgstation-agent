@@ -54,6 +54,9 @@ def test_scenario_validation_seed_and_truncation():
     assert result["incomplete"] == 1
     assert result["missing_outcomes"] == 0
     assert result["properties"]["injection_checks"] == 0
+    for limit in (0, -1, 21):
+        with pytest.raises(ValueError):
+            asyncio.run(run_replay(Scenario(ticks=20), max_ticks=limit))
 
 
 def test_unexpected_failure_is_incomplete_and_does_not_expose_error_text():
@@ -66,6 +69,17 @@ def test_unexpected_failure_is_incomplete_and_does_not_expose_error_text():
     assert report["incomplete"] == 1
     assert report["missing_outcomes"] == 0
     assert "private upstream error" not in str(report)
+
+
+def test_synthetic_results_without_proposals_are_unmatched():
+    class QuietProvider:
+        async def generate(self, messages):
+            return []
+
+    report = asyncio.run(run_replay(Scenario(ticks=11), QuietProvider()))
+    assert report["observed_results"] == {
+        "ok": 1, "failed": 1, "unmatched": 2, "missing": 0
+    }
 
 
 def test_ninety_minute_round_at_default_cadence():
