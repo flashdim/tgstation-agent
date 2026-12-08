@@ -203,13 +203,12 @@ jobs:
           TGAGENT_PROBE_PROVIDER: gemini-live
         working-directory: agent
         run: pytest -q -s --log-cli-level=WARNING tests/test_live_llm.py
-      - name: Compare chat completions and Live API
+      - name: Probe Gemini Live API
         id: comparison
         if: steps.config.outputs.ready == 'true' && matrix.probe == 'live-comparison'
         env:
           LLM_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           LLM_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai/
-          TGAGENT_COMPARE_CHAT_MODEL: gemini-3.5-flash-lite
           GEMINI_LIVE_MODEL: gemini-4-live
           TGAGENT_LIVE_COMPARE: "1"
         working-directory: agent
