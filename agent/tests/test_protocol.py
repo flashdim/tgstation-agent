@@ -4,7 +4,14 @@ import pytest
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from app.export_schema import OUT, render
-from app.protocol import MAX_ACTIONS, MAX_STATION_NAME, Action, TickRequest, TickResponse
+from app.protocol import (
+    MAX_ACTIONS,
+    MAX_EXAMINE_TEXT,
+    MAX_STATION_NAME,
+    Action,
+    TickRequest,
+    TickResponse,
+)
 
 REQ = {
     "version": 1,
@@ -231,6 +238,19 @@ def test_action_discriminator_and_args():
         a.validate_python({"type": "say_radio", "channel": "Common"})
 
 
+def test_examine_action_requires_snapshot_reference_argument():
+    adapter = TypeAdapter(Action)
+    assert adapter.validate_python({"type": "examine", "target_ref": "[0x1]"}).target_ref == "[0x1]"
+    for action in (
+        {"type": "examine"},
+        {"type": "examine", "target_ref": ""},
+        {"type": "examine", "target_ref": "x" * 65},
+        {"type": "examine", "target_ref": "ref", "extra": True},
+    ):
+        with pytest.raises(ValidationError):
+            adapter.validate_python(action)
+
+
 def test_state_laws_action_has_no_arguments():
     response = TickResponse.model_validate(
         {"version": 1, "tick_id": 1, "actions": [{"type": "state_laws"}]}
@@ -268,6 +288,50 @@ def test_action_result_accepts_documented_reason(reason):
         TickRequest.model_validate({**REQ, "action_results": [result]}).action_results[0].reason
         == reason
     )
+
+
+def test_examine_result_is_optional_bounded_and_examine_only():
+    result = {"action_index": 0, "type": "examine", "ok": True}
+    assert TickRequest.model_validate({**REQ, "action_results": [result]}).action_results[
+        0
+    ].examine_text is None
+    text = "x" * MAX_EXAMINE_TEXT
+    parsed = TickRequest.model_validate(
+        {**REQ, "action_results": [{**result, "examine_text": text}]}
+    )
+    assert parsed.action_results[0].examine_text == text
+    with pytest.raises(ValidationError):
+        TickRequest.model_validate(
+            {**REQ, "action_results": [{**result, "examine_text": text + "x"}]}
+        )
+    with pytest.raises(ValidationError):
+        TickRequest.model_validate(
+            {
+                **REQ,
+                "action_results": [
+                    {"action_index": 0, "type": "track_mob", "ok": True, "examine_text": "text"}
+                ],
+            }
+        )
+    with pytest.raises(ValidationError):
+        TickRequest.model_validate(
+            {
+                **REQ,
+                "action_results": [
+                    {"action_index": 0, "type": "examine", "ok": False, "examine_text": "text"}
+                ],
+            }
+        )
+
+
+def test_examine_result_constraints_are_exported_in_schema():
+    schema = TickRequest.model_json_schema()["$defs"]["ActionResult"]
+    condition = schema["allOf"][0]
+
+    assert condition["if"]["required"] == ["examine_text"]
+    assert condition["then"]["properties"]["type"] == {"const": "examine"}
+    assert condition["then"]["properties"]["ok"] == {"const": True}
+    assert schema["properties"]["examine_text"]["anyOf"][0]["maxLength"] == MAX_EXAMINE_TEXT
 
 
 def test_action_result_response_tick_id_is_optional_and_positive():

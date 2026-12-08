@@ -2,10 +2,48 @@
   "$defs": {
     "ActionResult": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "examine_text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "examine_text"
+            ]
+          },
+          "then": {
+            "properties": {
+              "ok": {
+                "const": true
+              },
+              "type": {
+                "const": "examine"
+              }
+            }
+          }
+        }
+      ],
       "properties": {
         "action_index": {
           "title": "Action Index",
           "type": "integer"
+        },
+        "examine_text": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Untrusted text returned by a successful examine action",
+          "title": "Examine Text"
         },
         "ok": {
           "title": "Ok",

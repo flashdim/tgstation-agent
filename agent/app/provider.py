@@ -133,6 +133,12 @@ def _function_tools() -> list[dict[str, object]]:
                 "Request a camera or area from the current camera.destinations using its ref. "
                 "The new view must be verified by subsequent perception."
             )
+        elif action_type == "examine":
+            description = (
+                "Examine a visible entity using its ref from the latest snapshot.entities only. "
+                "Never guess or reuse an old ref, and respect the game's examine cooldown; avoid "
+                "repeating an examine unless new information is needed."
+            )
         elif action_type == "say_radio":
             description = (
                 "Speak to crew over an available, authorized radio channel, including ordinary "

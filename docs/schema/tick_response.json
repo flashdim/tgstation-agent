@@ -21,6 +21,29 @@
       "title": "AiAnnouncement",
       "type": "object"
     },
+    "Examine": {
+      "additionalProperties": false,
+      "properties": {
+        "target_ref": {
+          "description": "Entity ref from the latest snapshot.entities",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Target Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "examine",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "target_ref"
+      ],
+      "title": "Examine",
+      "type": "object"
+    },
     "JumpToCamera": {
       "additionalProperties": false,
       "properties": {
@@ -214,6 +237,7 @@
         "discriminator": {
           "mapping": {
             "ai_announcement": "#/$defs/AiAnnouncement",
+            "examine": "#/$defs/Examine",
             "jump_to_camera": "#/$defs/JumpToCamera",
             "pda_message": "#/$defs/PdaMessage",
             "say_radio": "#/$defs/SayRadio",
@@ -243,6 +267,9 @@
           },
           {
             "$ref": "#/$defs/TrackMob"
+          },
+          {
+            "$ref": "#/$defs/Examine"
           },
           {
             "$ref": "#/$defs/ToggleDoorOpen"
