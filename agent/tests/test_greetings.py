@@ -185,6 +185,24 @@ def test_missing_legacy_wrong_index_and_wrong_type_ack_never_prove_delivery(monk
     assert "a" in state.seen
 
 
+@pytest.mark.parametrize("delay", [greetings.ACK_SECONDS, greetings.ACK_SECONDS + 1])
+def test_late_transient_failure_does_not_retry(monkeypatch, delay):
+    now = [100.0]
+    monkeypatch.setattr(greetings.time, "monotonic", lambda: now[0])
+    state = greetings.Greetings()
+    first = tick(1, events=[arrival()], arrival_contacts=[contact()])
+    state.observe(first)
+    dispatch(state, first)
+
+    now[0] += delay
+    state.observe(tick(
+        2, action_results=[result(ok=False, reason="cooldown")], arrival_contacts=[contact()],
+    ))
+
+    assert not state.pending
+    assert state.candidate(tick(3, arrival_contacts=[contact()])) is None
+
+
 def test_retry_limit_expiry_and_capacity_fail_closed(monkeypatch):
     now = [100.0]
     monkeypatch.setattr(greetings.time, "monotonic", lambda: now[0])

@@ -70,6 +70,9 @@ class Greetings:
                 continue
             if item.dispatch is None:
                 continue
+            if now >= item.ack_until:
+                self._remove(arrival_id, "ack_missing")
+                continue
             results = [
                 result for result in payload.action_results
                 if can_correlate
@@ -88,8 +91,6 @@ class Greetings:
                     item.retry_at = now + RETRY_SECONDS
                 else:
                     self._remove(arrival_id, "failed_or_uncertain")
-            elif now >= item.ack_until:
-                self._remove(arrival_id, "ack_missing")
         for event in payload.events:
             if event.type != "human_arrival" or event.arrival_id in self.seen:
                 continue
