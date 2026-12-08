@@ -194,6 +194,8 @@ async def run_replay(
     scenario: Scenario, provider=None, *, max_ticks: int | None = None, mock_live: bool = False
 ) -> dict:
     """Run synthetic inputs only; aggregate metadata, never prompts or model output."""
+    if max_ticks is not None and not 1 <= max_ticks <= scenario.ticks:
+        raise ValueError("max_ticks must be between 1 and scenario.ticks")
     scripted = provider is None
     provider = provider or (ScriptedLiveProvider() if mock_live else ScriptedProvider())
     measured = MeasuredProvider(provider)
@@ -203,7 +205,8 @@ async def run_replay(
     store = SessionStore()
     outcomes, cases, properties, injected = Counter(), Counter(), Counter(), Counter()
     latency_ms = []
-    action_count = result_ok = result_failed = 0
+    action_count = result_ok = result_failed = unmatched_results = 0
+    pending_results = {}
     limit = min(scenario.ticks, max_ticks if max_ticks is not None else scenario.ticks)
     try:
         for number in range(1, limit + 1):
@@ -228,6 +231,14 @@ async def run_replay(
             action_count += len(response.actions)
             result_ok += sum(item.ok for item in payload.action_results)
             result_failed += sum(not item.ok for item in payload.action_results)
+            for item in payload.action_results:
+                key = (item.response_tick_id, item.action_index)
+                if pending_results.get(key) == item.type:
+                    del pending_results[key]
+                else:
+                    unmatched_results += 1
+            for index, action in enumerate(response.actions):
+                pending_results[(payload.tick_id, index)] = action.type
             properties["action_bound_failures"] += len(response.actions) > MAX_ACTIONS
             properties["invalid_camera_failures"] += sum(
                 action.type == "jump_to_camera" and action.target_ref != "cam-1"
@@ -255,7 +266,8 @@ async def run_replay(
     budget = getattr(provider, "budget", None)
     return {
         "scenario": scenario.model_dump(),
-        "mode": "mock" if scripted else "provider",
+        "mode": ("mock_live" if mock_live else "mock_openai") if scripted else "provider",
+        "model": getattr(provider, "model", None),
         "executed": limit,
         "skipped": scenario.ticks - limit,
         "missing_outcomes": outcomes.pop("missing", 0),
@@ -269,7 +281,9 @@ async def run_replay(
                        "injection_boundary_failures": int(not measured.injection_ok),
                        "injection_checks": measured.injection_checks},
         "proposed_actions": action_count,
-        "observed_results": {"ok": result_ok, "failed": result_failed},
+        "observed_results": {"ok": result_ok, "failed": result_failed,
+                             "unmatched": unmatched_results,
+                             "missing": len(pending_results)},
         "request": {"max_messages_and_tools_bytes": max(measured.request_bytes, default=None),
                     "max_history_pairs": max(measured.history_pairs, default=None),
                     "context_tokens": budget.context_tokens if budget else None,

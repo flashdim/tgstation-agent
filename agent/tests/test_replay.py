@@ -27,7 +27,8 @@ def test_seeded_replay_is_reproducible_and_distinguishes_outcomes(live):
             "malformed_rejected": 1, "provider_failure_observed": 1
         }
         assert first["proposed_actions"] == 3
-        assert first["observed_results"] == {"ok": 1, "failed": 1}
+        assert first["observed_results"] == {"ok": 1, "failed": 1,
+                                             "unmatched": 0, "missing": 1}
         assert first["properties"]["law_checks"] == 20
         assert first["properties"]["injection_checks"] == 1
         assert all(value == 0 for key, value in first["properties"].items()
@@ -53,6 +54,21 @@ def test_scenario_validation_seed_and_truncation():
     assert result["incomplete"] == 1
     assert result["missing_outcomes"] == 0
     assert result["properties"]["injection_checks"] == 0
+
+
+def test_unexpected_failure_is_incomplete_and_does_not_expose_error_text():
+    class BrokenProvider:
+        def request_fits(self, messages):
+            return True
+
+        async def generate(self, messages):
+            raise RuntimeError("private upstream error")
+
+    report = asyncio.run(run_replay(Scenario(ticks=1), BrokenProvider()))
+    assert report["outcomes"]["infrastructure_error"] == 1
+    assert report["incomplete"] == 1
+    assert report["missing_outcomes"] == 0
+    assert "private upstream error" not in str(report)
 
 
 def test_ninety_minute_round_at_default_cadence():
