@@ -409,6 +409,28 @@
               "type"
             ]
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "pda"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "ref": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "ref"
+            ]
+          }
         }
       ],
       "properties": {
@@ -529,6 +551,7 @@
             }
           ],
           "default": null,
+          "description": "Opaque BYOND ref; for pda events, the authorized private-reply target",
           "title": "Ref"
         },
         "source": {
@@ -559,6 +582,7 @@
           "enum": [
             "radio",
             "speech",
+            "pda",
             "alert",
             "law_change",
             "action_result",

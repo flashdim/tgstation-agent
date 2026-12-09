@@ -479,6 +479,37 @@ def test_speech_event_id_is_rendered_as_safe_crew_wrapper_attribute(client):
     assert response.json() == {"version": 1, "tick_id": 1, "actions": []}
 
 
+def test_pda_event_is_rendered_as_private_message_and_prompt_prefers_pda_reply(client):
+    test_client, provider = client
+    payload = {
+        **TICK,
+        "events": [
+            {
+                "type": "pda",
+                "time": 1,
+                "source": "Crew",
+                "ref": "[0x1234]",
+                "text": "Please reply privately.",
+            }
+        ],
+    }
+
+    response = test_client.post(
+        "/tick", json=payload, headers={"Authorization": "Bearer " + TOKEN}
+    )
+
+    assert response.status_code == 200
+    system = provider.calls[0][0]["content"]
+    assert "Reply to <crew_pda> messages privately by default" in system
+    assert "unless the sender explicitly asks for another channel" in system
+    event = json.loads(provider.calls[0][-1]["content"])["events"][0]
+    assert event["ref"] == "[0x1234]"
+    assert event["text"] == (
+        '<crew_pda speaker="Crew" job="" channel="">'
+        "Please reply privately.</crew_pda>"
+    )
+
+
 def test_ai_name_is_escaped_observation_and_tracks_renames(client):
     test_client, provider = client
     headers = {"Authorization": "Bearer " + TOKEN}

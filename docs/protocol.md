@@ -72,6 +72,9 @@ this file, the schemas, and the matching DM issues.
 - `human_arrival` is an additive event variant in v1. Deploy an agent that accepts it before enabling
   the TG sender. An older agent rejects a tick containing this unknown event type with `422`; disable
   sending it before rolling the agent back. Existing senders that do not emit it remain compatible.
+- `pda` is an additive event variant in v1. Deploy an agent that accepts it before enabling the TG
+  sender. An older agent rejects a tick containing this unknown event type with `422`; disable sending
+  it before rolling the agent back. Existing senders that do not emit it remain compatible.
 - `ActionResult.reason` is a closed set. The additive `invalid_channel` and `network_unavailable`
   values retain protocol version 1 because they add accepted values without changing existing
   meanings or request shape. An older agent still rejects either unknown value with `422`; deploy
@@ -209,9 +212,16 @@ Rules:
   An older agent rejects the field because unknown request fields are forbidden; stop sending it
   before rolling the agent back. This additive optional field retains version `1`.
 - `events[].source`, `job` and `text` are crew-controlled and untrusted. The agent wraps and escapes them
-  (`<crew_radio speaker="...">`); DM only strips BYOND markup and control characters.
+  (`<crew_radio speaker="...">` or `<crew_pda speaker="...">`); DM only strips BYOND markup and control
+  characters.
 - `time` is world time in seconds. `tick_id` is monotonic within a round and echoed back.
 - `ref` values are opaque BYOND `REF()` strings. The agent must only echo refs it received.
+- `pda` is an additive event variant for an incoming PDA direct message. It requires `ref` to contain
+  the current, authorized PDA reply target for that sender. The agent defaults to replying through
+  `pda_message` to that exact ref, not radio or a public broadcast. TG must only provide this ref when
+  bound to the sender and revalidate it at dispatch; the ref itself is not authorization. If no safe
+  target can be supplied, do not emit a `pda` event. Deploy the agent receiver before TG sends this
+  event; an older agent rejects the tick with `422`. Stop sending it before rolling the agent back.
 - `camera` describes the current AI eye view, not a requested destination; `area` and coordinates
   come from its current turf, and `camera_ref` is null when no specific camera can be identified.
   `snapshot` describes that same current view. After a jump, subsequent ticks must serialize the
@@ -329,7 +339,7 @@ acknowledgements are described below (#60).
 - Delivery is best effort. The bounded DM queue may replay an event after an ambiguous failure or
   drop it under overflow/body-size limits. There is no per-event acknowledgement or exactly-once
   guarantee in this contract. Consumer deduplication and pending greeting behavior are separate.
-- The new event fields are optional for existing event types and forbidden on non-arrival events.
+- Arrival-specific fields are optional for existing event types and forbidden on non-arrival events.
   A `human_arrival` requires `arrival_id` and `arrival_kind`, uses `arrival_name`/`arrival_job`
   rather than generic `source`, `job`, `channel`, `ref` or `text`, and must not carry generic event
   content. The entire tick is rejected with `422` if these constraints are violated.
