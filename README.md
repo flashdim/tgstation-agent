@@ -5,9 +5,33 @@ rounds, so human players can interact with it.
 
 ## Architecture
 
-```text
-tgstation (DM)  --rustg async HTTP POST /tick-->  tgstation-agent (FastAPI)  -->  LLM
-SSai_agent     <--JSON actions (polled)--------                                 (cloud / optional local)
+```mermaid
+flowchart LR
+  subgraph Game["tgstation (BYOND / DM)"]
+    Buffer["Buffer events and observations"]
+    Tick["SSai_agent builds TickRequest"]
+    Validate["Validate returned actions"]
+    Dispatch["Dispatch to AI procs"]
+    Buffer --> Tick
+    Validate --> Dispatch
+  end
+
+  subgraph Agent["tgstation-agent (FastAPI)"]
+    API["HTTP API"]
+    Context["Update round history and context"]
+    Infer["Run inference and format actions"]
+    API --> Context --> Infer
+  end
+
+  LLM["LLM provider<br/>(cloud or local)"]
+  Monitor["Compose / operator"]
+
+  Tick -->|"POST /tick<br/>Bearer token; one request in flight"| API
+  Infer <-->|"Provider request / tool calls"| LLM
+  Infer -->|"TickResponse: actions[]"| API
+  API -->|"Async HTTP response; DM polls request"| Validate
+  Tick -.->|"POST /reset at round start"| API
+  Monitor -->|"GET /health"| API
 ```
 
 BYOND only makes outbound requests, so no inbound ports are opened on the game server.
