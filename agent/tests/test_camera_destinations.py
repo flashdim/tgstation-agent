@@ -212,7 +212,8 @@ def test_jump_allows_followup_with_missing_or_delayed_result(delayed):
     assert [action.model_dump() for action in responses[1].actions] == [speech]
 
 
-def test_repeated_jump_does_not_renew_verification_allowance():
+def test_repeated_jump_does_not_renew_verification_allowance(monkeypatch):
+    monkeypatch.setenv("LLM_UNCHANGED_TICK_GUARD", "on")
     camera = {**CAMERA, "destinations": DESTINATIONS}
     jump = {"type": "jump_to_camera", "target_ref": "camera-ref"}
     _, responses = asyncio.run(run(
@@ -224,7 +225,8 @@ def test_repeated_jump_does_not_renew_verification_allowance():
     assert not responses[2].actions
 
 
-def test_jump_for_retained_observation_allows_one_verification():
+def test_jump_for_retained_observation_allows_one_verification(monkeypatch):
+    monkeypatch.setenv("LLM_UNCHANGED_TICK_GUARD", "on")
     class RecoveringProvider(Provider):
         async def generate(self, messages):
             if not self.calls:
