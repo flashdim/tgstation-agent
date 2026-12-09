@@ -54,6 +54,18 @@ def test_event_id_is_rejected_for_non_speech_events():
         TickRequest.model_validate({**REQ, "events": [event]})
 
 
+def test_pda_event_requires_private_reply_target_ref():
+    event = {"type": "pda", "time": 1, "source": "Crew", "text": "Hello"}
+
+    with pytest.raises(ValidationError):
+        TickRequest.model_validate({**REQ, "events": [event]})
+
+    request = TickRequest.model_validate(
+        {**REQ, "events": [{**event, "ref": "[0x1234]"}]}
+    )
+    assert request.events[0].ref == "[0x1234]"
+
+
 def test_human_arrival_event_requires_round_scoped_identity():
     arrival = {
         "type": "human_arrival",
@@ -187,6 +199,10 @@ def test_pre_arrival_v1_receiver_rejects_new_event():
     assert TickRequest.model_validate({**REQ, "round_id": "r1", "events": [arrival]})
     with pytest.raises(ValidationError):
         LegacyEvent.model_validate(arrival)
+    pda = {"type": "pda", "time": 1, "ref": "[0x1234]"}
+    assert TickRequest.model_validate({**REQ, "events": [pda]})
+    with pytest.raises(ValidationError):
+        LegacyEvent.model_validate(pda)
 
 
 def test_arrival_conditional_requirements_are_exported_in_schema():
@@ -194,6 +210,7 @@ def test_arrival_conditional_requirements_are_exported_in_schema():
     event_schema = schema["$defs"]["Event"]
     event_condition = event_schema["allOf"][0]
     speech_condition = event_schema["allOf"][1]
+    pda_condition = event_schema["allOf"][2]
     tick_condition = schema["allOf"][0]
 
     assert event_condition["then"]["required"] == ["arrival_id", "arrival_kind"]
@@ -201,6 +218,8 @@ def test_arrival_conditional_requirements_are_exported_in_schema():
     assert tick_condition["then"]["required"] == ["round_id"]
     assert speech_condition["if"]["properties"]["type"]["enum"] == ["radio", "speech"]
     assert speech_condition["else"]["properties"]["event_id"] == {"type": "null"}
+    assert pda_condition["then"]["required"] == ["ref"]
+    assert pda_condition["then"]["properties"]["ref"] == {"type": "string"}
     event_id_schema = event_schema["properties"]["event_id"]["anyOf"][0]
     assert event_id_schema["maxLength"] == 64
     assert event_id_schema["pattern"] == "^[A-Za-z0-9_-]+$"

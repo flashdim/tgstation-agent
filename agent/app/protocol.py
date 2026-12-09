@@ -137,17 +137,27 @@ class Event(_Model):
                     },
                     "else": {"properties": {"event_id": {"type": "null"}}},
                 },
+                {
+                    "if": {
+                        "properties": {"type": {"const": "pda"}},
+                        "required": ["type"],
+                    },
+                    "then": {"required": ["ref"], "properties": {"ref": {"type": "string"}}},
+                },
             ]
         },
     )
     type: Literal[
-        "radio", "speech", "alert", "law_change", "action_result", "system", "human_arrival"
+        "radio", "speech", "pda", "alert", "law_change", "action_result", "system", "human_arrival"
     ]
     time: float = Field(description="World time in seconds")
     source: str | None = Field(default=None, description="Speaker name; untrusted crew data")
     job: str | None = None
     channel: str | None = Field(default=None, description="Radio channel name when applicable")
-    ref: Ref | None = None
+    ref: Ref | None = Field(
+        default=None,
+        description="Opaque BYOND ref; for pda events, the authorized private-reply target",
+    )
     text: Text = ""
     event_id: EventId | None = Field(
         default=None,
@@ -182,6 +192,8 @@ class Event(_Model):
                 raise ValueError("arrival labels must not be blank")
         elif any(value is not None for value in arrival_fields):
             raise ValueError("arrival-specific fields are only valid for human_arrival")
+        if self.type == "pda" and self.ref is None:
+            raise ValueError("pda events require a reply target ref")
         if self.type not in {"radio", "speech"} and self.event_id is not None:
             raise ValueError("event_id is only valid for crew speech or radio events")
         return self
