@@ -159,6 +159,43 @@ def _function_tools() -> list[dict[str, object]]:
                 "when laws allow. The service resolves its current authorized PDA contact. "
                 "Use only supplied current job guidance."
             )
+        elif action_type == "ai_announcement":
+            description = (
+                "Broadcast important information to the station with an AI announcement. Use "
+                "for information that should reach everyone, not private or routine replies; "
+                "the game enforces a strict global rate limit."
+            )
+        elif action_type == "pda_message":
+            description = (
+                "Send a private message to a contact on the messenger network using its current "
+                "target_ref. Use only a ref supplied by current perception; never guess or reuse "
+                "a stale ref. For an arrival introduction, use introduce_arrival instead so the "
+                "service resolves the candidate's current authorized contact."
+            )
+        elif action_type == "track_mob":
+            description = (
+                "Request tracking of a mob using its mob_ref from current perception. Tracking "
+                "is subject to the game's restrictions; a successful request does not prove the "
+                "target is still visible or that tracking remains active."
+            )
+        elif action_type == "toggle_door_open":
+            description = (
+                "Toggle a door between open and closed using its current door_ref. This uses the "
+                "normal AI door-interaction path and may be denied by the game; do not assume the "
+                "door changed state until a later observation confirms it."
+            )
+        elif action_type == "toggle_door_bolt":
+            description = (
+                "Toggle a door's bolts using its current door_ref to engage or release its lock. "
+                "This does not open or close the door. The game enforces cooldowns and admin-logs "
+                "the action."
+            )
+        elif action_type == "set_door_electrified":
+            description = (
+                "Set a door's electrified state using its current door_ref: true electrifies it "
+                "and false de-electrifies it. Choose the desired state explicitly rather than "
+                "assuming a toggle; the game enforces cooldowns and admin-logs the action."
+            )
         tools.append(
             {
                 "type": "function",
