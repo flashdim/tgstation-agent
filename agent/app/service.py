@@ -19,6 +19,8 @@ from app.protocol import (
     MAX_EVENTS,
     MAX_EXAMINE_TEXT,
     MAX_PAYLOAD_BYTES,
+    Camera,
+    CameraDestination,
     Event,
     Examine,
     TickRequest,
@@ -78,6 +80,8 @@ class RoundSession:
     provider: ActionProvider | None = None
     closed: bool = False
     pending_events: OrderedDict[int, list[Event]] = field(default_factory=OrderedDict)
+    camera_destinations: list[CameraDestination] | None = None
+    camera_destinations_truncated: bool = False
     summary: str = ""
     summary_task: asyncio.Task | None = None
     summary_revision: int = 0
@@ -228,6 +232,8 @@ class AgentService:
                         self._personality_seed, payload.round_id, payload.personality_presets
                     )
 
+                self._update_camera_destinations(session, payload.camera)
+
                 if cached is None or session.ledger.last_tick != payload.tick_id:
                     session.ledger.begin(payload)
                 session.greetings.observe(payload, not session.ledger.correlation_unsafe)
@@ -248,7 +254,8 @@ class AgentService:
                 )
                 communications = session.ledger.summary()
                 user_message = self._user_message(
-                    payload, communications, pending_events, greeting
+                    payload, communications, pending_events, greeting,
+                    session.camera_destinations, session.camera_destinations_truncated,
                 )
                 messages = [{"role": "system", "content": system_message}, *session.messages]
                 messages.append({"role": "user", "content": user_message})
@@ -290,7 +297,9 @@ class AgentService:
                         while not fits(messages) and communications:
                             communications.pop(0)
                             messages[-1]["content"] = self._user_message(
-                                payload, communications, pending_events, greeting
+                                payload, communications, pending_events, greeting,
+                                session.camera_destinations,
+                                session.camera_destinations_truncated,
                             )
                         dropped = 0
                         dropped_ticks = []
@@ -299,7 +308,9 @@ class AgentService:
                             dropped_ticks.append(tick_id)
                             dropped += len(events)
                             messages[-1]["content"] = self._user_message(
-                                payload, communications, pending_events, greeting
+                                payload, communications, pending_events, greeting,
+                                session.camera_destinations,
+                                session.camera_destinations_truncated,
                             )
                         if not fits(messages):
                             raise ContextBudgetError("current request exceeds context budget")
@@ -368,7 +379,9 @@ class AgentService:
                     if not isinstance(action, Examine) or action.target_ref in snapshot_refs
                 ]
                 if any(action.type == "jump_to_camera" for action in actions):
-                    destinations = {item.ref for item in payload.camera.destinations or []}
+                    destinations = {
+                        item.ref for item in session.camera_destinations or []
+                    }
                     actions = [
                         action for action in actions
                         if (
@@ -565,6 +578,8 @@ class AgentService:
         communications: list[dict] | None = None,
         pending_events: dict[int, list[Event]] | None = None,
         greeting: dict | None = None,
+        camera_destinations: list[CameraDestination] | None = None,
+        camera_destinations_truncated: bool | None = None,
     ) -> str:
         observations = payload.model_dump(exclude={"laws", "personality_presets"})
         if communications is not None:
@@ -576,6 +591,13 @@ class AgentService:
             observations["round_id"] = html.escape(observations["round_id"], quote=True)
         camera = observations["camera"]
         camera["area"] = html.escape(camera["area"], quote=True)
+        camera.pop("destinations_delta", None)
+        if camera_destinations is not None:
+            camera["destinations"] = [
+                destination.model_dump(mode="json") for destination in camera_destinations
+            ]
+        if camera_destinations_truncated is not None:
+            camera["destinations_truncated"] = camera_destinations_truncated
         for destination in camera["destinations"] or []:
             for key in ("name", "area"):
                 destination[key] = html.escape(destination[key], quote=True)
@@ -604,6 +626,31 @@ class AgentService:
                 for tick_id, events in pending_events.items()
             ]
         return json.dumps(observations, ensure_ascii=True, separators=(",", ":"))
+
+    @staticmethod
+    def _update_camera_destinations(session: RoundSession, camera: Camera) -> None:
+        if "destinations" in camera.model_fields_set:
+            session.camera_destinations = (
+                None if camera.destinations is None else list(camera.destinations)
+            )
+            session.camera_destinations_truncated = camera.destinations_truncated
+
+        delta = camera.destinations_delta
+        if delta is None:
+            return
+
+        had_snapshot = session.camera_destinations is not None
+        destinations = OrderedDict(
+            (destination.ref, destination)
+            for destination in session.camera_destinations or []
+        )
+        for ref in delta.remove:
+            destinations.pop(ref, None)
+        for destination in delta.upsert:
+            destinations[destination.ref] = destination
+        session.camera_destinations = list(destinations.values())
+        if not had_snapshot:
+            session.camera_destinations_truncated = True
 
     def _event_observations(self, events: list[Event]) -> list[dict]:
         observations = [event.model_dump(mode="json") for event in events]
@@ -697,10 +744,11 @@ class AgentService:
             "The latest status contains the current AI name; earlier observations "
             "may be outdated. The latest station_name is the current station name; if it is null, "
             "the station name is unavailable. Do not invent one or rely on earlier names. "
-            "Camera destinations are in the latest camera.destinations: choose jump_to_camera "
-            "targets only by their listed camera or area ref, never by inventing or reusing a ref. "
-            "Null means destinations are unavailable; an empty or truncated list is not proof "
-            "that other cameras do not exist. A jump is only a request, and even a successful "
+            "The latest camera.destinations is the maintained current list: omitted destination "
+            "updates retain the previous list, a full list replaces it, and deltas update or remove "
+            "entries. Explicit null clears the list. Choose jump_to_camera targets only by a listed "
+            "camera or area ref, never by inventing or reusing a ref. A null or truncated list does "
+            "not establish that no other cameras exist. A jump is only a request, and even a successful "
             "dispatch result does not establish the new view. Wait for subsequent camera and "
             "snapshot perception before describing the current view, location, or visible crew. "
             "A failed, missing, delayed, or conflicting result does not prove a switch; do not "

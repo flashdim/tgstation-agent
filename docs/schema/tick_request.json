@@ -193,7 +193,6 @@
               "items": {
                 "$ref": "#/$defs/CameraDestination"
               },
-              "maxItems": 20,
               "type": "array"
             },
             {
@@ -202,6 +201,17 @@
           ],
           "default": null,
           "title": "Destinations"
+        },
+        "destinations_delta": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CameraDestinationsDelta"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "destinations_truncated": {
           "default": false,
@@ -263,6 +273,29 @@
         "area"
       ],
       "title": "CameraDestination",
+      "type": "object"
+    },
+    "CameraDestinationsDelta": {
+      "additionalProperties": false,
+      "properties": {
+        "remove": {
+          "items": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Remove",
+          "type": "array"
+        },
+        "upsert": {
+          "items": {
+            "$ref": "#/$defs/CameraDestination"
+          },
+          "title": "Upsert",
+          "type": "array"
+        }
+      },
+      "title": "CameraDestinationsDelta",
       "type": "object"
     },
     "Entity": {

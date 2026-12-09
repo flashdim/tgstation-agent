@@ -7,7 +7,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 PROTOCOL_VERSION = 1
 MAX_EVENTS = 50
 MAX_ENTITIES = 60
-MAX_CAMERA_DESTINATIONS = 20
 MAX_ACTIONS = 3
 MAX_TEXT = 500
 MAX_EXAMINE_TEXT = 2_000
@@ -87,16 +86,39 @@ class CameraDestination(_Model):
     area: str
 
 
+class CameraDestinationsDelta(_Model):
+    upsert: list[CameraDestination] = Field(default_factory=list)
+    remove: list[Ref] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_unique_refs(self) -> Self:
+        upsert_refs = [destination.ref for destination in self.upsert]
+        if len(upsert_refs) != len(set(upsert_refs)):
+            raise ValueError("camera destination delta contains duplicate upserts")
+        if len(self.remove) != len(set(self.remove)):
+            raise ValueError("camera destination delta contains duplicate removals")
+        if set(upsert_refs).intersection(self.remove):
+            raise ValueError("camera destination delta cannot upsert and remove the same ref")
+        return self
+
+
 class Camera(_Model):
     area: str
     camera_ref: Ref | None = None
     x: int
     y: int
     z: int
-    destinations: list[CameraDestination] | None = Field(
-        default=None, max_length=MAX_CAMERA_DESTINATIONS
-    )
+    destinations: list[CameraDestination] | None = None
+    destinations_delta: CameraDestinationsDelta | None = None
     destinations_truncated: bool = False
+
+    @model_validator(mode="after")
+    def validate_unique_destination_refs(self) -> Self:
+        if self.destinations is not None:
+            refs = [destination.ref for destination in self.destinations]
+            if len(refs) != len(set(refs)):
+                raise ValueError("camera destinations contain duplicate refs")
+        return self
 
 
 class Event(_Model):
