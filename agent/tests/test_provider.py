@@ -53,12 +53,12 @@ def test_other_action_tools_have_specific_guidance_shared_by_providers():
     tools = {tool["function"]["name"]: tool["function"] for tool in _function_tools()}
     live = {tool["name"]: tool for tool in _live_function_declarations()}
     expected_guidance = {
-        "ai_announcement": "strict global rate limit",
-        "pda_message": "current authorized contact",
-        "track_mob": "game's restrictions",
-        "toggle_door_open": "later observation confirms",
-        "toggle_door_bolt": "does not open or close",
-        "set_door_electrified": "false de-electrifies",
+        "ai_announcement": "global rate limit",
+        "pda_message": "current messenger-network target_ref",
+        "track_mob": "game restrictions apply",
+        "toggle_door_open": "confirm the new state",
+        "toggle_door_bolt": "lock only",
+        "set_door_electrified": "true to electrify, false to de-electrify",
     }
 
     for name, guidance in expected_guidance.items():
