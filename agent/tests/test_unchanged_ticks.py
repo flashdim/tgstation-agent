@@ -23,6 +23,11 @@ def tick(number, **changes):
     })
 
 
+@pytest.fixture(autouse=True)
+def unchanged_tick_guard_enabled(monkeypatch):
+    monkeypatch.setenv("LLM_UNCHANGED_TICK_GUARD", "on")
+
+
 class Provider:
     def __init__(self, outputs):
         self.outputs = iter(outputs)
@@ -54,6 +59,12 @@ def test_new_action_on_unchanged_tick_is_suppressed(proposal):
     provider, responses = asyncio.run(run([tick(1), tick(2), tick(3)], [[], [proposal], [proposal]]))
     assert provider.calls == 3
     assert all(not response.actions for response in responses)
+
+
+def test_new_action_on_unchanged_tick_is_allowed_by_default(monkeypatch):
+    monkeypatch.delenv("LLM_UNCHANGED_TICK_GUARD")
+    _, responses = asyncio.run(run([tick(1), tick(2)], [[], [DOOR]]))
+    assert responses[1].actions[0].model_dump() == DOOR
 
 
 def test_successful_communication_does_not_authorize_new_action_or_replayed_result():

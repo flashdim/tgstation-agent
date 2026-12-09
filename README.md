@@ -119,7 +119,7 @@ See [docs/protocol.md](docs/protocol.md) for the wire protocol and `docs/schema/
 | `LLM_LIVE_COMPRESSION_TARGET_TOKENS` | Live sliding-window target; defaults to half of the trigger |
 | `LLM_ROUND_SUMMARY` | Local extractive older-context summary: `on` (default), or `off`, `false`, or `0` to disable |
 | `LLM_REPEAT_GUARD` | Acknowledged quiet-tick radio and State Laws repeat guard: `on` (default), or `off`, `false`, or `0` to disable; see [evaluation](docs/evaluation-repeat-replies.md) |
-| `LLM_UNCHANGED_TICK_GUARD` | Suppress new actions on settled unchanged ticks: `on` (default), or `off`, `false`, or `0` to disable; see [evaluation](docs/evaluation-repeat-replies.md) |
+| `LLM_UNCHANGED_TICK_GUARD` | Suppress new actions on settled unchanged ticks: `off` (default), or `on` to enable; see [evaluation](docs/evaluation-repeat-replies.md) |
 | `LLM_DIAGNOSTICS` | `summary` (default when unset); `on`, `true`, or `1` adds detailed diagnostics; `off`, `false`, or `0` disables application diagnostics |
 | `LLM_TRAFFIC_REPORT` | Per-tick message reports: `off` (default); `on`, `true`, or `1` enables them independently of diagnostics |
 

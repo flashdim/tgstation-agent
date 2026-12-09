@@ -363,7 +363,9 @@ def test_dropped_arrivals_cannot_be_reconstructed_from_contacts():
     assert state.candidate(payload) is None
 
 
-def test_candidate_does_not_authorize_unrelated_actions_on_quiet_tick():
+def test_candidate_does_not_authorize_unrelated_actions_on_quiet_tick(monkeypatch):
+    monkeypatch.setenv("LLM_UNCHANGED_TICK_GUARD", "on")
+
     async def scenario():
         door = {"type": "toggle_door_open", "door_ref": "door"}
         provider = Provider([[], [], [], [door], [door, message()]])

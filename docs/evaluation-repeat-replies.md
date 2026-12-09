@@ -11,9 +11,10 @@ contained the original question, prior assistant action, current events, and cur
 The scripted provider deliberately returns the selected actions. The repeat-guard fixtures isolate
 that guard with `LLM_UNCHANGED_TICK_GUARD=off`: an exact quiet-tick repeat is suppressed after a
 correlated successful dispatch, but a paraphrase still goes through. Lexical similarity is a test
-measurement, not a suppression key. The separate unchanged-tick fixtures exercise the default
-broader policy, including nonempty proposals, fresh context, and deferred work. These deterministic
-fixtures do not establish real-model compliance. All names, events, and text are synthetic.
+measurement, not a suppression key. The separate unchanged-tick fixtures exercise the opt-in
+broader policy, including nonempty proposals, fresh context, and deferred work, as well as proactive
+actions under the default setting. These deterministic fixtures do not establish real-model
+compliance. All names, events, and text are synthetic.
 
 ## Ledger and policy
 
@@ -63,13 +64,13 @@ delegates law text to the game. Suppression emits `state_laws.suppressed` withou
 
 ### Unchanged-tick action guard
 
-The default-on `LLM_UNCHANGED_TICK_GUARD` is independent of `LLM_REPEAT_GUARD`; set it to `off`,
-`false`, or `0` to disable it. The provider is still called, but all proposed actions are removed
-on a settled tick with no new evidence. This includes new or paraphrased messages and non-message
-actions, regardless of whether a prior dispatch was acknowledged. The first tick in a round is
-eligible for action. New events, dropped events, or changes in laws, status, camera, snapshot, or
-station name make a tick eligible. Equality is based on the complete validated fields, including
-snapshot ordering; this is not a semantic comparison of the game state.
+`LLM_UNCHANGED_TICK_GUARD` is independent of `LLM_REPEAT_GUARD` and defaults to `off`, allowing
+the agent to propose useful proactive actions on settled ticks. Set it to `on` to remove proposed
+actions on a settled tick with no new evidence. When enabled, this includes new or paraphrased
+messages and non-message actions, regardless of whether a prior dispatch was acknowledged. The
+first tick in a round is eligible for action. New events, dropped events, or changes in laws,
+status, camera, snapshot, or station name make a tick eligible. Equality is based on the complete
+validated fields, including snapshot ordering; this is not a semantic comparison of the game state.
 
 An eligible tick that yields no action retains one opportunity on a later successful generation
 for a deferred response; a provider error or deadline does not consume that opportunity. A newly
@@ -80,19 +81,19 @@ new evidence. After an eligible tick produces actions, or its deferred opportuni
 subsequent unchanged ticks are settled again. A replay uses its cached response and does not
 consume another opportunity. Reset discards the state.
 
-These are conservative heuristics, not proof that any particular action is justified by an event
-or result: an eligible tick can still contain an unrelated proposal. Conversely, delayed work after
-the opportunity expires, a follow-up after an uncorrelated result, or an emergency not represented
-in the input can be suppressed. The repeat guard continues to apply independently to eligible
-ticks. Suppression emits `unchanged_tick.suppressed` with an action count, not action contents.
+When the unchanged-tick guard is enabled, these are conservative heuristics, not proof that any
+particular action is justified by an event or result: an eligible tick can still contain an
+unrelated proposal. Conversely, delayed work after the opportunity expires, a follow-up after an
+uncorrelated result, or an emergency not represented in the input can be suppressed. The repeat
+guard continues to apply independently. Suppression emits `unchanged_tick.suppressed` with an
+action count, not action contents.
 
 This is not semantic deduplication: paraphrases, changed text, unknown results and old messages may
-repeat when the broader guard is disabled or the tick is eligible. A quiet tick cannot reveal an
-emergency or new information that the game did not report, so
-an identical urgent message in that case could be suppressed; disable the guard if this tradeoff is
-unacceptable. The model still receives the guidance and summary when the guard is disabled. Neither
-this policy nor a successful dispatch establishes exactly-once delivery. Reset clears the round's
-ledger; a process restart loses all ledger and conversation state. State is bounded per round, not
+repeat when the unchanged-tick guard is disabled or the tick is eligible. The model receives
+guidance to act only when useful and avoid repetition. A quiet tick cannot reveal an emergency or
+new information that the game did not report. Neither this policy nor a successful dispatch
+establishes exactly-once delivery. Reset clears the round's ledger; a process restart loses all
+ledger and conversation state. State is bounded per round, not
 across the number of active round IDs.
 
 ## Provider history formats

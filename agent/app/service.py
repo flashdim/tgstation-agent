@@ -397,7 +397,7 @@ class AgentService:
                 )
                 unchanged_allowed = session.ledger.filter_unchanged_actions(
                     [action for action in actions if action is not introduction],
-                    os.getenv("LLM_UNCHANGED_TICK_GUARD", "on").lower()
+                    os.getenv("LLM_UNCHANGED_TICK_GUARD", "off").lower()
                     not in {"off", "false", "0"},
                 )
                 actions = [
@@ -763,8 +763,9 @@ class AgentService:
             "does not prove a player received a communication. Recent outgoing communications "
             "list observations present at generation, not proven answers or causal attribution. "
             "Do not repeat a message already sent unless new information, a new request, or an "
-            "emergency warrants it. On unchanged ticks, take no new action unless a prior "
-            "observation or action result requires a follow-up. Do not repeat an invalid channel "
+            "emergency warrants it. On unchanged ticks, act proactively when useful; do not act "
+            "just to fill the turn. Do not repeat an "
+            "invalid channel "
             "or switch to an unverified channel; use only channels known to be available and "
             "authorized. For communication actions rejected as "
             "invalid_args, do not repeat or rephrase the same content to bypass game-side filtering; "
