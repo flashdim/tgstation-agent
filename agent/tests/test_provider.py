@@ -49,6 +49,23 @@ def test_state_laws_tool_guidance_is_shared_by_providers():
     assert set(live["parameters"]["properties"]) == {"type"}
 
 
+def test_other_action_tools_have_specific_guidance_shared_by_providers():
+    tools = {tool["function"]["name"]: tool["function"] for tool in _function_tools()}
+    live = {tool["name"]: tool for tool in _live_function_declarations()}
+    expected_guidance = {
+        "ai_announcement": "global rate limit",
+        "pda_message": "current messenger-network target_ref",
+        "track_mob": "game restrictions apply",
+        "toggle_door_open": "confirm the new state",
+        "toggle_door_bolt": "lock only",
+        "set_door_electrified": "true to electrify, false to de-electrify",
+    }
+
+    for name, guidance in expected_guidance.items():
+        assert guidance in tools[name]["description"]
+        assert live[name]["description"] == tools[name]["description"]
+
+
 def test_protocol_document_action_table_matches_generated_tool_schema():
     protocol = PROTOCOL_DOC.read_text()
     response_section = protocol.split("## Tick response", maxsplit=1)[1].split(

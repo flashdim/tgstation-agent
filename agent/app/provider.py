@@ -159,6 +159,33 @@ def _function_tools() -> list[dict[str, object]]:
                 "when laws allow. The service resolves its current authorized PDA contact. "
                 "Use only supplied current job guidance."
             )
+        elif action_type == "ai_announcement":
+            description = (
+                "Broadcast important station-wide information; the game enforces a global rate "
+                "limit."
+            )
+        elif action_type == "pda_message":
+            description = (
+                "Message a current messenger-network target_ref; never guess or reuse refs. Use "
+                "introduce_arrival for arrivals so the service resolves an authorized contact."
+            )
+        elif action_type == "track_mob":
+            description = (
+                "Request mob tracking by mob_ref from current perception; game restrictions apply."
+            )
+        elif action_type == "toggle_door_open":
+            description = (
+                "Toggle a door open or closed by current door_ref; confirm the new state later."
+            )
+        elif action_type == "toggle_door_bolt":
+            description = (
+                "Toggle door bolts (lock only) using door_ref; cooldown applies; admin-logged."
+            )
+        elif action_type == "set_door_electrified":
+            description = (
+                "Set electrification: true to electrify, false to de-electrify; cooldown applies; "
+                "admin-logged."
+            )
         tools.append(
             {
                 "type": "function",
