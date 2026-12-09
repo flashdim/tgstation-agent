@@ -6,7 +6,7 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from app.personality import profile_for_round
-from app.protocol import MAX_CAMERA_DESTINATIONS, Action, TickRequest
+from app.protocol import Action, TickRequest
 from app.provider import (
     GeminiLiveProvider,
     OpenAICompatibleProvider,
@@ -52,18 +52,22 @@ async def run(ticks, outputs):
     return provider, responses
 
 
-def test_destination_contract_is_optional_bounded_and_typed():
+def test_destination_contract_is_optional_unbounded_and_typed():
     assert tick(1).camera.destinations is None
     camera = {**CAMERA, "destinations": DESTINATIONS, "destinations_truncated": True}
     parsed = tick(1, camera).camera
     assert [entry.model_dump() for entry in parsed.destinations] == DESTINATIONS
     assert parsed.destinations_truncated
     assert tick(1, {**CAMERA, "destinations": []}).camera.destinations == []
+    many_destinations = [
+        {**DESTINATIONS[0], "ref": f"camera-{index}"} for index in range(30)
+    ]
+    assert len(tick(1, {**CAMERA, "destinations": many_destinations}).camera.destinations) == 30
     for entries in (
-        DESTINATIONS * (MAX_CAMERA_DESTINATIONS // 2 + 1),
         [{**DESTINATIONS[0], "kind": "crew"}],
         [{**DESTINATIONS[0], "ref": ""}],
         [{**DESTINATIONS[0], "ref": "x" * 65}],
+        [DESTINATIONS[0], DESTINATIONS[0]],
         [{**DESTINATIONS[0], "unknown": 1}],
     ):
         with pytest.raises(ValidationError):
@@ -90,6 +94,60 @@ def test_jump_uses_current_destination_and_defers_communications(ref):
     assert [action.model_dump() for action in responses[0].actions] == [jump]
     assert json.loads(provider.calls[0][-1]["content"])["camera"]["destinations"] == DESTINATIONS
     assert "Wait for subsequent camera and snapshot perception" in provider.calls[0][0]["content"]
+
+
+def test_omitted_destinations_reuse_the_retained_list():
+    camera = {**CAMERA, "destinations": DESTINATIONS}
+    jump = {"type": "jump_to_camera", "target_ref": "camera-ref"}
+    provider, responses = asyncio.run(run(
+        [tick(1, camera), tick(2, CAMERA)],
+        [[], [jump]],
+    ))
+    observation = json.loads(provider.calls[1][-1]["content"])
+    assert observation["camera"]["destinations"] == DESTINATIONS
+    assert responses[1].actions[0].target_ref == "camera-ref"
+
+
+def test_explicit_null_clears_the_retained_list():
+    camera = {**CAMERA, "destinations": DESTINATIONS}
+    cleared = {**CAMERA, "destinations": None}
+    jump = {"type": "jump_to_camera", "target_ref": "camera-ref"}
+    provider, responses = asyncio.run(run(
+        [tick(1, camera), tick(2, cleared)],
+        [[], [jump]],
+    ))
+    observation = json.loads(provider.calls[1][-1]["content"])
+    assert observation["camera"]["destinations"] is None
+    assert not responses[1].actions
+
+
+def test_destination_delta_upserts_and_removes_retained_refs():
+    camera = {**CAMERA, "destinations": DESTINATIONS}
+    delta_camera = {
+        **CAMERA,
+        "destinations_delta": {
+            "upsert": [{
+                "ref": "new-camera-ref", "kind": "camera",
+                "name": "Cargo Camera", "area": "Cargo",
+            }],
+            "remove": ["camera-ref"],
+        },
+    }
+    removed_jump = {"type": "jump_to_camera", "target_ref": "camera-ref"}
+    jump = {"type": "jump_to_camera", "target_ref": "new-camera-ref"}
+    provider, responses = asyncio.run(run(
+        [tick(1, camera), tick(2, delta_camera), tick(3, CAMERA)],
+        [[], [removed_jump, jump], [jump]],
+    ))
+    expected = [DESTINATIONS[1], {
+        "ref": "new-camera-ref", "kind": "camera",
+        "name": "Cargo Camera", "area": "Cargo",
+    }]
+    observation = json.loads(provider.calls[1][-1]["content"])
+    assert observation["camera"]["destinations"] == expected
+    assert "destinations_delta" not in observation["camera"]
+    assert [action.target_ref for action in responses[1].actions] == ["new-camera-ref"]
+    assert responses[2].actions[0].target_ref == "new-camera-ref"
 
 
 @pytest.mark.parametrize("destinations", [None, [], DESTINATIONS])
@@ -193,14 +251,14 @@ def test_jump_for_retained_observation_allows_one_verification():
 
 
 @pytest.mark.parametrize("kind", ["live", "openai"])
-def test_destination_cap_fits_default_budget_for_typical_tick(kind):
+def test_destination_list_fits_default_budget_for_typical_tick(kind):
     provider = (
         GeminiLiveProvider(api_key="test-key") if kind == "live"
         else OpenAICompatibleProvider(base_url="http://localhost/v1", model="test-model")
     )
     camera = {**CAMERA, "destinations": [
         {"ref": f"[0x{index:07x}]", "kind": "camera", "name": "Engineering Foyer",
-         "area": "Engineering Foyer"} for index in range(MAX_CAMERA_DESTINATIONS)
+         "area": "Engineering Foyer"} for index in range(20)
     ]}
     payload = tick(1, camera, events=[
         {"type": "radio", "time": 1, "source": "Engineer", "text": "Can you see me?"}

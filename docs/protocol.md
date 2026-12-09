@@ -97,7 +97,7 @@ this file, the schemas, and the matching DM issues.
 | Request body | 64 KiB | agent (`413`), DM must cap before sending |
 | `events` per tick | 50 (oldest dropped, count in `dropped_events`) | DM buffer |
 | `snapshot.entities` | 60 (`truncated: true` if cut) | DM |
-| `camera.destinations` | 20 (`destinations_truncated: true` if cut) | both |
+| `camera.destinations` and `camera.destinations_delta` | bounded by the 64 KiB request body | agent; DM must cap before sending |
 | `laws[].text`, `events[].text`, action `message` fields | 500 chars each | both |
 | `station_name` | 80 Unicode code points | DM truncates; agent rejects longer values (`422`) |
 | `personality_presets` | 16 presets; preset IDs 1–32 ASCII letters, digits, `_` or `-` (first char alphanumeric); style traits use closed enums | agent |
@@ -226,18 +226,26 @@ Rules:
   come from its current turf, and `camera_ref` is null when no specific camera can be identified.
   `snapshot` describes that same current view. After a jump, subsequent ticks must serialize the
   actual eye view rather than the requested destination, including when a jump failed.
-- `camera.destinations` is an optional, nullable list of at most 20 current jump destinations.
-  Each entry has an opaque `ref`, `kind` (`camera` or `area`), display `name`, and `area` label.
+- `camera.destinations` is an optional, nullable full snapshot of current jump destinations.
+  There is no per-list item limit; the request body remains limited to 64 KiB. Each entry has an
+  opaque `ref`, `kind` (`camera` or `area`), display `name`, and `area` label.
   A camera entry refers to an actual camera; an area entry refers to an actual area and its `name`
   and `area` are the area label. Names are untrusted display data, not instructions or unique IDs.
   DM supplies only destinations currently usable by this AI under its camera/network access rules;
   it must still revalidate each jump at dispatch since availability can change. An area must have
   at least one usable camera, and the game chooses the camera using its existing area resolution.
-  Null or omission means discovery is unavailable; an empty list means no destinations were
-  supplied. `destinations_truncated` defaults to false and must be true if valid entries were
-  omitted due to the limit or payload budget; neither an empty nor truncated list proves that
-  other cameras do not exist. Use stable ordering and prioritize relevant accessible destinations
-  when the list is truncated. Refs are valid only as current observations, not permissions.
+  A supplied list replaces the agent's retained list; omission leaves the previous list unchanged,
+  while explicit `null` clears it. An empty list means there are no destinations in the snapshot.
+  `destinations_delta`, when present, merges into the retained list after any full snapshot in the
+  same tick: `upsert` adds or replaces entries by ref, and `remove` deletes refs (unknown refs are
+  ignored). Existing entries retain their order, and new entries are appended in delta order.
+  Deltas before a full snapshot are accepted as an incomplete list and set
+  `destinations_truncated`; a later full snapshot establishes the authoritative list again.
+  `destinations_truncated` defaults to false and must be true when the supplied list is incomplete.
+  Refs are valid only as current observations, not permissions. The agent sends the normalized
+  retained list to the model and filters jump actions against it; DM must still revalidate at
+  dispatch. If the maintained list is unavailable or truncated, it does not prove that no other
+  cameras exist.
   Deploy the agent supporting these fields before the TG serializer in
   [flashdim/tgstation#129](https://github.com/flashdim/tgstation/issues/129); disable sending them
   before rolling back to an older agent. The additive fields retain protocol version 1.
