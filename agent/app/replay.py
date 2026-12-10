@@ -305,7 +305,7 @@ def main():
     parser.add_argument("--model")
     parser.add_argument("--base-url")
     parser.add_argument("--max-ticks", type=int)
-    parser.add_argument("--context-tokens", type=int, default=32768)
+    parser.add_argument("--context-tokens", type=int, default=131072)
     parser.add_argument("--output-tokens", type=int, default=1024)
     args = parser.parse_args()
     scenario = Scenario(seed=args.seed, ticks=args.ticks, cadence_seconds=args.cadence_seconds)
