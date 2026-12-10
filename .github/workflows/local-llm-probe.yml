@@ -82,7 +82,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-            experimental: true
           - alias: gemma4-e2b
             experimental: true
             sha256: 0f1a91a281de002438842f54b4a186d7ea913be290c22ba2d10314e67e0e193a
