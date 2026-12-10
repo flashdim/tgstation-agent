@@ -26,6 +26,8 @@ _SUMMARY_FIELDS = {
     "timeout_ms",
     "action_count",
     "event_count",
+    "camera_destinations",
+    "camera_destinations_truncated",
     "evicted_turns",
     "status",
     "request_id",

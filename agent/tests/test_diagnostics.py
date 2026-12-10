@@ -385,6 +385,8 @@ def test_summary_escapes_line_breaks_and_rejects_free_form_reason(
         reason="upstream returned private response text",
         error_type="ValueError\nforged",
         event_count=3,
+        camera_destinations=42,
+        camera_destinations_truncated=True,
     )
 
     output = capsys.readouterr().out
@@ -392,6 +394,8 @@ def test_summary_escapes_line_breaks_and_rejects_free_form_reason(
     assert "forged" not in output
     assert "private response text" not in output
     assert "event_count=3" in output
+    assert "camera_destinations=42" in output
+    assert "camera_destinations_truncated=true" in output
 
 
 @pytest.mark.parametrize("verbosity", ["off", "false", "0"])

@@ -290,6 +290,8 @@ async def tick(payload: TickRequest, request: Request) -> TickResponse:
         "tick.received",
         result="accepted",
         event_count=len(payload.events),
+        camera_destinations=len(payload.camera.destinations or []),
+        camera_destinations_truncated=payload.camera.destinations_truncated,
     )
     for event in payload.events:
         diagnostics.summary(
