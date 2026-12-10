@@ -656,7 +656,7 @@ def test_external_service_deadline_remains_timeout_error_after_cleanup(install_s
 
 
 @pytest.mark.parametrize(("trigger", "target"), [
-    (0, 0), (100, 0), (100, 100), (100, 101), (32768, 100), (32000, 100),
+    (0, 0), (100, 0), (100, 100), (100, 101), (131072, 100), (130049, 100),
 ])
 def test_invalid_compression_configuration_rejected(trigger, target):
     with pytest.raises(ProviderConfigurationError, match="compression"):
