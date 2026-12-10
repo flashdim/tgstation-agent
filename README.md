@@ -491,8 +491,6 @@ pulling the images, inference needs no network download. Remove the specific mod
 you want to reclaim its disk space; `docker compose down` does not delete it.
 
 **CPU results are experimental, not real-time defaults.** In an earlier 4-vCPU GitHub runner sample,
-The historical Qwen3 and Gemma 4 E2B timings no longer describe the active CPU probe matrix; the
-current matrix uses Gemma 3 1B IT, and its timings have not yet been measured here.
 Gemini took 0.5–0.8s. These are tiny samples, not compliance or long-round benchmarks.
 The CPU probes explicitly use 180s request / 185s generation budgets, which are unsuitable for the
 game's default 10s HTTP timeout. For isolated CPU experiments, set those agent values explicitly;

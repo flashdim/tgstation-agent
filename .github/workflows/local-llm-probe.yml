@@ -82,10 +82,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - alias: gemma3-1b-it
             experimental: true
-            sha256: 4d5aedbf0a3f3ae9049b9e7277fa7d9f4454681427275bea9f02be6dade17494
-            url: https://huggingface.co/unsloth/gemma-3-1b-it-GGUF/resolve/91514ed3176cdc07ca8ccfedb6b3cf4b6476b820/gemma-3-1b-it-Q4_K_M.gguf
+          - alias: gemma4-e2b
+            experimental: true
+            sha256: 0f1a91a281de002438842f54b4a186d7ea913be290c22ba2d10314e67e0e193a
+            url: https://huggingface.co/axteam/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-GGUF-Q4_K_M.gguf
     env:
       MODEL_SHA256: ${{ matrix.sha256 }}
       MODEL_URL: ${{ matrix.url }}
