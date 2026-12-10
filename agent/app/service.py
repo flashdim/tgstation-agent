@@ -656,9 +656,9 @@ class AgentService:
         observations = [event.model_dump(mode="json") for event in events]
         for event in observations:
             if event["type"] == "human_arrival":
-                for field in ("arrival_name", "arrival_job"):
-                    if event[field] is not None:
-                        event[field] = html.escape(event[field], quote=True)
+                for arrival_field in ("arrival_name", "arrival_job"):
+                    if event[arrival_field] is not None:
+                        event[arrival_field] = html.escape(event[arrival_field], quote=True)
                 continue
             tag = CREW_EVENT_TYPES.get(event["type"], "untrusted_event")
             source = html.escape(event["source"] or "Unknown", quote=True)
