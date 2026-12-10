@@ -468,7 +468,7 @@ independently; a failed action does not stop later ones.
 | `state_laws` | none | invoke the game's State Laws behavior using the current game-owned laws and settings |
 | `pda_message` | `target_ref`, `message` | target must be on the messenger network |
 | `jump_to_camera` | `target_ref` | ref from the current `camera.destinations` |
-| `track_mob` | `mob_ref` | respects tracking restrictions |
+| `track_mob` | `mob_ref` from the latest perception snapshot | follows a living character when the station camera system can track them |
 | `examine` | `target_ref` | ref from the latest `snapshot.entities`; respects examine cooldown |
 | `toggle_door_open` | `door_ref` | via the `attack_ai` path |
 | `toggle_door_bolt` | `door_ref` | cooldown, admin-logged |

@@ -405,7 +405,7 @@ class JumpToCamera(_Model):
 
 class TrackMob(_Model):
     type: Literal["track_mob"]
-    mob_ref: Ref
+    mob_ref: Ref = Field(description="Living character ref from the latest perception snapshot")
 
 
 class Examine(_Model):

@@ -55,7 +55,7 @@ def test_other_action_tools_have_specific_guidance_shared_by_providers():
     expected_guidance = {
         "ai_announcement": "global rate limit",
         "pda_message": "current messenger-network target_ref",
-        "track_mob": "game restrictions apply",
+        "track_mob": "living character",
         "toggle_door_open": "confirm the new state",
         "toggle_door_bolt": "lock only",
         "set_door_electrified": "true to electrify, false to de-electrify",
