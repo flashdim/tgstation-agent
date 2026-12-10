@@ -26,7 +26,7 @@ from app.protocol import (
     TickRequest,
     TickResponse,
 )
-from app.provider import ActionProvider, ContextBudgetError, ProviderError, RequestDiagnostics
+from app.provider import ActionProvider, ContextBudgetError, ProviderError
 from app.round_summary import MAX_INPUT_BYTES, MAX_SUMMARY_BYTES, merge_summary
 
 logger = logging.getLogger(__name__)
@@ -45,26 +45,6 @@ def _legacy_warning_needed() -> bool:
         "false",
         "0",
     }
-
-
-def _log_failed_request(
-    provider: ActionProvider, messages: list[dict[str, str]], result: str
-) -> RequestDiagnostics | None:
-    request_diagnostics = getattr(provider, "request_diagnostics", None)
-    if not callable(request_diagnostics):
-        return None
-    details = request_diagnostics(messages)
-    diagnostics.emit(
-        "provider.request.error",
-        direction="outbound",
-        result=result,
-        request=details.request,
-        estimated_total=details.estimated_total,
-        context_limit=details.context_limit,
-        output_reserve=details.output_tokens,
-        extra_secrets=details.extra_secrets,
-    )
-    return details
 
 
 class TickConflictError(Exception):
@@ -293,7 +273,6 @@ class AgentService:
                 started = time.monotonic()
                 outcome = "success"
                 generated_action_count = 0
-                request_info = None
                 diagnostics.summary(
                     "generation.started",
                     result="started",
@@ -349,20 +328,7 @@ class AgentService:
                         generated_action_count = len(actions)
                 except ContextBudgetError:
                     outcome = "context_budget_exceeded"
-                    request_info = _log_failed_request(
-                        provider, messages, result=outcome
-                    )
-                    if request_info is None:
-                        logger.warning(
-                            "Current model request exceeds the configured context budget"
-                        )
-                    else:
-                        logger.warning(
-                            "Current model request exceeds the configured context budget: "
-                            "estimated_total=%d context_limit=%d",
-                            request_info.estimated_total,
-                            request_info.context_limit,
-                        )
+                    logger.warning("Current model request exceeds the configured context budget")
                     actions = []
                 except TimeoutError:
                     outcome = "generation_deadline"
@@ -381,7 +347,6 @@ class AgentService:
                         if ctx.get("provider_outcome") == "provider_timeout"
                         else "provider_error"
                     )
-                    request_info = _log_failed_request(provider, messages, result=outcome)
                     if _legacy_warning_needed():
                         logger.warning(
                             "Provider error for round=%s tick_id=%s",
@@ -480,18 +445,6 @@ class AgentService:
                         else None
                     ),
                     action_count=len(actions),
-                    estimated_total=(
-                        request_info.estimated_total if request_info is not None
-                        and outcome == "context_budget_exceeded" else None
-                    ),
-                    context_limit=(
-                        request_info.context_limit if request_info is not None
-                        and outcome == "context_budget_exceeded" else None
-                    ),
-                    output_reserve=(
-                        request_info.output_tokens if request_info is not None
-                        and outcome == "context_budget_exceeded" else None
-                    ),
                 )
                 response = TickResponse(
                     version=payload.version, tick_id=payload.tick_id, actions=actions

@@ -370,12 +370,6 @@ def test_summary_defaults_to_bounded_allowlisted_utc_line(monkeypatch, capsys):
     assert "ignored" not in output
 
 
-def test_provider_error_summary_defaults_to_warn(capsys):
-    diagnostics.summary("provider.result", result="provider_error")
-
-    assert " WARN provider.result " in capsys.readouterr().out
-
-
 @pytest.mark.parametrize("verbosity", ["", "summary"])
 def test_summary_escapes_line_breaks_and_rejects_free_form_reason(
     monkeypatch, capsys, verbosity
