@@ -656,7 +656,7 @@ def test_external_service_deadline_remains_timeout_error_after_cleanup(install_s
 
 
 @pytest.mark.parametrize(("trigger", "target"), [
-    (0, 0), (100, 0), (100, 100), (100, 101), (32768, 100), (32000, 100),
+    (0, 0), (100, 0), (100, 100), (100, 101), (131072, 100), (130049, 100),
 ])
 def test_invalid_compression_configuration_rejected(trigger, target):
     with pytest.raises(ProviderConfigurationError, match="compression"):
@@ -791,8 +791,8 @@ def test_config_is_accepted_by_installed_sdk_and_usage_zero_is_not_missing(insta
         session = GeminiLiveProvider(api_key="test-key").create_session()
         await session.generate(messages())
         config = types.LiveConnectConfig.model_validate(sdk.configs[0])
-        assert config.context_window_compression.trigger_tokens == 16384
-        assert config.context_window_compression.sliding_window.target_tokens == 8192
+        assert config.context_window_compression.trigger_tokens == 65536
+        assert config.context_window_compression.sliding_window.target_tokens == 32768
         assert session.last_usage == {"prompt_token_count": 0, "response_token_count": 0}
         await session.generate(messages("second"))
         await session.aclose()

@@ -113,7 +113,7 @@ See [docs/protocol.md](docs/protocol.md) for the wire protocol and `docs/schema/
 | `LLM_TIMEOUT_SECONDS` | Positive finite request timeout, default `9` |
 | `LLM_DEADLINE_SECONDS` | Positive finite total generation deadline, default `10` |
 | `LLM_FALLBACK_MODEL` | Defaults to `gemini-3.8-live` for Live; empty disables it; custom endpoints have no implicit fallback |
-| `LLM_CONTEXT_TOKENS` | Positive total context budget for both primary and fallback, default `32768` |
+| `LLM_CONTEXT_TOKENS` | Positive total context budget for both primary and fallback, default `131072` |
 | `LLM_OUTPUT_TOKENS` | Positive reserved output tokens, less than context budget, default `1024` |
 | `LLM_LIVE_COMPRESSION_TRIGGER_TOKENS` | Live sliding-window trigger; defaults to half of `LLM_CONTEXT_TOKENS` |
 | `LLM_LIVE_COMPRESSION_TARGET_TOKENS` | Live sliding-window target; defaults to half of the trigger |
@@ -481,7 +481,7 @@ docker compose logs tgstation-agent-llm
 ```
 
 Allow at least 3 GB disk for the GGUF, additional image space, and roughly 6 GB available RAM for the
-4B model; the default 32768-token context needs additional memory, and actual usage varies.
+4B model; the default 131072-token context needs additional memory, and actual usage varies.
 The local server's `--ctx-size` follows `LLM_CONTEXT_TOKENS`; set both according to available
 memory and model support before starting. A smaller window may reject even the minimum request.
 `LLM_LOCAL_THREADS` defaults to `4`;
@@ -491,7 +491,6 @@ pulling the images, inference needs no network download. Remove the specific mod
 you want to reclaim its disk space; `docker compose down` does not delete it.
 
 **CPU results are experimental, not real-time defaults.** In an earlier 4-vCPU GitHub runner sample,
-Qwen3 took approximately 40s/9s/9s for three isolated tool-call requests. Gemma 4 E2B took 28s/14s/18s;
 Gemini took 0.5–0.8s. These are tiny samples, not compliance or long-round benchmarks.
 The CPU probes explicitly use 180s request / 185s generation budgets, which are unsuitable for the
 game's default 10s HTTP timeout. For isolated CPU experiments, set those agent values explicitly;

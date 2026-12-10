@@ -42,7 +42,7 @@ LLM_API_KEY=... python -m app.replay --provider gemini --model MODEL --max-ticks
 
 Use an authorized endpoint; these examples are placeholders, not provider recommendations.
 The max is a hard cap on generation ticks, not a cost guarantee. Context and output limits are
-controlled by `--context-tokens` and `--output-tokens` (defaults 32768 and 1024); service and
+controlled by `--context-tokens` and `--output-tokens` (defaults 131072 and 1024); service and
 provider deadlines still apply. There is no automatic paid fallback or mandatory live CI gate.
 Provider results, timing, configuration and availability are nondeterministic. The fake malformed
 output and fake infrastructure failure apply only to mock modes. Synthetic action results are
