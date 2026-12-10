@@ -211,6 +211,7 @@
       "additionalProperties": false,
       "properties": {
         "mob_ref": {
+          "description": "Living character ref from the latest perception snapshot",
           "maxLength": 64,
           "minLength": 1,
           "title": "Mob Ref",
