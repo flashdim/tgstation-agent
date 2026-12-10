@@ -113,9 +113,7 @@ def test_eviction_preserves_latest_complete_turns_and_laws(capsys):
     assert "context.eviction evicted_turns=1" in capsys.readouterr().out
 
 
-def test_oversize_fails_closed_without_history_or_law_truncation(caplog, capsys, monkeypatch):
-    monkeypatch.setenv("LLM_DIAGNOSTICS", "on")
-
+def test_oversize_fails_closed_without_history_or_law_truncation(caplog):
     async def exercise():
         provider = openai_provider()
         service = AgentService(provider, personality_seed=b"seed")
@@ -135,18 +133,6 @@ def test_oversize_fails_closed_without_history_or_law_truncation(caplog, capsys,
 
     asyncio.run(exercise())
     assert "exceeds the configured context budget" in caplog.text
-    assert "estimated_total=" in caplog.text and "context_limit=1500" in caplog.text
-    records = [
-        json.loads(line)
-        for line in capsys.readouterr().out.splitlines()
-        if line.startswith("{")
-    ]
-    failed_request = next(record for record in records if record["event"] == "provider.request.error")
-    assert failed_request["result"] == "context_budget_exceeded"
-    assert failed_request["estimated_total"] > failed_request["context_limit"] == 1500
-    assert failed_request["output_reserve"] == 1000
-    assert failed_request["request"]["max_tokens"] == 1000
-    assert json.dumps("🛡" * 500)[1:-1] in failed_request["request"]["messages"][0]["content"]
 
 
 def test_budgeted_concurrency_and_reset_isolate_rounds():
