@@ -11,6 +11,7 @@ from urllib.parse import quote, quote_plus, urlsplit, urlunsplit
 
 context: contextvars.ContextVar[dict | None] = contextvars.ContextVar("diagnostics", default=None)
 MAX_RECORD_CHARS = 32768
+MAX_REQUEST_RECORD_CHARS = 131072
 MAX_SUMMARY_CHARS = 4096
 MAX_DEPTH = 64
 REDACTED = "[REDACTED]"
@@ -42,6 +43,9 @@ _SUMMARY_FIELDS = {
     "cached_content_token_count",
     "tool_use_prompt_token_count",
     "thoughts_token_count",
+    "estimated_total",
+    "context_limit",
+    "output_reserve",
 }
 _SUMMARY_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}$")
 _SUMMARY_TEXT = re.compile(r"^[\w][\w .:/@+-]{0,127}$", re.UNICODE)
@@ -89,6 +93,8 @@ def summary(event: str, *, level: str = "INFO", **fields: object) -> None:
         return
 
     level = level.upper() if isinstance(level, str) else "INFO"
+    if fields.get("result") == "provider_error" and level == "INFO":
+        level = "WARN"
     if level == "WARNING":
         level = "WARN"
     if level not in {"INFO", "WARN", "ERROR"}:
@@ -164,6 +170,7 @@ def sanitize(value: object, extra_secrets: tuple[str, ...] = ()) -> object:
             return {
                 clean(str(key), depth + 1): REDACTED
                 if _SENSITIVE_KEY.search(str(key))
+                and not (key in {"max_tokens", "max_output_tokens"} and type(val) is int)
                 else clean(val, depth + 1)
                 for key, val in item.items()
             }
@@ -202,13 +209,14 @@ def emit(event: str, *, extra_secrets: tuple[str, ...] = (), **fields: object) -
     record = {"event": event, **(context.get() or {}), **fields}
     safe = sanitize(record, extra_secrets)
     encoded = json.dumps(safe, ensure_ascii=True, separators=(",", ":"))
-    if len(encoded) > MAX_RECORD_CHARS:
+    max_chars = MAX_REQUEST_RECORD_CHARS if event == "provider.request.error" else MAX_RECORD_CHARS
+    if len(encoded) > max_chars:
         encoded = json.dumps(
             {
                 "event": event,
                 "request_id": (context.get() or {}).get("request_id"),
                 "truncated": True,
-                "preview": encoded[: MAX_RECORD_CHARS // 8],
+                "preview": encoded[: max_chars // 8],
             },
             ensure_ascii=True,
             separators=(",", ":"),

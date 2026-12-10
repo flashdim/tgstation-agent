@@ -7,6 +7,7 @@ import math
 import os
 import time
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated, Protocol
 
 from google import genai
@@ -81,8 +82,20 @@ class RequestBudget:
         serialized = json.dumps(request, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
         return len(serialized) + REQUEST_FRAMING_ALLOWANCE + 64 * message_count
 
+    def total(self, request: dict, message_count: int) -> int:
+        return self.estimate(request, message_count) + self.output_tokens
+
     def fits(self, request: dict, message_count: int) -> bool:
-        return self.estimate(request, message_count) + self.output_tokens <= self.context_tokens
+        return self.total(request, message_count) <= self.context_tokens
+
+
+@dataclass(frozen=True)
+class RequestDiagnostics:
+    request: dict
+    estimated_total: int
+    context_limit: int
+    output_tokens: int
+    extra_secrets: tuple[str, ...] = ()
 
 
 @asynccontextmanager
@@ -364,7 +377,10 @@ class GeminiLiveProvider:
         return GeminiLiveSession(self)
 
     def request_fits(self, messages: list[dict[str, str]]) -> bool:
-        request = {
+        return self.budget.fits(self._request_for_budget(messages), len(messages))
+
+    def _request_for_budget(self, messages: list[dict[str, str]]) -> dict:
+        return {
             "model": max((self.model, self.fallback_model or ""), key=lambda m: len(json.dumps(m))),
             "config": {
                 "response_modalities": ["AUDIO"],
@@ -381,7 +397,16 @@ class GeminiLiveProvider:
             ],
             "input": {"text": messages[-1]["content"]},
         }
-        return self.budget.fits(request, len(messages))
+
+    def request_diagnostics(self, messages: list[dict[str, str]]) -> RequestDiagnostics:
+        request = self._request_for_budget(messages)
+        return RequestDiagnostics(
+            request=request,
+            estimated_total=self.budget.total(request, len(messages)),
+            context_limit=self.budget.context_tokens,
+            output_tokens=self.budget.output_tokens,
+            extra_secrets=(self.api_key,),
+        )
 
     async def _complete(self, model: str, messages: list[dict[str, str]]) -> list[ToolAction]:
         if (
@@ -582,7 +607,10 @@ class OpenAICompatibleProvider:
         )
 
     def request_fits(self, messages: list[dict[str, str]]) -> bool:
-        request = {
+        return self.budget.fits(self._request_for_budget(messages), len(messages))
+
+    def _request_for_budget(self, messages: list[dict[str, str]]) -> dict:
+        return {
             "model": max((self.model, self.fallback_model or ""), key=lambda m: len(json.dumps(m))),
             "messages": messages,
             "tools": _function_tools(),
@@ -590,7 +618,16 @@ class OpenAICompatibleProvider:
             "parallel_tool_calls": True,
             "max_tokens": self.budget.output_tokens,
         }
-        return self.budget.fits(request, len(messages))
+
+    def request_diagnostics(self, messages: list[dict[str, str]]) -> RequestDiagnostics:
+        request = self._request_for_budget(messages)
+        return RequestDiagnostics(
+            request=request,
+            estimated_total=self.budget.total(request, len(messages)),
+            context_limit=self.budget.context_tokens,
+            output_tokens=self.budget.output_tokens,
+            extra_secrets=self._diagnostic_secrets,
+        )
 
     async def _complete(self, model: str, messages: list[dict[str, str]]) -> ChatCompletion:
         tools = _function_tools()
