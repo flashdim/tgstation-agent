@@ -171,7 +171,8 @@ def _function_tools() -> list[dict[str, object]]:
             )
         elif action_type == "track_mob":
             description = (
-                "Request mob tracking by mob_ref from current perception; game restrictions apply."
+                "Follow a living character using its mob_ref from the latest perception snapshot. "
+                "Tracking may fail if the character is no longer trackable by the station camera system."
             )
         elif action_type == "toggle_door_open":
             description = (

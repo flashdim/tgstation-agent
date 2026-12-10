@@ -213,6 +213,7 @@
         "mob_ref": {
           "maxLength": 64,
           "minLength": 1,
+          "description": "Living character ref from the latest perception snapshot",
           "title": "Mob Ref",
           "type": "string"
         },
