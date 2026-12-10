@@ -368,6 +368,7 @@ def test_verbose_mode_keeps_detailed_provider_and_generation_diagnostics(monkeyp
             records.append(record)
 
     provider_response = next(record for record in records if record["event"] == "provider.response")
+    failed_request = next(record for record in records if record["event"] == "provider.request.error")
     generation_result = next(
         record for record in records if record["event"] == "generation.result"
     )
@@ -377,6 +378,15 @@ def test_verbose_mode_keeps_detailed_provider_and_generation_diagnostics(monkeyp
     assert provider_response["status"] == 429
     assert generation_result["outcome"] == "provider_error"
     assert generation_result["actions"] == []
+    assert failed_request["result"] == "provider_error"
+    assert failed_request["request"]["messages"] == (
+        provider.client.chat.completions.create.call_args.kwargs["messages"]
+    )
+    assert any(
+        line.startswith("20") and " WARN generation.result " in line
+        and 'result="provider_error"' in line
+        for line in output
+    )
     assert "sensitive upstream response" not in "\n".join(output)
 
 

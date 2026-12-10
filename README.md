@@ -154,6 +154,11 @@ can be retried. Sessions and their histories remain isolated by round and are cl
 or restart. Persistent Live has a separate retained-context reservation described below; server-side
 compression does not replace these request and output limits.
 
+An unfit request warning reports `estimated_total`, including the reserved output budget, and
+`context_limit`. The estimate uses the byte-based budget units described above, not actual tokenizer
+counts. With `LLM_DIAGNOSTICS=on`, failed requests also include the sanitized provider request in a
+`provider.request.error` record.
+
 ### Older-context summaries
 
 By default, successful ticks schedule a local, asynchronous **extractive**, not model-generated,
@@ -358,8 +363,9 @@ Detailed mode may include request, prompt, response, and provider diagnostic dat
 redaction are defense-in-depth and cannot guarantee that sensitive player content will be removed.
 Treat detailed logs as potentially containing sensitive player content even after redaction. Restrict
 access and sharing accordingly. Detail records include `http.request`, `provider.dispatch`,
-`provider.response`, `generation.result`, and `http.response` events. Match `request_id` across
-these records; round and tick IDs are included when available. Depending on the event, records can
+`provider.response`, `provider.request.error`, `generation.result`, and `http.response` events.
+Match `request_id` across these records; round and tick IDs are included when available. Depending
+on the event, records can
 contain request/response bodies, messages, tool definitions or arguments, model and primary/fallback
 attempt, action data, outcome, status, and elapsed time. Provider errors log exception type/status,
 not arbitrary upstream error text. Container access logs are disabled, including routine `/health`
