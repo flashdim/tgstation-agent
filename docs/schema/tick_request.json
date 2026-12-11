@@ -600,6 +600,21 @@
           "description": "Speaker name; untrusted crew data",
           "title": "Source"
         },
+        "speaker_ref": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Opaque BYOND mob ref for the observed crew speaker, when safely identifiable",
+          "title": "Speaker Ref"
+        },
         "text": {
           "default": "",
           "maxLength": 500,
