@@ -180,6 +180,10 @@ class Event(_Model):
         default=None,
         description="Opaque BYOND ref; for pda events, the authorized private-reply target",
     )
+    speaker_ref: Ref | None = Field(
+        default=None,
+        description="Opaque BYOND mob ref for the observed crew speaker, when safely identifiable",
+    )
     text: Text = ""
     event_id: EventId | None = Field(
         default=None,
@@ -203,7 +207,9 @@ class Event(_Model):
         if self.type == "human_arrival":
             if self.arrival_id is None or self.arrival_kind is None:
                 raise ValueError("human_arrival requires arrival_id and arrival_kind")
-            if any(value is not None for value in (self.source, self.job, self.channel, self.ref)):
+            if any(value is not None for value in (
+                self.source, self.job, self.channel, self.ref, self.speaker_ref
+            )):
                 raise ValueError("human_arrival must use arrival-specific identity fields")
             if self.text:
                 raise ValueError("human_arrival cannot include generic event text")
@@ -216,6 +222,8 @@ class Event(_Model):
             raise ValueError("arrival-specific fields are only valid for human_arrival")
         if self.type == "pda" and self.ref is None:
             raise ValueError("pda events require a reply target ref")
+        if self.speaker_ref is not None and self.type not in {"radio", "speech", "pda"}:
+            raise ValueError("speaker_ref is only valid for crew communication events")
         if self.type not in {"radio", "speech"} and self.event_id is not None:
             raise ValueError("event_id is only valid for crew speech or radio events")
         return self

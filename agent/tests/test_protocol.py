@@ -48,6 +48,17 @@ def test_speech_event_id_is_optional_and_bounded():
                 )
 
 
+def test_speaker_ref_is_optional_and_only_valid_for_crew_messages():
+    event = {"type": "radio", "time": 1, "text": "Hello", "speaker_ref": "[0x1234]"}
+    assert TickRequest.model_validate({**REQ, "events": [event]}).events[0].speaker_ref == "[0x1234]"
+    for speaker_ref in ("", "x" * 65):
+        with pytest.raises(ValidationError):
+            TickRequest.model_validate({**REQ, "events": [{**event, "speaker_ref": speaker_ref}]})
+    invalid = {"type": "alert", "time": 1, "text": "Hello", "speaker_ref": "[0x1234]"}
+    with pytest.raises(ValidationError):
+        TickRequest.model_validate({**REQ, "events": [invalid]})
+
+
 def test_event_id_is_rejected_for_non_speech_events():
     event = {"type": "alert", "time": 1, "text": "Hello", "event_id": "utterance_1"}
     with pytest.raises(ValidationError):
@@ -187,6 +198,7 @@ def test_pre_arrival_v1_receiver_rejects_new_event():
         job: str | None = None
         channel: str | None = None
         ref: str | None = None
+        speaker_ref: str | None = None
         text: str = ""
 
     assert LegacyEvent.model_validate(REQ["events"][0]).type == "radio"
@@ -220,6 +232,7 @@ def test_arrival_conditional_requirements_are_exported_in_schema():
     assert speech_condition["else"]["properties"]["event_id"] == {"type": "null"}
     assert pda_condition["then"]["required"] == ["ref"]
     assert pda_condition["then"]["properties"]["ref"] == {"type": "string"}
+    assert event_schema["properties"]["speaker_ref"]["anyOf"][0]["maxLength"] == 64
     event_id_schema = event_schema["properties"]["event_id"]["anyOf"][0]
     assert event_id_schema["maxLength"] == 64
     assert event_id_schema["pattern"] == "^[A-Za-z0-9_-]+$"

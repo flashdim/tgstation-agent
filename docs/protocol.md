@@ -146,7 +146,7 @@ answers. See the [failure-recovery behavior](../README.md#persistent-gemini-live
       {"ref": "[0x2000790]", "kind": "area", "name": "Engineering", "area": "Engineering"}
     ], "destinations_truncated": false},
   "events": [
-    {"type": "radio", "time": 1830.5, "source": "John Doe", "job": "Captain",
+    {"type": "radio", "time": 1830.5, "source": "John Doe", "speaker_ref": "[0x1234]", "job": "Captain",
      "channel": "Command", "text": "AI, open the vault."},
     {"type": "speech", "time": 1831.0, "source": "Unknown", "text": "Hello.",
      "event_id": "speech_17"},
@@ -213,7 +213,9 @@ Rules:
   before rolling the agent back. This additive optional field retains version `1`.
 - `events[].source`, `job` and `text` are crew-controlled and untrusted. The agent wraps and escapes them
   (`<crew_radio speaker="...">` or `<crew_pda speaker="...">`); DM only strips BYOND markup and control
-  characters.
+  characters. Optional `speaker_ref` is an opaque mob ref for the actual speaker on `radio`, `speech`
+  or `pda` events. It is omitted for concealed voices and messages without a safely identifiable
+  living sender. The agent may pass it to `track_mob`; DM must revalidate it at dispatch.
 - `time` is world time in seconds. `tick_id` is monotonic within a round and echoed back.
 - `ref` values are opaque BYOND `REF()` strings. The agent must only echo refs it received.
 - `pda` is an additive event variant for an incoming PDA direct message. It requires `ref` to contain
