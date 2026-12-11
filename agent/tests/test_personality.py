@@ -77,7 +77,11 @@ def test_concurrent_ticks_share_profile_and_reset_clears_session_profile():
         service = AgentService(provider, personality_seed=b"test-seed")
         sessions = SessionStore()
         requests = [
-            TickRequest.model_validate({**TICK, "tick_id": tick_id})
+            TickRequest.model_validate({
+                **TICK,
+                "tick_id": tick_id,
+                "camera": {**TICK["camera"], "x": tick_id},
+            })
             for tick_id in (1, 2)
         ]
 

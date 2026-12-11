@@ -18,7 +18,7 @@ def tick(number, round_id="a", area="Bridge", events=None):
         "round_id": round_id,
         "laws": [{"kind": "inherent", "text": "Current law"}],
         "status": {"name": "AI", "health": 100, "max_health": 100, "power": "normal"},
-        "camera": {"area": area, "x": 1, "y": 2, "z": 1},
+        "camera": {"area": area, "x": number, "y": 2, "z": 1},
         "events": events or [],
     })
 

@@ -269,6 +269,7 @@ class AgentService:
                     ctx = diagnostics.context.get()
                     if ctx is not None:
                         ctx["outcome"] = "unchanged"
+                        ctx["summary_result"] = "unchanged"
                     return response
                 has_pda_messages = any(event.type == "pda" for event in payload.events) or any(
                     event.type == "pda"
