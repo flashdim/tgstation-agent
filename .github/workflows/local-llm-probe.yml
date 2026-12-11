@@ -84,7 +84,7 @@ jobs:
         include:
           - alias: gemma4-e2b
             experimental: true
-            sha256: 0f1a91a281de002438842f54b4a186d7ea913be290c22ba2d10314e67e0e193a
+            sha256: f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f
             url: https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf
     env:
       MODEL_SHA256: ${{ matrix.sha256 }}
