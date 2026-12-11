@@ -730,6 +730,9 @@ def test_failed_latest_attempt_does_not_inherit_older_success(monkeypatch):
 
 STATE_LAWS = {"type": "state_laws"}
 LAWS_SUCCESS = {"action_index": 0, "type": "state_laws", "ok": True, "response_tick_id": 1}
+LAWS_REQUEST = {
+    "type": "radio", "time": 1, "source": "Synthetic crew", "text": "State your laws."
+}
 
 
 def test_state_laws_success_survives_timeout_and_long_quiet_history():
@@ -743,7 +746,7 @@ def test_state_laws_success_survives_timeout_and_long_quiet_history():
     async def run():
         provider = TimeoutProvider(tuple([(STATE_LAWS,)] + [()] * 18 + [(STATE_LAWS,)]))
         service, sessions = AgentService(provider), SessionStore()
-        first = await service.process_tick(_tick(1), sessions)
+        first = await service.process_tick(_tick(1, {"events": [LAWS_REQUEST]}), sessions)
         timeout = await service.process_tick(_tick(2, {"action_results": [LAWS_SUCCESS]}), sessions)
         for tick_id in range(3, 21):
             await service.process_tick(_tick(tick_id), sessions)
@@ -775,7 +778,7 @@ def test_state_laws_success_survives_unrelated_events_and_provider_errors():
     async def run():
         provider = ErrorProvider(((STATE_LAWS,), (), (REPLY,), (), (), (STATE_LAWS,)))
         service, sessions = AgentService(provider), SessionStore()
-        first = await service.process_tick(_tick(1), sessions)
+        first = await service.process_tick(_tick(1, {"events": [LAWS_REQUEST]}), sessions)
         acknowledged = await service.process_tick(
             _tick(
                 2,
@@ -826,17 +829,12 @@ def test_state_laws_request_survives_provider_error(text):
             return await super().generate(messages)
 
     async def run():
-        provider = ErrorProvider(((STATE_LAWS,), (), (STATE_LAWS,)))
+        provider = ErrorProvider(((STATE_LAWS,), (STATE_LAWS,)))
         service, sessions = AgentService(provider), SessionStore()
-        await service.process_tick(_tick(1), sessions)
         await service.process_tick(
-            _tick(2, {
-                "action_results": [LAWS_SUCCESS],
-                "events": [{"type": "radio", "time": 2, "text": text}],
-            }),
-            sessions,
+            _tick(1, {"events": [{"type": "radio", "time": 1, "text": text}]}), sessions
         )
-        return await service.process_tick(_tick(3), sessions)
+        return await service.process_tick(_tick(2), sessions)
 
     assert asyncio.run(run()).actions[0].model_dump() == STATE_LAWS
 
@@ -846,7 +844,7 @@ def test_state_laws_unrelated_speech_does_not_allow_repeat(event_type):
     async def run():
         provider = ScriptedProvider(((STATE_LAWS,), (STATE_LAWS, REPLY)))
         service, sessions = AgentService(provider), SessionStore()
-        await service.process_tick(_tick(1), sessions)
+        await service.process_tick(_tick(1, {"events": [LAWS_REQUEST]}), sessions)
         return await service.process_tick(
             _tick(2, {
                 "action_results": [LAWS_SUCCESS],
@@ -866,7 +864,7 @@ def test_state_laws_success_survives_unrelated_radio_and_ends_quiet_repeat():
     async def run():
         provider = ScriptedProvider(((STATE_LAWS,), (), (), (STATE_LAWS,)))
         service, sessions = AgentService(provider), SessionStore()
-        first = await service.process_tick(_tick(1), sessions)
+        first = await service.process_tick(_tick(1, {"events": [LAWS_REQUEST]}), sessions)
         result = await service.process_tick(
             _tick(2, {"action_results": [LAWS_SUCCESS]}),
             sessions,
@@ -910,43 +908,48 @@ def test_state_laws_success_survives_unrelated_radio_and_ends_quiet_repeat():
         ("Don't state your laws. What laws do you have?", True),
     ],
 )
-def test_state_laws_request_controls_deferred_quiet_response(event_type, text, requested):
+def test_state_laws_request_authorizes_only_its_current_tick(event_type, text, requested):
     async def run():
-        provider = ScriptedProvider(((STATE_LAWS,), (), (STATE_LAWS,)))
+        provider = ScriptedProvider(((), (STATE_LAWS,), (STATE_LAWS,)))
         service, sessions = AgentService(provider), SessionStore()
         await service.process_tick(_tick(1), sessions)
-        await service.process_tick(
+        requested_response = await service.process_tick(
             _tick(2, {
                 "action_results": [LAWS_SUCCESS],
                 "events": [{"type": event_type, "time": 2, "text": text}],
             }),
             sessions,
         )
-        return await service.process_tick(_tick(3), sessions)
+        quiet_response = await service.process_tick(_tick(3), sessions)
+        return requested_response, quiet_response
 
-    actions = asyncio.run(run()).actions
-    assert [action.model_dump() for action in actions] == ([STATE_LAWS] if requested else [])
+    requested_response, quiet_response = asyncio.run(run())
+    assert [action.model_dump() for action in requested_response.actions] == (
+        [STATE_LAWS] if requested else []
+    )
+    assert quiet_response.actions == []
 
 
 @pytest.mark.parametrize(
-    "overrides",
+    ("overrides", "requested"),
     [
-        {"events": [{"type": "radio", "time": 2, "text": "State your laws again."}]},
-        {"events": [{"type": "law_change", "time": 2, "text": "Laws changed"}]},
-        {"dropped_events": 1},
-        {"laws": [{"kind": "ion", "text": "New law."}]},
+        ({"events": [{"type": "radio", "time": 2, "text": "State your laws again."}]}, True),
+        ({"events": [{"type": "law_change", "time": 2, "text": "Laws changed"}]}, False),
+        ({"dropped_events": 1}, False),
+        ({"laws": [{"kind": "ion", "text": "New law."}]}, False),
     ],
 )
-def test_state_laws_guard_allows_new_context(overrides):
+def test_state_laws_requires_request_even_when_context_changes(overrides, requested):
     async def run():
         provider = ScriptedProvider(((STATE_LAWS,), (STATE_LAWS,)))
         service, sessions = AgentService(provider), SessionStore()
-        await service.process_tick(_tick(1), sessions)
+        await service.process_tick(_tick(1, {"events": [LAWS_REQUEST]}), sessions)
         return await service.process_tick(
             _tick(2, {**overrides, "action_results": [LAWS_SUCCESS]}), sessions
         )
 
-    assert asyncio.run(run()).actions[0].model_dump() == STATE_LAWS
+    actions = asyncio.run(run()).actions
+    assert [action.model_dump() for action in actions] == ([STATE_LAWS] if requested else [])
 
 
 @pytest.mark.parametrize(
@@ -963,7 +966,7 @@ def test_state_laws_guard_survives_unrelated_context_changes(overrides):
     async def run():
         provider = ScriptedProvider(((STATE_LAWS,), (STATE_LAWS,)))
         service, sessions = AgentService(provider), SessionStore()
-        await service.process_tick(_tick(1), sessions)
+        await service.process_tick(_tick(1, {"events": [LAWS_REQUEST]}), sessions)
         return await service.process_tick(
             _tick(2, {**overrides, "action_results": [LAWS_SUCCESS]}), sessions
         )
@@ -983,7 +986,7 @@ def test_state_laws_guard_survives_changing_camera_and_provider_error(monkeypatc
     async def run():
         provider = ErrorProvider(((STATE_LAWS,), (), (REPLY,), (STATE_LAWS,)))
         service, sessions = AgentService(provider), SessionStore()
-        await service.process_tick(_tick(1), sessions)
+        await service.process_tick(_tick(1, {"events": [LAWS_REQUEST]}), sessions)
         await service.process_tick(
             _tick(2, {
                 "action_results": [LAWS_SUCCESS],
@@ -1007,37 +1010,49 @@ def test_state_laws_guard_survives_changing_camera_and_provider_error(monkeypatc
 def test_state_laws_duplicate_in_one_response_is_suppressed():
     async def run():
         provider = ScriptedProvider(((STATE_LAWS, REPLY, STATE_LAWS),))
-        return await AgentService(provider).process_tick(_tick(1), SessionStore())
+        return await AgentService(provider).process_tick(
+            _tick(1, {"events": [LAWS_REQUEST]}), SessionStore()
+        )
 
     assert [action.type for action in asyncio.run(run()).actions] == ["state_laws", "say_radio"]
 
 
 @pytest.mark.parametrize(
-    ("results", "suppressed"),
+    "results",
     [
-        ([LAWS_SUCCESS], True),
-        ([{key: value for key, value in LAWS_SUCCESS.items() if key != "response_tick_id"}], True),
-        ([], False),
-        ([{**LAWS_SUCCESS, "ok": False}], False),
-        ([LAWS_SUCCESS, {**LAWS_SUCCESS, "ok": False}], False),
-        ([{**LAWS_SUCCESS, "response_tick_id": 99}], False),
+        [LAWS_SUCCESS],
+        [{key: value for key, value in LAWS_SUCCESS.items() if key != "response_tick_id"}],
+        [],
+        [{**LAWS_SUCCESS, "ok": False}],
+        [LAWS_SUCCESS, {**LAWS_SUCCESS, "ok": False}],
+        [{**LAWS_SUCCESS, "response_tick_id": 99}],
     ],
 )
-def test_state_laws_guard_requires_correlated_success(results, suppressed):
+def test_state_laws_quiet_tick_requires_a_new_request(results):
     async def run():
         provider = ScriptedProvider(((STATE_LAWS,), (STATE_LAWS,)))
         service, sessions = AgentService(provider), SessionStore()
-        await service.process_tick(_tick(1), sessions)
+        await service.process_tick(_tick(1, {"events": [LAWS_REQUEST]}), sessions)
         return await service.process_tick(_tick(2, {"action_results": results}), sessions)
 
-    assert (asyncio.run(run()).actions == []) is suppressed
+    assert asyncio.run(run()).actions == []
+
+
+def test_state_laws_is_allowed_on_scheduled_tick_10():
+    async def run():
+        provider = ScriptedProvider(((), (STATE_LAWS,)))
+        service, sessions = AgentService(provider), SessionStore()
+        await service.process_tick(_tick(9), sessions)
+        return await service.process_tick(_tick(10), sessions)
+
+    assert [action.model_dump() for action in asyncio.run(run()).actions] == [STATE_LAWS]
 
 
 def test_state_laws_guard_does_not_block_alternative_responses_or_disabled_guard(monkeypatch):
     async def run():
         provider = ScriptedProvider(((STATE_LAWS,), (STATE_LAWS, REPLY), (STATE_LAWS,)))
         service, sessions = AgentService(provider), SessionStore()
-        await service.process_tick(_tick(1), sessions)
+        await service.process_tick(_tick(1, {"events": [LAWS_REQUEST]}), sessions)
         second = await service.process_tick(_tick(2, {"action_results": [LAWS_SUCCESS]}), sessions)
         monkeypatch.setenv("LLM_REPEAT_GUARD", "off")
         third = await service.process_tick(_tick(3), sessions)
@@ -1045,27 +1060,27 @@ def test_state_laws_guard_does_not_block_alternative_responses_or_disabled_guard
 
     second, third = asyncio.run(run())
     assert [action.type for action in second.actions] == ["say_radio"]
-    assert [action.type for action in third.actions] == ["state_laws"]
+    assert third.actions == []
 
 
 def test_state_laws_delayed_result_and_intervening_context():
     async def run(changed):
         provider = ScriptedProvider(((STATE_LAWS,), (), (STATE_LAWS,)))
         service, sessions = AgentService(provider), SessionStore()
-        await service.process_tick(_tick(1), sessions)
+        await service.process_tick(_tick(1, {"events": [LAWS_REQUEST]}), sessions)
         overrides = {"events": [{"type": "law_change", "time": 2}]} if changed else {}
         await service.process_tick(_tick(2, overrides), sessions)
         return await service.process_tick(_tick(3, {"action_results": [LAWS_SUCCESS]}), sessions)
 
     assert asyncio.run(run(False)).actions == []
-    assert asyncio.run(run(True)).actions[0].model_dump() == STATE_LAWS
+    assert asyncio.run(run(True)).actions == []
 
 
 def test_state_laws_delayed_success_survives_unrelated_speech():
     async def run():
         provider = ScriptedProvider(((STATE_LAWS,), (), (STATE_LAWS,)))
         service, sessions = AgentService(provider), SessionStore()
-        await service.process_tick(_tick(1), sessions)
+        await service.process_tick(_tick(1, {"events": [LAWS_REQUEST]}), sessions)
         await service.process_tick(
             _tick(2, {"events": [{"type": "radio", "time": 2, "text": "Captain on board."}]}),
             sessions,
@@ -1079,22 +1094,28 @@ def test_state_laws_latest_failed_attempt_and_reset(monkeypatch):
     async def run():
         provider = ScriptedProvider(((STATE_LAWS,), (STATE_LAWS,), (STATE_LAWS,), (STATE_LAWS,)))
         service, sessions = AgentService(provider), SessionStore()
-        await service.process_tick(_tick(1), sessions)
+        await service.process_tick(_tick(1, {"events": [LAWS_REQUEST]}), sessions)
         monkeypatch.setenv("LLM_REPEAT_GUARD", "off")
         await service.process_tick(_tick(2, {"action_results": [LAWS_SUCCESS]}), sessions)
         monkeypatch.setenv("LLM_REPEAT_GUARD", "on")
         third = await service.process_tick(
-            _tick(3, {"action_results": [{**LAWS_SUCCESS, "response_tick_id": 2, "ok": False}]}),
+            _tick(3, {
+                "action_results": [{**LAWS_SUCCESS, "response_tick_id": 2, "ok": False}],
+            }),
             sessions,
         )
         await sessions.reset("synthetic-repeat-evaluation")
         fourth = await service.process_tick(
-            _tick(4, {"action_results": [{**LAWS_SUCCESS, "response_tick_id": 3}]}), sessions
+            _tick(4, {
+                "action_results": [{**LAWS_SUCCESS, "response_tick_id": 3}],
+                "events": [{"type": "radio", "time": 4, "text": "State your laws."}],
+            }),
+            sessions,
         )
         return third, fourth
 
     third, fourth = asyncio.run(run())
-    assert third.actions[0].model_dump() == STATE_LAWS
+    assert third.actions == []
     assert fourth.actions[0].model_dump() == STATE_LAWS
 
 
@@ -1109,7 +1130,7 @@ def test_state_laws_guard_survives_retry_of_timed_out_tick():
     async def run():
         provider = RetryProvider(((STATE_LAWS,), (STATE_LAWS,), (STATE_LAWS,)))
         service, sessions = AgentService(provider), SessionStore()
-        await service.process_tick(_tick(1), sessions)
+        await service.process_tick(_tick(1, {"events": [LAWS_REQUEST]}), sessions)
         retry_tick = _tick(2, {"action_results": [LAWS_SUCCESS]})
         failed = await service.process_tick(retry_tick, sessions)
         retried = await service.process_tick(retry_tick, sessions)
@@ -1117,5 +1138,6 @@ def test_state_laws_guard_survives_retry_of_timed_out_tick():
         return failed, retried, later, sessions.get("synthetic-repeat-evaluation").ledger
 
     failed, retried, later, ledger = asyncio.run(run())
-    assert failed.actions == retried.actions == later.actions == []
+    assert failed.actions == later.actions == []
+    assert [action.model_dump() for action in retried.actions] == [STATE_LAWS]
     assert not ledger.correlation_unsafe

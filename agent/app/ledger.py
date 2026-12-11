@@ -39,7 +39,8 @@ def is_state_laws_request(
     events = [*tick.events, *(additional_events or [])]
     return any(
         event.type in {"radio", "speech", "pda"}
-        and (event.source or "").strip().casefold() != "automated announcement system"
+        and (event.source or "").strip().casefold()
+        not in {"automated announcement system", "the automated announcement system"}
         and any(
             not re.search(exclusion, sentence)
             and LAW_REQUEST.search(normalize(sentence))
