@@ -45,7 +45,7 @@ def is_state_laws_request(
             and LAW_REQUEST.search(normalize(sentence))
             for sentence in re.split(r"[.!?;]+", event.text.casefold())
         )
-        for event in tick.events
+        for event in events
     )
 
 
