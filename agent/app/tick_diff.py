@@ -40,7 +40,7 @@ class TickDiff:
                 "z": tick.camera.z,
                 "destinations": (
                     [
-                        item.model_dump(mode="json")
+                        {"ref": item.ref, "name": item.name}
                         for item in sorted(destinations, key=lambda item: item.ref)
                     ]
                     if destinations is not None

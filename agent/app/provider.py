@@ -78,7 +78,7 @@ class RequestBudget:
         )
 
     def estimate(self, request: dict, message_count: int) -> int:
-        serialized = json.dumps(request, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+        serialized = json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         return len(serialized) + REQUEST_FRAMING_ALLOWANCE + 64 * message_count
 
     def fits(self, request: dict, message_count: int) -> bool:
