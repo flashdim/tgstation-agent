@@ -352,12 +352,9 @@ def test_automated_announcements_are_informational_and_preserved_with_crew_reque
 
     assert response.status_code == 200
     system = provider.calls[0][0]["content"]
-    assert "messages from the Automated Announcement System as informational" in system
-    assert "Never reply to those messages or send them any communication" in system
-    assert "including with say_radio" in system
-    assert "even if the announcement describes a situation needing action" in system
-    assert "Consider their content when deciding whether a situation needs action" in system
-    assert "still respond to independent crew requests or other events when appropriate" in system
+    assert "Never reply to or communicate with the Automated Announcement System" in system
+    assert "Its messages may inform actions" in system
+    assert "respond separately to independent crew requests or other events" in system
     events = json.loads(provider.calls[0][-1]["content"])["events"]
     assert events[0]["text"] == (
         '<crew_radio speaker="The Automated Announcement System" job="" channel="Common">'
