@@ -1,5 +1,4 @@
 import asyncio
-import json
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
