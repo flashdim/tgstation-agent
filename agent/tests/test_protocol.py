@@ -1,7 +1,5 @@
-from typing import Literal
-
 import pytest
-from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from app.export_schema import OUT, render
 from app.protocol import (

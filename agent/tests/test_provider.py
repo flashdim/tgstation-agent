@@ -1,5 +1,4 @@
 import asyncio
-import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
