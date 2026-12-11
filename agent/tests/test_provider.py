@@ -24,7 +24,7 @@ from app.provider import (
 PROTOCOL_DOC = Path(__file__).resolve().parents[2] / "docs" / "protocol.md"
 
 
-def test_function_tools_cover_all_protocol_action_types_and_introduction_intent():
+def test_function_tools_cover_all_protocol_action_types():
     tools = _function_tools()
     names = {tool["function"]["name"] for tool in tools}
     schema = TypeAdapter(ToolAction).json_schema()
@@ -84,7 +84,7 @@ def test_protocol_document_action_table_matches_generated_tool_schema():
         definition["properties"]["type"]["const"] for definition in schema["$defs"].values()
     }
 
-    assert documented == protocol_actions == generated - {"introduce_arrival"}
+    assert documented == protocol_actions == generated
 
 
 def test_provider_requires_model_name():
@@ -132,22 +132,6 @@ def test_provider_accepts_state_laws_tool_call():
     )
     actions = asyncio.run(provider.generate([{"role": "user", "content": "State your laws"}]))
     assert [action.model_dump() for action in actions] == [{"type": "state_laws"}]
-
-
-def test_provider_accepts_internal_introduction_intent():
-    provider = OpenAICompatibleProvider(base_url="http://localhost:11434/v1", model="test-model")
-    intent = {"type": "introduce_arrival", "arrival_id": "arrival_1", "message": "Hello"}
-    provider.client.chat.completions.create = AsyncMock(
-        return_value=SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(tool_calls=[
-                SimpleNamespace(function=SimpleNamespace(
-                    name="introduce_arrival", arguments=json.dumps(intent)
-                ))
-            ]))]
-        )
-    )
-    actions = asyncio.run(provider.generate([{"role": "user", "content": "Current candidate"}]))
-    assert [action.model_dump() for action in actions] == [intent]
 
 
 def test_text_only_reply_is_a_provider_error_but_empty_turn_is_allowed(monkeypatch, capsys):
