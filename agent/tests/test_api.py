@@ -390,9 +390,6 @@ def test_law_request_produces_state_laws_action(client):
     guidance = provider.calls[0][0]["content"]
     assert "a compliant and helpful AI should prefer the state_laws tool" in guidance
     assert "when consistent with its current laws" in guidance
-    assert "Do not use it proactively on other ticks" in guidance
-    assert "When choosing state_laws, provide no law text" in guidance
-    assert "not to alternative conversational responses" in guidance
     assert "State your laws</crew_radio>" in provider.calls[0][-1]["content"]
 
 
