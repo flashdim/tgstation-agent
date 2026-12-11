@@ -136,8 +136,14 @@ def test_failed_crew_events_survive_until_next_success(failure, retry_tick_id, a
         assert sent["station_name"] == "Current station"
         assert "Protect humans." not in provider.calls[-1][0]["content"]
         assert not store.get("round-a").pending_events
-        await service.process_tick(latest.model_copy(update={"tick_id": 4}), store)
-        assert "pending_events" not in json.loads(provider.calls[-1][-1]["content"])
+        calls_before_idle = len(provider.calls)
+        idle = await service.process_tick(latest.model_copy(update={"tick_id": 4}), store)
+        assert not idle.actions
+        if answer:
+            assert len(provider.calls) == calls_before_idle
+        else:
+            assert len(provider.calls) == calls_before_idle + 1
+            assert "pending_events" not in json.loads(provider.calls[-1][-1]["content"])
 
     asyncio.run(run())
 
