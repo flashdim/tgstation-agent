@@ -822,7 +822,7 @@ def test_state_laws_success_survives_unrelated_events_and_provider_errors():
 def test_state_laws_request_survives_provider_error(text):
     class ErrorProvider(ScriptedProvider):
         async def generate(self, messages):
-            if len(self.calls) == 1:
+            if not self.calls:
                 self.calls.append(deepcopy(messages))
                 self.outputs.pop(0)
                 raise ProviderError("synthetic timeout")
@@ -1122,7 +1122,7 @@ def test_state_laws_latest_failed_attempt_and_reset(monkeypatch):
 def test_state_laws_guard_survives_retry_of_timed_out_tick():
     class RetryProvider(ScriptedProvider):
         async def generate(self, messages):
-            if len(self.calls) == 1:
+            if not self.calls:
                 self.calls.append(deepcopy(messages))
                 raise ProviderError("synthetic timeout")
             return await super().generate(messages)
@@ -1130,14 +1130,17 @@ def test_state_laws_guard_survives_retry_of_timed_out_tick():
     async def run():
         provider = RetryProvider(((STATE_LAWS,), (STATE_LAWS,), (STATE_LAWS,)))
         service, sessions = AgentService(provider), SessionStore()
-        await service.process_tick(_tick(1, {"events": [LAWS_REQUEST]}), sessions)
+        failed = await service.process_tick(
+            _tick(1, {"events": [LAWS_REQUEST]}), sessions
+        )
         retry_tick = _tick(2, {"action_results": [LAWS_SUCCESS]})
-        failed = await service.process_tick(retry_tick, sessions)
         retried = await service.process_tick(retry_tick, sessions)
+        replayed = await service.process_tick(retry_tick, sessions)
         later = await service.process_tick(_tick(3), sessions)
-        return failed, retried, later, sessions.get("synthetic-repeat-evaluation").ledger
+        return failed, retried, replayed, later, sessions.get("synthetic-repeat-evaluation").ledger
 
-    failed, retried, later, ledger = asyncio.run(run())
+    failed, retried, replayed, later, ledger = asyncio.run(run())
     assert failed.actions == later.actions == []
     assert [action.model_dump() for action in retried.actions] == [STATE_LAWS]
+    assert replayed.actions == retried.actions
     assert not ledger.correlation_unsafe
