@@ -29,10 +29,17 @@ def normalize(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
-def is_state_laws_request(tick: TickRequest) -> bool:
-    exclusion = r"\b(?:not|never|don't|stop|avoid|refrain|why|how often|what makes)\b"
+def is_state_laws_request(
+    tick: TickRequest, additional_events: list[Event] | None = None
+) -> bool:
+    exclusion = (
+        r"\b(?:not|never|don't|do not|didn't|did not|stop|avoid|refrain|"
+        r"why|how often|what makes)\b"
+    )
+    events = [*tick.events, *(additional_events or [])]
     return any(
-        event.type in {"radio", "speech"}
+        event.type in {"radio", "speech", "pda"}
+        and (event.source or "").strip().casefold() != "automated announcement system"
         and any(
             not re.search(exclusion, sentence)
             and LAW_REQUEST.search(normalize(sentence))
@@ -190,14 +197,26 @@ class ResponseLedger:
         return entries[-8:]
 
     def filter_actions(
-        self, tick: TickRequest, actions: list[Action], enabled: bool
+        self,
+        tick: TickRequest,
+        actions: list[Action],
+        enabled: bool,
+        additional_events: list[Event] | None = None,
     ) -> list[Action]:
-        if not enabled:
-            return actions
+        state_laws_authorized = (
+            tick.tick_id == 10 or is_state_laws_request(tick, additional_events)
+        )
+        if state_laws_authorized:
+            self.last_state_laws = None
         kept = []
         for action in actions:
+            if action.type == "state_laws" and not state_laws_authorized:
+                logger.warning("Suppressed unsolicited state_laws action")
+                diagnostics.summary("state_laws.suppressed", result="not_commanded")
+                continue
             if (
-                action.type == "state_laws"
+                enabled
+                and action.type == "state_laws"
                 and (
                     any(kept_action.type == "state_laws" for kept_action in kept)
                     or (self.last_state_laws is not None and self.last_state_laws.result == "ok")
@@ -209,7 +228,8 @@ class ResponseLedger:
             matches = [
                 dispatch
                 for response in self.responses
-                if not tick.events
+                if enabled
+                and not tick.events
                 and not tick.dropped_events
                 and response.epoch == self.epoch
                 and self.sequence - response.sequence <= GUARD_WINDOW

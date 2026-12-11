@@ -341,19 +341,18 @@ DM allowlists these types; anything else is dropped and reported as `unknown_typ
 For `state_laws`, TG must validate the AI and applicable communication restrictions and invoke
 the normal State Laws path (including its existing selection, radio settings and cooldowns), not
 reconstruct law text from the model. The action is exactly `{"type":"state_laws"}` and carries no
-law text. A compliant and helpful AI should prefer it when asked to state its laws, when consistent
-with its current laws. A malfunctioning, noncompliant, hacked, or otherwise unhelpful AI may instead
-respond conversationally with paraphrased, fabricated, or false law text. The no-text restriction
-applies to the action, not alternative conversational responses. TG dispatcher support is required
-before this action works.
+law text. The agent only forwards this action when a current radio, speech, or PDA message matches
+its bounded heuristic for an explicit request to state or repeat laws, or on scheduled tick 10. TG
+dispatcher support is required before this action works.
 
-The agent's default repeat guard suppresses repeated `state_laws` proposals in one response and,
-after a correlated successful dispatch, until the laws change, a law-change event occurs, events
-are dropped, or a radio/speech event matches a common State Laws request. Unrelated observations
-do not clear the guard.
-Request detection is heuristic and can miss implicit or unusual requests; it can also match unrelated
-text. Failed or uncorrelated results do not authorize suppression. The guard can be disabled with
-`LLM_REPEAT_GUARD=off`; it does not guarantee delivery or filter conversational alternatives. See
+The agent also suppresses every `state_laws` proposal unless a current radio, speech, or PDA message
+matches its request heuristic, or the tick is the scheduled tick 10; this authorization check remains
+active when `LLM_REPEAT_GUARD=off`.
+The repeat guard additionally suppresses duplicate proposals and, after a correlated successful
+dispatch, suppresses another until a new request or relevant law change. Request detection is
+heuristic and can miss unusual wording or match unrelated text. Failed or uncorrelated results do not
+authorize duplicate suppression. Neither check guarantees delivery or filters conversational
+alternatives. See
 [repeat-reply evaluation](evaluation-repeat-replies.md) for correlation and guard details.
 
 The agent emits camera jumps only for refs in the current destination list. When a model proposes a
