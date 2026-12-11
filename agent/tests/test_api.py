@@ -136,8 +136,14 @@ def test_failed_crew_events_survive_until_next_success(failure, retry_tick_id, a
         assert sent["station_name"] == "Current station"
         assert "Protect humans." not in provider.calls[-1][0]["content"]
         assert not store.get("round-a").pending_events
-        await service.process_tick(latest.model_copy(update={"tick_id": 4}), store)
-        assert "pending_events" not in json.loads(provider.calls[-1][-1]["content"])
+        calls_before_idle = len(provider.calls)
+        idle = await service.process_tick(latest.model_copy(update={"tick_id": 4}), store)
+        assert not idle.actions
+        if answer:
+            assert len(provider.calls) == calls_before_idle
+        else:
+            assert len(provider.calls) == calls_before_idle + 1
+            assert "pending_events" not in json.loads(provider.calls[-1][-1]["content"])
 
     asyncio.run(run())
 
@@ -293,6 +299,7 @@ def test_ledger_summary_yields_to_budget_without_deleting_dispatches():
         assert [entry["tick_id"] for entry in sent["recent_outgoing_communications"]] == [3]
         assert [batch["tick_id"] for batch in sent["pending_events"]] == [1]
         assert [entry["tick_id"] for entry in session.ledger.summary()] == [1, 2, 3]
+        session.tick_diff.require_retry()
         await service.process_tick(payload.model_copy(update={"tick_id": 5, "events": []}), store)
         assert len(provider.calls) == 2
         prompt = provider.calls[-1][0]["content"]
@@ -352,10 +359,9 @@ def test_automated_announcements_are_informational_and_preserved_with_crew_reque
 
     assert response.status_code == 200
     system = provider.calls[0][0]["content"]
-    assert "messages from the Automated Announcement System as informational" in system
-    assert "do not reply merely to acknowledge or converse with the announcement system" in system
-    assert "Consider their content when deciding whether a situation needs action" in system
-    assert "still respond to crew requests or other events when appropriate" in system
+    assert "Never reply to or communicate with the Automated Announcement System" in system
+    assert "Its messages may inform actions" in system
+    assert "respond separately to independent crew requests or other events" in system
     events = json.loads(provider.calls[0][-1]["content"])["events"]
     assert events[0]["text"] == (
         '<crew_radio speaker="The Automated Announcement System" job="" channel="Common">'

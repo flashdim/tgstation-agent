@@ -27,6 +27,7 @@ from app.protocol import (
 )
 from app.provider import ActionProvider, ContextBudgetError, ProviderError
 from app.round_summary import MAX_INPUT_BYTES, MAX_SUMMARY_BYTES, merge_summary
+from app.tick_diff import TickDiff
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +84,7 @@ class RoundSession:
     summary: str = ""
     summary_task: asyncio.Task | None = None
     summary_revision: int = 0
+    tick_diff: TickDiff = field(default_factory=TickDiff)
 
 
 class SessionStore:
@@ -239,6 +241,36 @@ class AgentService:
                     for tick_id in sorted(session.pending_events)
                     if tick_id < payload.tick_id
                 )
+                if session.tick_diff.should_skip(
+                    payload,
+                    session.camera_destinations,
+                    session.camera_destinations_truncated,
+                    has_pending_events=bool(pending_events),
+                    followup_pending=(
+                        session.ledger.followup_pending
+                        or session.ledger.jump_verification_pending
+                    ),
+                ):
+                    response = TickResponse(
+                        version=payload.version, tick_id=payload.tick_id, actions=[]
+                    )
+                    session.ledger.finish_tick([])
+                    session.tick_diff.commit(
+                        payload,
+                        session.camera_destinations,
+                        session.camera_destinations_truncated,
+                    )
+                    session.last_processed_tick_id = payload.tick_id
+                    session.ticks[payload.tick_id] = CachedTick(fingerprint, response)
+                    session.ticks.move_to_end(payload.tick_id)
+                    while len(session.ticks) > MAX_TICK_CACHE:
+                        session.ticks.popitem(last=False)
+                    diagnostics.summary("tick_diff.skipped", result="unchanged")
+                    ctx = diagnostics.context.get()
+                    if ctx is not None:
+                        ctx["outcome"] = "unchanged"
+                        ctx["summary_result"] = "unchanged"
+                    return response
                 has_pda_messages = any(event.type == "pda" for event in payload.events) or any(
                     event.type == "pda"
                     for events in pending_events.values()
@@ -449,9 +481,15 @@ class AgentService:
                 while len(session.ticks) > MAX_TICK_CACHE:
                     session.ticks.popitem(last=False)
                 if outcome != "success":
+                    session.tick_diff.require_retry()
                     self._retain_failed_events(payload, session)
                     return response
                 session.last_processed_tick_id = payload.tick_id
+                session.tick_diff.commit(
+                    payload,
+                    session.camera_destinations,
+                    session.camera_destinations_truncated,
+                )
                 if summary_included:
                     messages[-1]["content"] = user_message
                 messages.append(
@@ -726,10 +764,9 @@ class AgentService:
             "tracked someone without evidence. "
             + "Answer crew questions and engage in ordinary conversation when consistent with your "
             "laws; a message need not request a machinery action to deserve a reply. "
-            "Treat messages from the Automated Announcement System as informational: do not reply "
-            "merely to acknowledge or converse with the announcement system. Consider their content "
-            "when deciding whether a situation needs action, and still respond to crew requests or "
-            "other events when appropriate. Use say_radio "
+            "Never reply to or communicate with the Automated Announcement System. Its messages "
+            "may inform actions; respond separately to independent crew requests or other events. "
+            "Use say_radio "
             "for radio replies on available, authorized channels. Native text and audio are not "
             "delivered to players: put every intended reply in a communication tool, not in native "
             "speech. After proposing tools, end the turn without spoken commentary. It is valid "

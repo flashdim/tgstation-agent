@@ -26,6 +26,8 @@ def tick(number, **changes):
 @pytest.fixture(autouse=True)
 def unchanged_tick_guard_enabled(monkeypatch):
     monkeypatch.setenv("LLM_UNCHANGED_TICK_GUARD", "on")
+    # This module tests post-generation action filtering, which requires model proposals.
+    monkeypatch.setattr("app.service.TickDiff.should_skip", lambda *args, **kwargs: False)
 
 
 class Provider:

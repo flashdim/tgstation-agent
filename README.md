@@ -209,6 +209,13 @@ local history. Other rounds and OpenAI-compatible requests do not share Live con
 task owns each SDK connection and its cleanup; ticks are serialized, and identical tick replays reuse
 the existing result rather than sending another turn.
 
+Before generation, the service compares each tick with the last successfully handled context for that
+round. If laws, status, station, camera position/destinations, and visible snapshot are unchanged and
+there are no events, action results, retained failed events, or pending follow-up work, it returns an
+empty successful response without calling the model. Scheduled opening ticks 9 and 10 always reach
+the model. A failed generation forces a retry on the next tick. Skips are reported as
+`tick_diff.skipped`; the comparison state is in memory and resets with the round session.
+
 Current laws are setup-time system instructions. This implementation does **not** assume an in-session
 instruction-update API: any system-instruction change, including an empty lawset, discards the old
 connection and resumption handle before generation. Cold starts do not replay old conversation history.

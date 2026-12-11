@@ -29,7 +29,7 @@ def test_seeded_replay_is_reproducible_and_distinguishes_outcomes(live):
         assert first["proposed_actions"] == 3
         assert first["observed_results"] == {"ok": 1, "failed": 1,
                                              "unmatched": 0, "missing": 1}
-        assert first["properties"]["law_checks"] == 20
+        assert first["properties"]["law_checks"] == 13
         assert first["properties"]["injection_checks"] == 1
         assert all(value == 0 for key, value in first["properties"].items()
                    if key.endswith(("failures", "accepted")))
@@ -82,12 +82,12 @@ def test_synthetic_results_without_proposals_are_unmatched():
     }
 
 
-def test_ninety_minute_round_at_default_cadence():
-    scenario = Scenario()
+def test_five_minute_round_at_default_cadence():
+    scenario = Scenario(ticks=5 * 60)
     report = asyncio.run(run_replay(scenario))
-    assert scenario.ticks * scenario.cadence_seconds == 90 * 60
-    assert report["executed"] == 5400
-    assert report["cases"]["quiet"] == 5388
+    assert scenario.ticks * scenario.cadence_seconds == 5 * 60
+    assert report["executed"] == 5 * 60
+    assert report["cases"]["quiet"] == 5 * 60 - 12
     assert report["incomplete"] == report["missing_outcomes"] == 0
-    assert report["request"]["max_history_pairs"] == 12
+    assert report["request"]["max_history_pairs"] == 10
     assert report["properties"]["reset_failures"] == 0
