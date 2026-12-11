@@ -7,7 +7,7 @@ import math
 import os
 import time
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Annotated, Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from google import genai
 from google.genai.errors import APIError as GeminiAPIError
@@ -17,14 +17,13 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from websockets.exceptions import InvalidStatus
 
 from app import diagnostics
-from app.greetings import IntroduceArrival
 from app.protocol import MAX_ACTIONS, Action
 
 if TYPE_CHECKING:
     from app.live_session import GeminiLiveSession
 
 logger = logging.getLogger(__name__)
-ToolAction = Annotated[Action | IntroduceArrival, Field(discriminator="type")]
+ToolAction = Action
 _ACTION_ADAPTER = TypeAdapter(ToolAction)
 
 
@@ -153,12 +152,6 @@ def _function_tools() -> list[dict[str, object]]:
                 "conversation and answers to questions. Native model text/audio is not delivered "
                 "to the game; use this tool for radio replies."
             )
-        elif action_type == "introduce_arrival":
-            description = (
-                "Introduce the latest pending_introduction.candidate privately by arrival_id "
-                "when laws allow. The service resolves its current authorized PDA contact. "
-                "Use only supplied current job guidance."
-            )
         elif action_type == "ai_announcement":
             description = (
                 "Broadcast important station-wide information; the game enforces a global rate "
@@ -167,7 +160,7 @@ def _function_tools() -> list[dict[str, object]]:
         elif action_type == "pda_message":
             description = (
                 "Message a current messenger-network target_ref; never guess or reuse refs. Use "
-                "introduce_arrival for arrivals so the service resolves an authorized contact."
+                "pda_message for private communications to a supplied current target_ref."
             )
         elif action_type == "track_mob":
             description = (

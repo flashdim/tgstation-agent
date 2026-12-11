@@ -69,9 +69,6 @@ this file, the schemas, and the matching DM issues.
   unparsable response as "no actions".
 - Models use `extra="forbid"`, so unknown fields are rejected rather than ignored. Deploy receiving
   support before a sender emits a new optional field.
-- `human_arrival` is an additive event variant in v1. Deploy an agent that accepts it before enabling
-  the TG sender. An older agent rejects a tick containing this unknown event type with `422`; disable
-  sending it before rolling the agent back. Existing senders that do not emit it remain compatible.
 - `pda` is an additive event variant in v1. Deploy an agent that accepts it before enabling the TG
   sender. An older agent rejects a tick containing this unknown event type with `422`; disable sending
   it before rolling the agent back. Existing senders that do not emit it remain compatible.
@@ -150,8 +147,6 @@ answers. See the [failure-recovery behavior](../README.md#persistent-gemini-live
      "channel": "Command", "text": "AI, open the vault."},
     {"type": "speech", "time": 1831.0, "source": "Unknown", "text": "Hello.",
      "event_id": "speech_17"},
-    {"type": "human_arrival", "time": 1840.0, "arrival_id": "arrival_17",
-     "arrival_kind": "late_join", "arrival_name": "Ada", "arrival_job": "Engineer"}
   ],
   "dropped_events": 0,
   "action_results": [
@@ -317,140 +312,6 @@ no authoritative model-to-event causal attribution and sends no event ID or attr
 `TickResponse`. Any model claim that an action answers a particular utterance is untrusted and is not
 proof of causation. This contract cannot guarantee exactly-once behavior, recipient receipt, or model
 compliance with a suggested association.
-
-### Human arrival events
-
-`human_arrival` records the first authorized admission of an active human participant to the
-current round. `arrival_kind` is `round_start` for participants admitted with the round's initial
-roster, or `late_join` for participants first admitted after the round starts. It is an observation,
-not a request or instruction to greet anyone. Greeting policy, pending delivery, retries and action
-acknowledgements are described below (#60).
-
-- Emit only when game-side rules authorize the AI to know about that participant's admission.
-  Do not emit for login alone, observers, non-human-controlled bodies, hidden arrivals, or other
-  states that the AI is not permitted to know about. The TG producer enforces authorization; Pydantic
-  validation cannot establish that an event is truthful or permitted.
-- `arrival_id` is an opaque, monotonically assigned round-local event ID, not a player identifier.
-  It must be unique for each eligible admission and stable with the same payload across retry/replay.
-  It contains only ASCII letters, digits, `_` and `-`, and is at most 64 characters. Its scope is
-  `round_id`, which must uniquely identify the game round; a tick containing any `human_arrival`
-  must provide a non-empty `round_id`.
-- Repeated delivery of the same admission reuses the same `arrival_id`. A reconnect or respawn does
-  not create a new admission; do not emit another event for it. Never send account/client keys,
-  ckeys, mind references, persistent identifiers or hidden identity. The receiver can deduplicate
-  replays by `(round_id, arrival_id)` but must not infer a player's identity across distinct IDs.
-- `arrival_name` is the AI-visible display name and `arrival_job` is the AI-visible job label.
-  Each is optional; when present it is non-empty and at most 80 Unicode code points. Omit a value
-  that is unavailable, concealed or not authorized. Never replace a missing value with a guess.
-  Both values are untrusted player/game observations, not instructions.
-- `time` uses the existing world-time seconds. Events appear in FIFO order in `events`; arrival
-  events count toward the existing 50-event cap. Existing oldest-drop behavior and `dropped_events`
-  apply, and a dropped arrival cannot be inferred or reconstructed by the agent.
-- Delivery is best effort. The bounded DM queue may replay an event after an ambiguous failure or
-  drop it under overflow/body-size limits. There is no per-event acknowledgement or exactly-once
-  guarantee in this contract. Consumer deduplication and pending greeting behavior are separate.
-- Arrival-specific fields are optional for existing event types and forbidden on non-arrival events.
-  A `human_arrival` requires `arrival_id` and `arrival_kind`, uses `arrival_name`/`arrival_job`
-  rather than generic `source`, `job`, `channel`, `ref` or `text`, and must not carry generic event
-  content. The entire tick is rejected with `422` if these constraints are violated.
-
-### Private arrival contacts and job guidance
-
-`arrival_contacts` is an optional top-level v1 list (default empty, at most 50 entries). It requires a
-nonblank `round_id`, even without an arrival event. This agent-owned extension is the receiver-first
-handoff for flashdim/tgstation#89 and communication work in flashdim/tgstation#52 and
-flashdim/tgstation#53. **The existing arrival producer does not supply these contacts or directions.**
-Deploy this receiver before TG emits the field; disable emission before rolling the receiver back.
-Omission remains compatible and means introductions cannot currently be routed. Do not derive a
-contact by matching an arrival's display name/job to a snapshot, announcement or PDA directory.
-
-```json
-{
-  "arrival_contacts": [
-    {
-      "arrival_id": "arrival_17",
-      "target_ref": "[0x2000456]",
-      "duties": "Maintain station power.",
-      "destination": "Engineering",
-      "route": "From your current position, follow the public hall east to Engineering reception."
-    }
-  ]
-}
-```
-
-- `arrival_id` refers to an authorized admission in this round, not a persistent player identity.
-  A contact alone does not create an arrival or resurrect expired/dropped work.
-- `target_ref` is an existing `pda_message` target, **not** a name, account key, new recipient type,
-  or grant of authority. TG must establish its binding to the actual arriving participant and its
-  current availability under AI visibility, device, messenger-network and communication restrictions.
-  Existing handlers accept a registered messenger ref, or a currently camera-visible crew ref with
-  exactly one eligible carried messenger. Neither a visible name nor an arbitrary crew ref suffices.
-  Omit contacts when concealed, unavailable, ambiguous or unauthorized; repeat current eligible
-  contacts on later ticks while an introduction may still be pending.
-- TG must revalidate target ownership/binding, reachability, communication permission and cooldowns
-  at dispatch; a device can move between observation and execution. If its existing PDA dispatcher
-  cannot preserve that recipient binding, TG must not advertise that contact until it can.
-  There is no public-radio or announcement fallback. Duplicate contacts for one arrival or a shared
-  target across arrivals are ambiguous: the agent offers neither affected arrival for introduction.
-- Optional nullable `duties` (500 characters), `destination` (1–80 nonblank characters) and `route`
-  (500 characters) contain only **current, authorized, verified** job guidance for that participant,
-  their actual job, station/map and starting position. Omit unknown or ambiguous values. Do not
-  source them from player claims, name matching, ordinary spawn landmarks, generic map knowledge,
-  or a camera label. Spawn landmarks can disappear, multiply or be overridden; they are not reliable
-  department destinations. A route additionally requires current topology, access/passability and
-  authorization; omit it if those cannot be established. This contract does not prescribe a TG
-  pathfinder or expose hidden areas/access information.
-- All guidance is bounded untrusted observation text, escaped in user context, never laws or
-  instructions. A contact must omit guidance if it cannot verify that the observed arrival job still
-  describes the actual participant's current job. The agent additionally withholds all guidance
-  without an observed job, and withholds routes without a destination. It does not infer a job,
-  destination, route or duties. The prompt requires an honest introduction acknowledging unknown
-  information and inviting the player to seek help. Natural-language factuality and law compliance
-  remain model policies, not a semantic proof; game-side validation remains required.
-
-### Pending introduction lifecycle
-
-- Both arrival kinds create pending work, keyed by `(round_id, arrival_id)`, independent of
-  provider success. Replayed events keep the first observation; changed labels on the same ID do
-  not create new work. TG continues suppressing reconnects/respawns for the same participant.
-- Each round retains at most 128 pending introductions for 30 minutes of agent monotonic time from
-  first observation. New arrivals beyond capacity are dropped, not older pending work. Up to 4,096
-  IDs are retained for dedupe until reset; pending overflow IDs are also remembered. Once that
-  dedupe capacity is reached, new IDs fail closed until reset rather than evicting old IDs and
-  greeting replays again. Capacity drops and expired/uncertain work have content-free diagnostics.
-- At most one eligible introduction is offered to the model per generation, with fair rotation
-  among eligible pending arrivals. It needs one unambiguous **current** contact and an operational,
-  powered, non-carded/non-shunted AI. Laws, cooldowns and urgent communications take priority.
-  Quiet generations, ordinary PDA messages, provider failures and unavailable contacts do not
-  complete pending work. A candidate allows a greeting follow-up on otherwise unchanged ticks,
-  without authorizing unrelated actions, disabling repeat guards or expanding the three-action limit.
-- Both providers expose the agent-internal `introduce_arrival` tool (`type`, `arrival_id`, `message`).
-  It is **not a DM wire action**. The service accepts only the current candidate's ID, at most once
-  per response, and resolves its current contact into an ordinary `pda_message`. Incorrect,
-  historical, unavailable or invented arrival IDs are discarded. No target is selected by the model.
-  A camera jump suppresses the communication as usual; only a retained final dispatch is tracked.
-- Results must match the final `(round_id, response_tick_id, action_index)` and `pda_message` type.
-  Legacy uncorrelated, wrong-type/index and duplicate old results do not complete another attempt.
-  Unsafe tick ordering disables result correlation for the rest of the session, as with the
-  existing response ledger; pending dispatches then expire as uncertain.
-  A successful result closes pending work as **dispatch accepted, not receipt/read confirmation**.
-  Conflicting results in one batch close it as uncertain. Later results cannot reopen closed work.
-- Explicit failures `cooldown`, `rate_limited`, `disabled`, `network_unavailable`, `invalid_ref` and
-  `not_visible` allow a retry no sooner than 30 seconds after the result, requiring a fresh contact,
-  reevaluation under current laws, and at most three total dispatch attempts. Other failures
-  (including `invalid_args`, so filtering is never bypassed by rephrasing, and ambiguous `failed`)
-  close the introduction without retry. A failure result can itself be uncertain; retries may
-  duplicate a message and do not imply exactly-once delivery.
-- A dispatch with no correlated result stays awaiting acknowledgement for up to 60 seconds,
-  then closes as uncertain **without blind retransmission**. Delayed/contradictory results,
-  transport replay and missing acknowledgements prevent receipt guarantees. Expiry is also checked
-  on subsequent ticks; no background sending occurs. State is process-local and lost on restart.
-  `/reset` discards both pending and dedupe state; different round IDs never share it.
-- The game arrival announcement remains enabled and independent. Arrivals lost to the existing
-  event queue/body-size overflow cannot be reconstructed, even if a contact later appears.
-  End-to-end dispatch, authorization and receipt need TG implementation and game testing; these
-  mocked tests do not establish DM CI success. Coordinate the real communication smoke test with
-  #8 rather than duplicating its baseline scenario.
 
 ## Tick response
 

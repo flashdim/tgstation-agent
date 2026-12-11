@@ -11,8 +11,6 @@ MAX_ACTIONS = 3
 MAX_TEXT = 500
 MAX_EXAMINE_TEXT = 2_000
 MAX_STATION_NAME = 80
-MAX_ARRIVAL_ID = 64
-MAX_ARRIVAL_LABEL = 80
 MAX_EVENT_ID = 64
 MAX_PERSONALITY_PRESETS = 16
 MAX_PERSONALITY_PRESET_ID = 32
@@ -21,12 +19,6 @@ MAX_PAYLOAD_BYTES = 64 * 1024
 Text = Annotated[str, Field(max_length=MAX_TEXT)]
 ExamineText = Annotated[str, Field(max_length=MAX_EXAMINE_TEXT)]
 Ref = Annotated[str, Field(min_length=1, max_length=64)]
-ArrivalId = Annotated[
-    str, Field(min_length=1, max_length=MAX_ARRIVAL_ID, pattern=r"^[A-Za-z0-9_-]+$")
-]
-ArrivalLabel = Annotated[
-    str, Field(min_length=1, max_length=MAX_ARRIVAL_LABEL, pattern=r"\S")
-]
 EventId = Annotated[
     str, Field(min_length=1, max_length=MAX_EVENT_ID, pattern=r"^[A-Za-z0-9_-]+$")
 ]
@@ -128,32 +120,6 @@ class Event(_Model):
             "allOf": [
                 {
                     "if": {
-                        "properties": {"type": {"const": "human_arrival"}},
-                        "required": ["type"],
-                    },
-                    "then": {
-                        "required": ["arrival_id", "arrival_kind"],
-                        "properties": {
-                            "arrival_id": {"type": "string"},
-                            "arrival_kind": {"type": "string"},
-                            "source": {"type": "null"},
-                            "job": {"type": "null"},
-                            "channel": {"type": "null"},
-                            "ref": {"type": "null"},
-                            "text": {"const": ""},
-                        },
-                    },
-                    "else": {
-                        "properties": {
-                            "arrival_id": {"type": "null"},
-                            "arrival_kind": {"type": "null"},
-                            "arrival_name": {"type": "null"},
-                            "arrival_job": {"type": "null"},
-                        }
-                    },
-                },
-                {
-                    "if": {
                         "properties": {"type": {"enum": ["radio", "speech"]}},
                         "required": ["type"],
                     },
@@ -170,7 +136,7 @@ class Event(_Model):
         },
     )
     type: Literal[
-        "radio", "speech", "pda", "alert", "law_change", "action_result", "system", "human_arrival"
+        "radio", "speech", "pda", "alert", "law_change", "action_result", "system"
     ]
     time: float = Field(description="World time in seconds")
     source: str | None = Field(default=None, description="Speaker name; untrusted crew data")
@@ -189,37 +155,9 @@ class Event(_Model):
         default=None,
         description="Opaque round-scoped identity for correlating retries/fanout of one speech event",
     )
-    arrival_id: ArrivalId | None = Field(
-        default=None,
-        description="Opaque, round-scoped identity for deduplicating delivery of an arrival event",
-    )
-    arrival_kind: Literal["round_start", "late_join"] | None = None
-    arrival_name: ArrivalLabel | None = Field(
-        default=None, description="AI-visible display name; untrusted player-controlled data"
-    )
-    arrival_job: ArrivalLabel | None = Field(
-        default=None, description="AI-visible job label; untrusted observation data"
-    )
 
     @model_validator(mode="after")
-    def validate_arrival_fields(self) -> Self:
-        arrival_fields = (self.arrival_id, self.arrival_kind, self.arrival_name, self.arrival_job)
-        if self.type == "human_arrival":
-            if self.arrival_id is None or self.arrival_kind is None:
-                raise ValueError("human_arrival requires arrival_id and arrival_kind")
-            if any(value is not None for value in (
-                self.source, self.job, self.channel, self.ref, self.speaker_ref
-            )):
-                raise ValueError("human_arrival must use arrival-specific identity fields")
-            if self.text:
-                raise ValueError("human_arrival cannot include generic event text")
-            if any(
-                value is not None and not value.strip()
-                for value in (self.arrival_name, self.arrival_job)
-            ):
-                raise ValueError("arrival labels must not be blank")
-        elif any(value is not None for value in arrival_fields):
-            raise ValueError("arrival-specific fields are only valid for human_arrival")
+    def validate_event_fields(self) -> Self:
         if self.type == "pda" and self.ref is None:
             raise ValueError("pda events require a reply target ref")
         if self.speaker_ref is not None and self.type not in {"radio", "speech", "pda"}:
@@ -299,14 +237,6 @@ class Snapshot(_Model):
     truncated: bool = False
 
 
-class ArrivalContact(_Model):
-    arrival_id: ArrivalId
-    target_ref: Ref
-    duties: Text | None = None
-    destination: ArrivalLabel | None = None
-    route: Text | None = None
-
-
 class PersonalityPreset(_Model):
     id: PersonalityPresetId
     tone: Tone
@@ -317,40 +247,7 @@ class PersonalityPreset(_Model):
 
 
 class TickRequest(_Model):
-    model_config = ConfigDict(
-        extra="forbid",
-        json_schema_extra={
-            "allOf": [
-                {
-                    "if": {
-                        "anyOf": [
-                            {
-                                "properties": {
-                                    "events": {
-                                        "contains": {
-                                            "properties": {"type": {"const": "human_arrival"}},
-                                            "required": ["type"],
-                                        }
-                                    }
-                                },
-                                "required": ["events"],
-                            },
-                            {
-                                "properties": {"arrival_contacts": {"minItems": 1}},
-                                "required": ["arrival_contacts"],
-                            },
-                        ]
-                    },
-                    "then": {
-                        "required": ["round_id"],
-                        "properties": {
-                            "round_id": {"type": "string", "minLength": 1, "pattern": r"\S"}
-                        },
-                    },
-                }
-            ]
-        },
-    )
+    model_config = ConfigDict(extra="forbid")
     version: Literal[1] = PROTOCOL_VERSION
     tick_id: int = Field(ge=1, description="Monotonic per round; echoed in the response")
     round_id: str | None = None
@@ -366,15 +263,10 @@ class TickRequest(_Model):
     action_results: list[ActionResult] = Field(
         default_factory=list, description="Outcomes of the previous response's actions"
     )
-    arrival_contacts: list[ArrivalContact] = Field(default_factory=list, max_length=MAX_EVENTS)
     snapshot: Snapshot | None = None
 
     @model_validator(mode="after")
-    def validate_arrival_round(self) -> Self:
-        if (self.arrival_contacts or any(event.type == "human_arrival" for event in self.events)) and (
-            self.round_id is None or not self.round_id.strip()
-        ):
-            raise ValueError("round_id is required for human_arrival or arrival_contacts")
+    def validate_tick(self) -> Self:
         if self.personality_presets is not None:
             preset_ids = [preset.id for preset in self.personality_presets]
             if len(preset_ids) != len(set(preset_ids)):

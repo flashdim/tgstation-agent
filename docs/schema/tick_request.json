@@ -101,71 +101,6 @@
       "title": "ActionResult",
       "type": "object"
     },
-    "ArrivalContact": {
-      "additionalProperties": false,
-      "properties": {
-        "arrival_id": {
-          "maxLength": 64,
-          "minLength": 1,
-          "pattern": "^[A-Za-z0-9_-]+$",
-          "title": "Arrival Id",
-          "type": "string"
-        },
-        "destination": {
-          "anyOf": [
-            {
-              "maxLength": 80,
-              "minLength": 1,
-              "pattern": "\\S",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Destination"
-        },
-        "duties": {
-          "anyOf": [
-            {
-              "maxLength": 500,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Duties"
-        },
-        "route": {
-          "anyOf": [
-            {
-              "maxLength": 500,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Route"
-        },
-        "target_ref": {
-          "maxLength": 64,
-          "minLength": 1,
-          "title": "Target Ref",
-          "type": "string"
-        }
-      },
-      "required": [
-        "arrival_id",
-        "target_ref"
-      ],
-      "title": "ArrivalContact",
-      "type": "object"
-    },
     "Camera": {
       "additionalProperties": false,
       "properties": {
@@ -367,63 +302,6 @@
         {
           "else": {
             "properties": {
-              "arrival_id": {
-                "type": "null"
-              },
-              "arrival_job": {
-                "type": "null"
-              },
-              "arrival_kind": {
-                "type": "null"
-              },
-              "arrival_name": {
-                "type": "null"
-              }
-            }
-          },
-          "if": {
-            "properties": {
-              "type": {
-                "const": "human_arrival"
-              }
-            },
-            "required": [
-              "type"
-            ]
-          },
-          "then": {
-            "properties": {
-              "arrival_id": {
-                "type": "string"
-              },
-              "arrival_kind": {
-                "type": "string"
-              },
-              "channel": {
-                "type": "null"
-              },
-              "job": {
-                "type": "null"
-              },
-              "ref": {
-                "type": "null"
-              },
-              "source": {
-                "type": "null"
-              },
-              "text": {
-                "const": ""
-              }
-            },
-            "required": [
-              "arrival_id",
-              "arrival_kind"
-            ]
-          }
-        },
-        {
-          "else": {
-            "properties": {
               "event_id": {
                 "type": "null"
               }
@@ -467,70 +345,6 @@
         }
       ],
       "properties": {
-        "arrival_id": {
-          "anyOf": [
-            {
-              "maxLength": 64,
-              "minLength": 1,
-              "pattern": "^[A-Za-z0-9_-]+$",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Opaque, round-scoped identity for deduplicating delivery of an arrival event",
-          "title": "Arrival Id"
-        },
-        "arrival_job": {
-          "anyOf": [
-            {
-              "maxLength": 80,
-              "minLength": 1,
-              "pattern": "\\S",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "AI-visible job label; untrusted observation data",
-          "title": "Arrival Job"
-        },
-        "arrival_kind": {
-          "anyOf": [
-            {
-              "enum": [
-                "round_start",
-                "late_join"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Arrival Kind"
-        },
-        "arrival_name": {
-          "anyOf": [
-            {
-              "maxLength": 80,
-              "minLength": 1,
-              "pattern": "\\S",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "AI-visible display name; untrusted player-controlled data",
-          "title": "Arrival Name"
-        },
         "channel": {
           "anyOf": [
             {
@@ -634,8 +448,7 @@
             "alert",
             "law_change",
             "action_result",
-            "system",
-            "human_arrival"
+            "system"
           ],
           "title": "Type",
           "type": "string"
@@ -829,55 +642,6 @@
     }
   },
   "additionalProperties": false,
-  "allOf": [
-    {
-      "if": {
-        "anyOf": [
-          {
-            "properties": {
-              "events": {
-                "contains": {
-                  "properties": {
-                    "type": {
-                      "const": "human_arrival"
-                    }
-                  },
-                  "required": [
-                    "type"
-                  ]
-                }
-              }
-            },
-            "required": [
-              "events"
-            ]
-          },
-          {
-            "properties": {
-              "arrival_contacts": {
-                "minItems": 1
-              }
-            },
-            "required": [
-              "arrival_contacts"
-            ]
-          }
-        ]
-      },
-      "then": {
-        "properties": {
-          "round_id": {
-            "minLength": 1,
-            "pattern": "\\S",
-            "type": "string"
-          }
-        },
-        "required": [
-          "round_id"
-        ]
-      }
-    }
-  ],
   "properties": {
     "action_results": {
       "description": "Outcomes of the previous response's actions",
@@ -885,14 +649,6 @@
         "$ref": "#/$defs/ActionResult"
       },
       "title": "Action Results",
-      "type": "array"
-    },
-    "arrival_contacts": {
-      "items": {
-        "$ref": "#/$defs/ArrivalContact"
-      },
-      "maxItems": 50,
-      "title": "Arrival Contacts",
       "type": "array"
     },
     "camera": {

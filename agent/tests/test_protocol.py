@@ -1,7 +1,5 @@
-from typing import Literal
-
 import pytest
-from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from app.export_schema import OUT, render
 from app.protocol import (
@@ -77,165 +75,11 @@ def test_pda_event_requires_private_reply_target_ref():
     assert request.events[0].ref == "[0x1234]"
 
 
-def test_human_arrival_event_requires_round_scoped_identity():
-    arrival = {
-        "type": "human_arrival",
-        "time": 12.5,
-        "arrival_id": "arrival_1",
-        "arrival_kind": "late_join",
-        "arrival_name": "Ada",
-        "arrival_job": "Engineer",
-    }
-
-    request = TickRequest.model_validate(
-        {**REQ, "round_id": "round-a", "events": [arrival, arrival]}
-    )
-
-    assert request.events[0].arrival_id == request.events[1].arrival_id
-    assert request.events[0].arrival_kind == "late_join"
-
-
-@pytest.mark.parametrize(
-    "arrival",
-    [
-        {"type": "human_arrival", "time": 1, "arrival_kind": "late_join"},
-        {"type": "human_arrival", "time": 1, "arrival_id": "arrival_1"},
-        {
-            "type": "human_arrival",
-            "time": 1,
-            "arrival_id": "arrival_1",
-            "arrival_kind": "respawn",
-        },
-        {
-            "type": "human_arrival",
-            "time": 1,
-            "arrival_id": "arrival_1",
-            "arrival_kind": "late_join",
-            "source": "Account",
-        },
-        {
-            "type": "human_arrival",
-            "time": 1,
-            "arrival_id": "arrival_1",
-            "arrival_kind": "late_join",
-            "text": "extra event text",
-        },
-        {
-            "type": "human_arrival",
-            "time": 1,
-            "arrival_id": "arrival_1",
-            "arrival_kind": "late_join",
-            "arrival_name": " ",
-        },
-        {
-            "type": "human_arrival",
-            "time": 1,
-            "arrival_id": "arrival!1",
-            "arrival_kind": "late_join",
-        },
-        {
-            "type": "human_arrival",
-            "time": 1,
-            "arrival_id": "a" * 65,
-            "arrival_kind": "late_join",
-        },
-        {
-            "type": "human_arrival",
-            "time": 1,
-            "arrival_id": "arrival_1",
-            "arrival_kind": "late_join",
-            "arrival_name": "A" * 81,
-        },
-    ],
-)
-def test_invalid_human_arrival_event_is_rejected(arrival):
-    with pytest.raises(ValidationError):
-        TickRequest.model_validate(
-            {**REQ, "round_id": "round-a", "events": [arrival]}
-        )
-
-
-def test_human_arrival_requires_round_id():
-    arrival = {
-        "type": "human_arrival",
-        "time": 1,
-        "arrival_id": "arrival_1",
-        "arrival_kind": "round_start",
-    }
-
-    with pytest.raises(ValidationError):
-        TickRequest.model_validate({**REQ, "events": [arrival]})
-    with pytest.raises(ValidationError):
-        TickRequest.model_validate({**REQ, "round_id": " ", "events": [arrival]})
-
-
-def test_arrival_fields_are_rejected_on_other_event_types():
-    event = {
-        "type": "radio",
-        "time": 1,
-        "source": "Crew",
-        "text": "Hello",
-        "arrival_id": "arrival_1",
-    }
-
-    with pytest.raises(ValidationError):
-        TickRequest.model_validate({**REQ, "events": [event]})
-
-
 def test_unknown_event_type_is_rejected():
-    event = {"type": "unknown_arrival_type", "time": 1}
+    event = {"type": "unknown_event_type", "time": 1}
 
     with pytest.raises(ValidationError):
         TickRequest.model_validate({**REQ, "events": [event]})
-
-
-def test_pre_arrival_v1_receiver_rejects_new_event():
-    class LegacyEvent(BaseModel):
-        model_config = ConfigDict(extra="forbid")
-        type: Literal["radio", "speech", "alert", "law_change", "action_result", "system"]
-        time: float
-        source: str | None = None
-        job: str | None = None
-        channel: str | None = None
-        ref: str | None = None
-        speaker_ref: str | None = None
-        text: str = ""
-
-    assert LegacyEvent.model_validate(REQ["events"][0]).type == "radio"
-    arrival = {
-        "type": "human_arrival",
-        "time": 1,
-        "arrival_id": "arrival_1",
-        "arrival_kind": "round_start",
-    }
-    assert TickRequest.model_validate({**REQ, "round_id": "r1", "events": [arrival]})
-    with pytest.raises(ValidationError):
-        LegacyEvent.model_validate(arrival)
-    pda = {"type": "pda", "time": 1, "ref": "[0x1234]"}
-    assert TickRequest.model_validate({**REQ, "events": [pda]})
-    with pytest.raises(ValidationError):
-        LegacyEvent.model_validate(pda)
-
-
-def test_arrival_conditional_requirements_are_exported_in_schema():
-    schema = TickRequest.model_json_schema()
-    event_schema = schema["$defs"]["Event"]
-    event_condition = event_schema["allOf"][0]
-    speech_condition = event_schema["allOf"][1]
-    pda_condition = event_schema["allOf"][2]
-    tick_condition = schema["allOf"][0]
-
-    assert event_condition["then"]["required"] == ["arrival_id", "arrival_kind"]
-    assert event_condition["then"]["properties"]["text"] == {"const": ""}
-    assert tick_condition["then"]["required"] == ["round_id"]
-    assert speech_condition["if"]["properties"]["type"]["enum"] == ["radio", "speech"]
-    assert speech_condition["else"]["properties"]["event_id"] == {"type": "null"}
-    assert pda_condition["then"]["required"] == ["ref"]
-    assert pda_condition["then"]["properties"]["ref"] == {"type": "string"}
-    assert event_schema["properties"]["speaker_ref"]["anyOf"][0]["maxLength"] == 64
-    event_id_schema = event_schema["properties"]["event_id"]["anyOf"][0]
-    assert event_id_schema["maxLength"] == 64
-    assert event_id_schema["pattern"] == "^[A-Za-z0-9_-]+$"
 
 
 @pytest.mark.parametrize("name", [None, "", "Station", "🚀" * MAX_STATION_NAME])
