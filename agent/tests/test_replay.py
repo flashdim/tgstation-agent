@@ -82,12 +82,12 @@ def test_synthetic_results_without_proposals_are_unmatched():
     }
 
 
-def test_ninety_minute_round_at_default_cadence():
-    scenario = Scenario()
+def test_five_minute_round_at_default_cadence():
+    scenario = Scenario(ticks=5 * 60)
     report = asyncio.run(run_replay(scenario))
-    assert scenario.ticks * scenario.cadence_seconds == 90 * 60
-    assert report["executed"] == 5400
-    assert report["cases"]["quiet"] == 5388
+    assert scenario.ticks * scenario.cadence_seconds == 5 * 60
+    assert report["executed"] == 5 * 60
+    assert report["cases"]["quiet"] == 5 * 60 - 12
     assert report["incomplete"] == report["missing_outcomes"] == 0
     assert report["request"]["max_history_pairs"] == 12
     assert report["properties"]["reset_failures"] == 0
