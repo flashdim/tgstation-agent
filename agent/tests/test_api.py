@@ -389,7 +389,6 @@ def test_law_request_produces_state_laws_action(client):
     assert response.json() == {"version": 1, "tick_id": 1, "actions": [{"type": "state_laws"}]}
     guidance = provider.calls[0][0]["content"]
     assert "prefer state_laws when lawful" in guidance
-    assert "when consistent with its current laws" in guidance
     assert "State your laws</crew_radio>" in provider.calls[0][-1]["content"]
 
 

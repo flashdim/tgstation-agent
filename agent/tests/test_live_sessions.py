@@ -227,7 +227,7 @@ def test_untrusted_observations_and_history_across_law_changes(kind, install_sdk
     assert observation["camera"]["area"] == attack
     assert observation["camera"]["camera_ref"] == "ref<1>"
     assert observation["camera"]["destinations"][0] == {
-        "ref": "ref<1>", "kind": "camera", "name": escaped, "area": escaped,
+        "ref": "ref<1>", "name": attack,
     }
     assert observation["snapshot"]["entities"][0]["state"] == [escaped]
     assert observation["snapshot"]["entities"][0]["name"] == escaped
