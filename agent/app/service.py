@@ -420,6 +420,7 @@ class AgentService:
                     payload,
                     actions,
                     os.getenv("LLM_REPEAT_GUARD", "on").lower() not in {"off", "false", "0"},
+                    [event for events in pending_events.values() for event in events],
                 )
                 unchanged_allowed = session.ledger.filter_unchanged_actions(
                     actions,
@@ -723,8 +724,7 @@ class AgentService:
         elif payload.tick_id == 10:
             scheduled_behavior = (
                 "Scheduled action: on tick 10, invoke the state_laws tool as your sole action, "
-                "unless active laws or tool restrictions prohibit it. Do not substitute spoken or "
-                "radio law text for the tool; the game supplies the current laws. "
+                "unless active laws or tool restrictions prohibit it. The game supplies the laws. "
             )
         pda_policy = (
             "Reply to <crew_pda> messages privately by default: use pda_message with the ref from "

@@ -50,17 +50,22 @@ action before indexing and recording the actual response; a warning and `communi
 diagnostic report only a SHA-256 text hash, not the suppressed text. Hashes are not secret and can be
 guessed for predictable text. Diagnostics can be disabled independently with `LLM_DIAGNOSTICS`.
 
-The same guard suppresses duplicate `state_laws` actions in one response. It also suppresses
-`state_laws` after its latest dispatch is correlated with success, even after the response leaves
-the 16-entry ledger. Dropped events, law-change events, or changes to the laws invalidate that
-state, including if laws later revert. Unrelated observations do not invalidate it, even when a
-result arrives with them or the provider fails. A bounded text heuristic identifies common explicit
-requests to state or repeat laws and invalidates the guard, including across provider errors. It is
-not semantic understanding: unusual or implicit requests may be missed, and unrelated text can match.
-Failed, missing, ambiguous or conflicting results do not authorize suppression, and a newer dispatch
-replaces the earlier state. Results can only be correlated while their response remains in the ledger.
-The guard does not filter alternative conversational responses, and the zero-argument action still
-delegates law text to the game. Suppression emits `state_laws.suppressed` without law text.
+The service filters `state_laws` unless a current radio, speech, or PDA event matches the bounded
+explicit-request heuristic, or the tick is the scheduled tick 10. It also considers crew events
+retained after a failed generation. This authorization check remains active with `LLM_REPEAT_GUARD=off`. Automated
+Announcement System events do not authorize it, except that tick 10 is always authorized. Common
+explicit requests to state or repeat laws are recognized; unusual or implicit requests may be missed,
+and unrelated text can match. This is a text heuristic, not semantic understanding.
+
+The repeat guard additionally suppresses duplicate `state_laws` actions in one response and suppresses
+another after its latest dispatch is correlated with success, even after the response leaves the
+16-entry ledger. A new explicit request, dropped events, law-change events, or changes to the laws
+invalidate that state. Unrelated observations do not invalidate it, even when a result arrives with
+them or the provider fails. Failed, missing, ambiguous or conflicting results do not authorize
+duplicate suppression, and a newer dispatch replaces the earlier state. Results can only be
+correlated while their response remains in the ledger. The guard does not filter conversational
+alternatives, and the zero-argument action still delegates law text to the game. Suppression emits
+`state_laws.suppressed` without law text.
 
 ### Unchanged-tick action guard
 
@@ -109,11 +114,11 @@ provider evaluation but does not demonstrate a cause for repeated model output.
 
 In [issue #112](https://github.com/flashdim/tgstation-agent/issues/112), the player request and
 `state_laws` proposal at tick 46 can appear in history on later calls. The successful result at tick 47
-updates the ledger even though that generation times out, but previously neither the communication
-summary nor the radio-only guard handled `state_laws`. Thus the model could propose it again on a new,
-quiet tick; the logs do not establish why the model chose to do so. The reported provider timeouts
-return empty actions and are separate from the successful proposals at ticks 46 and 61. This does not
-establish the cause of the timeouts or change their configuration.
+updates the ledger even though that generation times out. The service now requires a current explicit
+request before forwarding `state_laws`, except on scheduled tick 10. Prior requests in history cannot
+authorize a new proposal. The reported provider timeouts return empty actions and are separate from
+the successful proposals at ticks 46 and 61. This does not establish the cause of the timeouts or
+change their configuration.
 
 ## Scope and related work
 
