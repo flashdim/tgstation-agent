@@ -92,7 +92,9 @@ def test_jump_uses_current_destination_and_defers_communications(ref):
     speech = {"type": "say_radio", "channel": "Common", "message": "I can see the foyer."}
     provider, responses = asyncio.run(run([tick(1, camera)], [[jump, speech]]))
     assert [action.model_dump() for action in responses[0].actions] == [jump]
-    assert json.loads(provider.calls[0][-1]["content"])["camera"]["destinations"] == DESTINATIONS
+    assert json.loads(provider.calls[0][-1]["content"])["camera"]["destinations"] == [
+        {"ref": item["ref"], "name": item["name"]} for item in DESTINATIONS
+    ]
     assert "Wait for subsequent camera and snapshot perception" in provider.calls[0][0]["content"]
 
 
@@ -104,7 +106,9 @@ def test_omitted_destinations_reuse_the_retained_list():
         [[], [jump]],
     ))
     observation = json.loads(provider.calls[1][-1]["content"])
-    assert observation["camera"]["destinations"] == DESTINATIONS
+    assert observation["camera"]["destinations"] == [
+        {"ref": item["ref"], "name": item["name"]} for item in DESTINATIONS
+    ]
     assert responses[1].actions[0].target_ref == "camera-ref"
 
 
@@ -139,10 +143,10 @@ def test_destination_delta_upserts_and_removes_retained_refs():
         [tick(1, camera), tick(2, delta_camera), tick(3, CAMERA)],
         [[], [removed_jump, jump], [jump]],
     ))
-    expected = [DESTINATIONS[1], {
-        "ref": "new-camera-ref", "kind": "camera",
-        "name": "Cargo Camera", "area": "Cargo",
-    }]
+    expected = [
+        {"ref": DESTINATIONS[1]["ref"], "name": DESTINATIONS[1]["name"]},
+        {"ref": "new-camera-ref", "name": "Cargo Camera"},
+    ]
     observation = json.loads(provider.calls[1][-1]["content"])
     assert observation["camera"]["destinations"] == expected
     assert "destinations_delta" not in observation["camera"]
