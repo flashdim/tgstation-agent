@@ -302,8 +302,9 @@ frequency and cost. Do not shorten provider timeouts to compensate for slow infe
 Fallback is attempted once only after an explicit HTTP/API 429. Both providers share the original
 generation deadline across attempts. Gemini Live also shares its provider timeout across attempts;
 the OpenAI-compatible provider applies its timeout to each request. Fallback is not a switch to a
-local server, and may also be rate limited. Provider errors log only exception type/status, not arbitrary
-upstream messages. Do not enable HTTP debug logging with production credentials.
+local server, and may also be rate limited. Provider errors log exception type/status plus a bounded,
+sanitized summary and structured provider code when the SDK exposes them; raw exception text and
+response bodies are not logged. Do not enable HTTP debug logging with production credentials.
 
 `POST /tick` and `POST /reset` require `Authorization: Bearer $AGENT_TOKEN`; `GET /health` is public.
 Each round ID has isolated, in-memory conversation context, retaining at most 12 local request/response
@@ -368,9 +369,9 @@ access and sharing accordingly. Detail records include `http.request`, `provider
 `provider.response`, `generation.result`, and `http.response` events. Match `request_id` across
 these records; round and tick IDs are included when available. Depending on the event, records can
 contain request/response bodies, messages, tool definitions or arguments, model and primary/fallback
-attempt, action data, outcome, status, and elapsed time. Provider errors log exception type/status,
-not arbitrary upstream error text. Container access logs are disabled, including routine `/health`
-polls.
+attempt, action data, outcome, status, and elapsed time. Provider errors may also include a bounded,
+sanitized summary and structured provider code when exposed by the SDK; raw exception text and
+response bodies are not logged. Container access logs are disabled, including routine `/health` polls.
 
 Summary lines are bounded to 4,096 characters. Detailed JSON records are bounded to 32,768
 characters; oversized records are replaced by a record with a `truncated` marker and partial

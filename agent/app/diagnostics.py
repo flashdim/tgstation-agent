@@ -36,6 +36,8 @@ _SUMMARY_FIELDS = {
     "response_tick_id",
     "action_index",
     "error_type",
+    "provider_code",
+    "error_summary",
     "reason",
     "usage",
     "prompt_token_count",
@@ -79,7 +81,15 @@ def _summary_string(field: str, value: str) -> str | None:
         return None
     if safe == REDACTED:
         return safe
-    pattern = _SUMMARY_TOKEN if field in {"reason", "error_type"} else _SUMMARY_TEXT
+    if field == "error_summary":
+        safe = " ".join(char for char in safe if char.isprintable()).strip()
+        safe = " ".join(safe.split())
+        return safe[:180] or None
+    pattern = (
+        _SUMMARY_TOKEN
+        if field in {"reason", "error_type", "provider_code"}
+        else _SUMMARY_TEXT
+    )
     if not pattern.fullmatch(safe):
         return None
     return safe

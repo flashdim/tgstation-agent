@@ -17,6 +17,7 @@ from app.provider import (
     _check_live_output,
     _has_native_output,
     _live_function_declarations,
+    _provider_error_fields,
     _status_code,
     _validated_live_actions,
 )
@@ -133,6 +134,7 @@ class GeminiLiveSession:
             diagnostics.summary(
                 "provider.session", provider="gemini_live", phase="receive",
                 result="disconnected", error_type=type(exc).__name__, status=_status_code(exc),
+                **_provider_error_fields(exc),
             )
             await self._events.put(ProviderError("Live connection lost"))
 
@@ -314,6 +316,7 @@ class GeminiLiveSession:
                         phase=self._phase, result="provider_error",
                         error_type=type(exc).__name__, status=_status_code(exc),
                         elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+                        **_provider_error_fields(exc),
                     )
                     await self._drop()
                     if not result.done():

@@ -5,6 +5,7 @@ import json
 import logging
 import math
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Protocol
@@ -244,6 +245,37 @@ def _status_code(exc: Exception) -> int | None:
     return value if type(value) is int and 100 <= value <= 599 else None
 
 
+def _provider_error_fields(exc: Exception) -> dict[str, str]:
+    """Extract only short, structured provider error fields; never stringify exceptions."""
+    body = getattr(exc, "response_json", None)
+    if not isinstance(body, dict):
+        body = getattr(exc, "body", None)
+    error = body.get("error", body) if isinstance(body, dict) else {}
+    if not isinstance(error, dict):
+        error = {}
+
+    provider_code = error.get("status") or error.get("code") or getattr(exc, "type", None)
+    if type(provider_code) is int:
+        provider_code = None
+    message = error.get("message")
+    if not isinstance(message, str):
+        message = getattr(exc, "message", None)
+    if not isinstance(message, str) and isinstance(exc, InvalidStatus):
+        message = getattr(exc.response, "reason_phrase", None)
+
+    fields: dict[str, str] = {}
+    if isinstance(provider_code, str) and re.fullmatch(r"[A-Za-z0-9_.:/-]{1,64}", provider_code):
+        fields["provider_code"] = provider_code
+    if isinstance(message, str):
+        safe_message = diagnostics.sanitize(message)
+        if isinstance(safe_message, str):
+            safe_message = " ".join(char for char in safe_message if char.isprintable())
+            safe_message = " ".join(safe_message.split())[:180]
+            if safe_message:
+                fields["error_summary"] = safe_message
+    return fields
+
+
 def _validated_live_actions(calls: list) -> list[ToolAction]:
     if len(calls) > MAX_ACTIONS:
         raise ProviderError("Live API returned more actions than the protocol allows")
@@ -458,12 +490,15 @@ class GeminiLiveProvider:
                 attempt=attempt,
                 result=outcome,
                 error_type=type(exc).__name__,
+                status=_status_code(exc) if isinstance(exc, Exception) else None,
                 elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+                **(_provider_error_fields(exc) if isinstance(exc, Exception) else {}),
             )
             diagnostics.emit(
                 "provider.response", direction="inbound", operation="live.connect",
                 attempt=attempt, model=model, outcome=outcome, error_type=type(exc).__name__,
                 status=_status_code(exc) if isinstance(exc, Exception) else None,
+                **(_provider_error_fields(exc) if isinstance(exc, Exception) else {}),
                 elapsed_ms=round((time.monotonic() - started) * 1000, 2),
                 extra_secrets=(self.api_key,),
             )
@@ -626,12 +661,15 @@ class OpenAICompatibleProvider:
                 attempt=attempt,
                 result=outcome,
                 error_type=type(exc).__name__,
+                status=getattr(exc, "status_code", None),
                 elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+                **_provider_error_fields(exc),
             )
             diagnostics.emit(
                 "provider.response", direction="inbound", operation="chat.completions.create",
                 attempt=attempt, model=model, outcome=outcome, error_type=type(exc).__name__,
                 status=getattr(exc, "status_code", None),
+                **_provider_error_fields(exc),
                 elapsed_ms=round((time.monotonic() - started) * 1000, 2),
                 extra_secrets=self._diagnostic_secrets,
             )
