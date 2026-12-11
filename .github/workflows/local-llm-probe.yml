@@ -85,7 +85,7 @@ jobs:
           - alias: gemma4-e2b
             experimental: true
             sha256: 0f1a91a281de002438842f54b4a186d7ea913be290c22ba2d10314e67e0e193a
-            url: https://huggingface.co/axteam/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-GGUF-Q4_K_M.gguf
+            url: https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf
     env:
       MODEL_SHA256: ${{ matrix.sha256 }}
       MODEL_URL: ${{ matrix.url }}
@@ -119,6 +119,7 @@ jobs:
         run: |
           docker compose --profile local-llm run -d --no-deps --name local-llm-probe \
             -p 127.0.0.1:8081:8080 \
+            -e 'LLAMA_ARG_CHAT_TEMPLATE_KWARGS={"enable_thinking":false}' \
             tgstation-agent-llm
           for _ in $(seq 1 240); do
             if curl -fsS http://127.0.0.1:8081/health >/dev/null; then
