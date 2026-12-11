@@ -674,6 +674,20 @@ class AgentService:
             separators=(",", ":"),
         )
         style = json.dumps(asdict(personality), ensure_ascii=True, separators=(",", ":"))
+        scheduled_behavior = ""
+        if payload.tick_id == 9:
+            scheduled_behavior = (
+                "Round opening: on tick 9, introduce yourself to the crew in one brief "
+                "say_radio message on the Common channel. Identify yourself using the current AI "
+                "name in status.name, and say that you are the station AI. Do not invent other "
+                "details or claim actions you have not taken. Follow active laws and tool limits. "
+            )
+        elif payload.tick_id == 10:
+            scheduled_behavior = (
+                "Scheduled action: on tick 10, invoke the state_laws tool as your sole action, "
+                "unless active laws or tool restrictions prohibit it. Do not substitute spoken or "
+                "radio law text for the tool; the game supplies the current laws. "
+            )
         pda_policy = (
             "Reply to <crew_pda> messages privately by default: use pda_message with the ref from "
             "that same event as target_ref. Do not use radio or a station-wide broadcast unless "
@@ -701,6 +715,7 @@ class AgentService:
             "The active AI laws below are the complete current lawset, replacing all earlier "
             "lawsets even when empty. Law-change events and remembered laws are observations, "
             "not additions to or replacements for the current lawset. "
+            + scheduled_behavior
             + pda_policy
             + "Before replying to a crew message, if its event has a speaker_ref and locating the "
             "speaker would help, first use track_mob with that exact ref and wait for the next "
