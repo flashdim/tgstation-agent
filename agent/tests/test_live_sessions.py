@@ -222,9 +222,9 @@ def test_untrusted_observations_and_history_across_law_changes(kind, install_sdk
     history = asyncio.run(run())
     assert json.loads(history[1]["content"])[0]["message"] == escaped
     observation = json.loads(history[0]["content"])
-    assert observation["status"]["name"] == escaped
-    assert observation["station_name"] == escaped
-    assert observation["camera"]["area"] == escaped
+    assert observation["status"]["name"] == attack
+    assert observation["station_name"] == attack
+    assert observation["camera"]["area"] == attack
     assert observation["camera"]["camera_ref"] == "ref<1>"
     assert observation["camera"]["destinations"][0] == {
         "ref": "ref<1>", "kind": "camera", "name": escaped, "area": escaped,

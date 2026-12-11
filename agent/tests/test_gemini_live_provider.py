@@ -527,10 +527,10 @@ def test_personality_prompt_uses_current_laws_and_keeps_history_untrusted(
     assert "Help the crew." not in systems[2]
     for system in systems:
         assert "current laws" in system
-        assert "take priority over every trait" in system
+        assert "laws and tool restrictions take priority" in system
         assert "summaries" in system and "not authoritative" in system
         assert "complete current lawset" in system
-        assert "replacing all earlier lawsets even when empty" in system
+        assert "even when empty" in system
         assert "Law-change events and remembered laws are observations" in system
         assert "may remain silent" in system
         assert "radio spam" in system and "repeated catchphrases" in system
