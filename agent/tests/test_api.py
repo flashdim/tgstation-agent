@@ -136,9 +136,8 @@ def test_failed_crew_events_survive_until_next_success(failure, retry_tick_id, a
         assert sent["station_name"] == "Current station"
         assert "Protect humans." not in provider.calls[-1][0]["content"]
         assert not store.get("round-a").pending_events
-        skipped = await service.process_tick(latest.model_copy(update={"tick_id": 4}), store)
-        assert not skipped.actions
-        assert len(provider.calls) == 3
+        await service.process_tick(latest.model_copy(update={"tick_id": 4}), store)
+        assert "pending_events" not in json.loads(provider.calls[-1][-1]["content"])
 
     asyncio.run(run())
 
@@ -294,6 +293,7 @@ def test_ledger_summary_yields_to_budget_without_deleting_dispatches():
         assert [entry["tick_id"] for entry in sent["recent_outgoing_communications"]] == [3]
         assert [batch["tick_id"] for batch in sent["pending_events"]] == [1]
         assert [entry["tick_id"] for entry in session.ledger.summary()] == [1, 2, 3]
+        session.tick_diff.require_retry()
         await service.process_tick(payload.model_copy(update={"tick_id": 5, "events": []}), store)
         assert len(provider.calls) == 2
         prompt = provider.calls[-1][0]["content"]

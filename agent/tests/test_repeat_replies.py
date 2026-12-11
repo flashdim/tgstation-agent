@@ -36,6 +36,9 @@ ACTION_ADAPTER = TypeAdapter(Action)
 def isolate_repeat_guard(monkeypatch):
     """Exercise the repeat guard independently of the broader unchanged-tick policy."""
     monkeypatch.setenv("LLM_UNCHANGED_TICK_GUARD", "off")
+    # These tests exercise generated repeated proposals; unchanged-context skipping has
+    # separate coverage and would correctly prevent those proposals from being generated.
+    monkeypatch.setattr("app.service.TickDiff.should_skip", lambda *args, **kwargs: False)
 
 
 @dataclass(frozen=True)
