@@ -415,6 +415,7 @@ def test_tick_selection_reuses_session_and_keeps_observations_outside_system(mon
         app.state.sessions._sessions.clear()
 
 
+@pytest.mark.parametrize("provider_kind", ["gemini", "openai"])
 def test_personality_prompt_uses_current_laws_and_keeps_history_untrusted(
     monkeypatch, provider_kind
 ):

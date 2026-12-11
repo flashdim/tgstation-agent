@@ -82,6 +82,7 @@ def test_unknown_event_type_is_rejected():
         TickRequest.model_validate({**REQ, "events": [event]})
 
 
+@pytest.mark.parametrize("name", [None, "", "Station", "🚀" * MAX_STATION_NAME])
 def test_optional_station_name_accepts_bounded_values(name):
     assert TickRequest.model_validate({**REQ, "station_name": name}).station_name == name
 
