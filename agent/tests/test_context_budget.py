@@ -1,5 +1,4 @@
 import asyncio
-import json
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -128,7 +127,7 @@ def test_oversize_fails_closed_without_history_or_law_truncation(caplog):
         provider.budget = RequestBudget(32768, 1024)
         await service.process_tick(tick(2, law="🛡" * 500), sessions)
         sent = provider.captured[-1]["messages"]
-        assert json.dumps("🛡" * 500)[1:-1] in sent[0]["content"]
+        assert "🛡" * 500 in sent[0]["content"]
         assert provider.request_fits(sent)
 
     asyncio.run(exercise())

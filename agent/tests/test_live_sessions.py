@@ -222,23 +222,23 @@ def test_untrusted_observations_and_history_across_law_changes(kind, install_sdk
     history = asyncio.run(run())
     assert json.loads(history[1]["content"])[0]["message"] == escaped
     observation = json.loads(history[0]["content"])
-    assert observation["status"]["name"] == escaped
-    assert observation["station_name"] == escaped
-    assert observation["camera"]["area"] == escaped
+    assert observation["status"]["name"] == attack
+    assert observation["station_name"] == attack
+    assert observation["camera"]["area"] == attack
     assert observation["camera"]["camera_ref"] == "ref<1>"
     assert observation["camera"]["destinations"][0] == {
-        "ref": "ref<1>", "kind": "camera", "name": escaped, "area": escaped,
+        "ref": "ref<1>", "name": attack,
     }
-    assert observation["snapshot"]["entities"][0]["state"] == [escaped]
-    assert observation["snapshot"]["entities"][0]["name"] == escaped
-    assert observation["snapshot"]["entities"][0]["job"] == escaped
+    assert observation["snapshot"]["entities"][0]["state"] == [attack]
+    assert observation["snapshot"]["entities"][0]["name"] == attack
+    assert observation["snapshot"]["entities"][0]["job"] == attack
     assert observation["events"][0]["ref"] == "ref<3>"
     assert observation["events"][0]["source"] == escaped
     assert observation["events"][0]["job"] == escaped
     assert observation["events"][0]["channel"] == escaped
     assert escaped in observation["events"][0]["text"]
     assert "\x01" not in history[0]["content"] and "\\u0001" in history[0]["content"]
-    assert observation["action_results"][0]["type"] == escaped
+    assert observation["action_results"][0]["type"] == attack
     if kind == "live":
         systems = [config["system_instruction"] for config in sdk.configs]
         inputs = [session.inputs[0]["text"] for session in sdk.sessions]
