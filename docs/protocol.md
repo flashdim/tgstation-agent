@@ -8,7 +8,9 @@ this file, the schemas, and the matching DM issues.
 
 - DM is the only initiator (`rustg_http_request_async`). The agent never connects to the game server.
 - Every request carries `Authorization: Bearer <AGENT_TOKEN>` and `Content-Type: application/json`.
-  Missing or wrong token: `401`. The token is never logged.
+  Missing or wrong token: `401`. If the agent's `AGENT_TOKEN` is missing or left as `change-me`,
+  authenticated requests return `503` because authentication is not configured. The token is never
+  logged.
 - One request in flight at a time (DM lock). The response is the result of that single request; DM polls
   it with `rustg_http_check_request`. No server push or WebSocket is used between DM and the agent.
   The agent may independently use an outbound WebSocket for Gemini Live inference.
@@ -44,8 +46,9 @@ this file, the schemas, and the matching DM issues.
   Reset-invalidated waiters return empty actions. There are at most 64 round states per process;
   starting another returns `503` until unused rounds are reset.
 - A provider error or generation deadline still returns `200` with empty actions, as before, but
-  is not cached as a successful response and is not appended to history. Concurrent waiters share
-  that result; a later identical retry can invoke the provider again unless it has become stale.
+  is not cached as a successful response and is not appended to history. A context-budget error
+  behaves the same way. Concurrent waiters share that result; a later identical retry can invoke
+  generation again unless it has become stale.
   The result is indistinguishable on the wire from a successful empty action list. One generation
   may itself make two provider attempts when the configured 429 fallback is used. Cancelling an
   HTTP waiter does not cancel the shared generation; it continues until completion or deadline.
@@ -55,11 +58,11 @@ this file, the schemas, and the matching DM issues.
   DM from dispatching them twice, and an ambiguous acknowledgment does not establish whether an
   action ran. Senders must handle unknown outcomes conservatively rather than blindly redispatch.
   State is in memory only, is not shared across agent processes, and is lost on restart. The
-  current TG sender restores events after failures and sends them under a **new** tick ID, so those
-  replays cannot be identified here. Stable sender-side request/event correlation and appropriate
-  dispatch handling are follow-up work in [#87](https://github.com/flashdim/tgstation-agent/issues/87)
-  and [flashdim/tgstation#105](https://github.com/flashdim/tgstation/issues/105); no wire change is
-  made by this replay cache.
+  current TG sender restores events after failures and sends them under a **new** tick ID, so an
+  ambiguous HTTP retry is not an idempotent replay. `event_id` can correlate known utterance fanout
+  and retries, and `response_tick_id` can correlate later action results, but neither tells DM whether
+  an action from an ambiguous response was executed. Senders must handle that unknown outcome
+  conservatively.
 
 ## Versioning
 
@@ -74,12 +77,13 @@ this file, the schemas, and the matching DM issues.
   it before rolling the agent back. Existing senders that do not emit it remain compatible.
 - `ActionResult.reason` is a closed set. The additive `invalid_channel` and `network_unavailable`
   values retain protocol version 1 because they add accepted values without changing existing
-  meanings or request shape. An older agent still rejects either unknown value with `422`; deploy
-  receiver support before TG emits them, and disable the new values before rolling the agent back.
-  TG may continue using existing reason codes until its dispatcher is updated.
+  meanings or request shape. The current TG sender emits these values, so deploy a receiver that
+  accepts them before enabling that sender. An older agent rejects either unknown value with `422`;
+  stop emitting them before rolling the agent back. Older senders can continue using the existing
+  reason codes.
 - Speech `event_id` and `action_results[].response_tick_id` are optional request fields. Deploy the
-  agent receiver first, then enable emission in flashdim/tgstation#105. Rollback is receiver-first:
-  TG stops emitting both fields before rolling the agent back. Existing senders can omit them.
+  agent receiver first. The current TG sender emits both fields; older senders can omit them. Before
+  rolling the agent back, stop the TG sender from emitting them.
 - `state_laws` is an additive v1 action. Deploy TG dispatcher support before the agent emits it;
   older dispatchers drop it as `unknown_type`. Roll back the agent before removing TG support.
 - `examine` is an additive v1 action, and `action_results[].examine_text` is an additive optional
@@ -98,23 +102,25 @@ this file, the schemas, and the matching DM issues.
 | `laws[].text`, `events[].text`, action `message` fields | 500 chars each | both |
 | `station_name` | 80 Unicode code points | DM truncates; agent rejects longer values (`422`) |
 | `personality_presets` | 16 presets; preset IDs 1–32 ASCII letters, digits, `_` or `-` (first char alphanumeric); style traits use closed enums | agent |
-| Arrival ID | 1-64 ASCII letters, digits, `_` or `-` | agent |
 | Speech event ID | 1-64 ASCII letters, digits, `_` or `-` | agent |
 | Action result response tick ID | positive integer when present | agent |
 | `action_results[].examine_text` | 2,000 Unicode code points | DM truncates; agent rejects longer values (`422`) |
-| Arrival name/job | 1-80 Unicode code points when present | DM bounds; agent rejects longer values (`422`) |
+| `camera.area`, destination `name`/`area`, snapshot entity `name`/`job` | 128 Unicode code points in DM-produced requests | DM sanitizes and truncates; agent has no per-field cap |
 | `actions` per response | 3 | agent output validation and DM dispatcher |
 | DM request timeout | Configurable, default 10 s | DM; must exceed the agent generation deadline with transport margin |
 
-The 500-character limit applies only to the fields listed above, not every string. Apart from
-`station_name`, names, jobs, channels, area labels and entity state strings have no per-field length
-limit in v1; the request body limit still bounds them. Non-null reference
-fields (`ref`, `camera_ref`, `target_ref`, `mob_ref`, `door_ref`) must contain 1–64 characters.
+The 500-character limit applies only to the fields listed above, not every string. The agent does not
+set per-field limits on names, jobs, channels, area labels, or entity state strings in v1; the request
+body limit still bounds them. The TG serializer separately sanitizes and truncates camera area,
+destination names and areas, and snapshot entity names and jobs to 128 Unicode code points.
+Non-null reference fields (`ref`, `camera_ref`, `target_ref`, `mob_ref`, `door_ref`) must contain
+1–64 characters.
 The request-body byte limit applies to the whole request independently of these field limits.
 The agent defaults to a 9 s provider timeout and a 10 s absolute generation deadline. Configure
 the DM timeout above 10 s with transport margin when using those defaults.
-The coordinated DM default for `AI_AGENT_TICK_INTERVAL_DS` is 10 deciseconds (1 second) after
-processing a completed response; explicit overrides are retained. The next request also waits for
+The DM code default for `AI_AGENT_TICK_INTERVAL_DS` is 10 deciseconds (1 second) after processing a
+completed response. The sample `config/ai_agent.txt` sets it to 30 deciseconds (3 seconds); explicit
+overrides are retained. The next request also waits for
 agent processing, transport and subsystem polling. The single-in-flight rule is unchanged.
 
 A successful HTTP response acknowledges the event batch to DM even if the agent's provider failed
@@ -321,8 +327,9 @@ compliance with a suggested association.
 ]}
 ```
 
-`actions` may be empty (and is, on any agent-side error). DM executes them in order, validating each one
-independently; a failed action does not stop later ones.
+`actions` may be empty. Provider, deadline, and context-budget failures return `200` with an empty list;
+unexpected agent errors can return a non-2xx status. DM executes returned actions in order, validating
+each one independently; a failed action does not stop later ones.
 
 | `type` | Arguments | Notes |
 |---|---|---|
@@ -379,8 +386,13 @@ is a convenience, not a security boundary.
 | Status | Meaning | DM behavior |
 |---|---|---|
 | 200 | Valid `TickResponse` | dispatch |
-| 401 | Bad or missing token | log once, back off |
-| 413 / 422 | Payload too large or invalid | log, drop the tick |
-| 5xx / timeout | Agent or LLM failure | clear the lock, exponential backoff |
+| 401 | Bad or missing token | restore the in-flight events/results; log and retry with backoff |
+| 409 | Conflicting or stale tick ID | restore the in-flight events/results; log and retry with backoff |
+| 413 / 422 | Payload too large or invalid request | restore the in-flight events/results; log and retry with backoff |
+| 5xx / timeout | Agent, provider configuration, capacity, or transport failure | restore the in-flight events/results; log and retry with backoff |
 
-LLM failures inside the agent return `200` with an empty `actions` list, so the DM lock is released quickly.
+Invalid or non-2xx responses do not dispatch actions. The DM restores those events/results and gives
+the next request a new tick ID. LLM generation failures inside the agent return `200` with an empty
+`actions` list, so that response acknowledges the batch and releases the DM lock without retrying the
+same events at the transport layer. The agent retains bounded crew observations after generation
+failures as described above.
