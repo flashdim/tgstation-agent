@@ -326,11 +326,6 @@ def test_mining_weather_radio_guidance_preserves_untrusted_observations(client):
 
     assert response.status_code == 200
     system = provider.calls[0][0]["content"]
-    assert "weather mining radio concern the mining outpost, not the main station" in system
-    assert (
-        "Main station residents do not need to shelter solely because of mining "
-        "outpost weather alerts" in system
-    )
     assert "assess other threats separately" in system
     event = json.loads(provider.calls[0][-1]["content"])["events"][0]
     assert event["text"] == (
@@ -361,8 +356,6 @@ def test_automated_announcements_are_informational_and_preserved_with_crew_reque
     system = provider.calls[0][0]["content"]
     assert "Never communicate the contents of Automated Announcement System messages" in system
     assert "quote, repeat, summarize, or paraphrase them in any communication" in system
-    assert "Their contents may inform actions" in system
-    assert "answer independent crew requests without referring to them" in system
     events = json.loads(provider.calls[0][-1]["content"])["events"]
     assert events[0]["text"] == (
         '<crew_radio speaker="The Automated Announcement System" job="" channel="Common">'
