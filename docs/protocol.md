@@ -120,7 +120,7 @@ agent processing, transport and subsystem polling. The single-in-flight rule is 
 A successful HTTP response acknowledges the event batch to DM even if the agent's provider failed
 and `actions` is empty. The agent therefore retains bounded failed crew observations internally for
 a later generation; it does not add fields to the tick request/response or guarantee exactly-once
-answers. See the [failure-recovery behavior](../README.md#persistent-gemini-live-sessions) for retention limits.
+answers. See the [persistent Live session reference](technical.md#persistent-gemini-live-sessions) for retention limits.
 
 ## Tick request
 
