@@ -232,6 +232,11 @@ Rules:
   bound to the sender and revalidate it at dispatch; the ref itself is not authorization. If no safe
   target can be supplied, do not emit a `pda` event. Deploy the agent receiver before TG sends this
   event; an older agent rejects the tick with `422`. Stop sending it before rolling the agent back.
+- For radio events, the agent treats the incoming `channel` as the default reply channel. For PDA
+  events, it replies to the same authorized `ref`. When an action result arrives on a later tick, the
+  agent restores the communication source and route associated with that action so a follow-up tool
+  response can use the same radio channel or PDA destination. This route context is internal to the
+  agent and does not change the request or response schema.
 - `camera` describes the current AI eye view, not a requested destination; `area` and coordinates
   come from its current turf, and `camera_ref` is null when no specific camera can be identified.
   `snapshot` describes that same current view. After a jump, subsequent ticks must serialize the
