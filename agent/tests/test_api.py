@@ -594,7 +594,7 @@ def test_communication_action_results_have_safe_retry_guidance(client):
     assert "do not immediately retry" in system_message
 
 
-def test_crew_manifest_result_is_promoted_into_model_facing_context(client):
+def test_crew_manifest_result_stays_within_action_results_in_model_context(client):
     test_client, provider = client
     manifest = {"crew": [{"name": "Ada", "job": "Captain"}]}
     result = {
@@ -612,8 +612,8 @@ def test_crew_manifest_result_is_promoted_into_model_facing_context(client):
 
     assert response.status_code == 200
     user_message = json.loads(provider.calls[0][-1]["content"])
-    assert user_message["crew_manifest"] == {"response_tick_id": 3, **manifest}
-    assert "crew_manifest" not in user_message["action_results"][0]
+    assert "crew_manifest" not in user_message
+    assert user_message["action_results"] == [result]
 
 
 def test_reset_clears_only_the_requested_round(client):
