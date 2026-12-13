@@ -90,6 +90,10 @@ this file, the schemas, and the matching DM issues.
   `crew_manifest` result object. Deploy TG support for both before the agent emits the action or
   sends its result. Older agents reject the result field with `422`; stop returning it and stop
   dispatching the action before rolling the agent back. Existing clients can omit the result field.
+- `crew_monitor` is an additive v1 action; successful `action_results` may include the additive
+  `crew_monitor` result object. Deploy an agent that accepts both before TG emits either. Older
+  agents reject the result field with `422`; stop returning it before rolling back. Existing senders
+  can omit the result field, and older dispatchers drop the new action as `unknown_type`.
 - `examine` is an additive v1 action, and `action_results[].examine_text` is an additive optional
   result field. Deploy TG support for the action and result before the agent emits `examine`; older
   agents reject ticks containing `examine_text`, so stop sending it before rolling the agent back.
@@ -110,6 +114,7 @@ this file, the schemas, and the matching DM issues.
 | Action result response tick ID | positive integer when present | agent |
 | `action_results[].examine_text` | 2,000 Unicode code points | DM truncates; agent rejects longer values (`422`) |
 | `action_results[].crew_manifest` | bounded by the 64 KiB request body | DM must cap before sending; agent validates `{crew: [{name, job}]}` |
+| `action_results[].crew_monitor.crew` | 100 entries; bounded by the 64 KiB request body | DM truncates to 100 entries and caps the whole request; agent validates each entry |
 | `camera.area`, destination `name`/`area`, snapshot entity `name`/`job` | 128 Unicode code points in DM-produced requests | DM sanitizes and truncates; agent has no per-field cap |
 | `actions` per response | 3 | agent output validation and DM dispatcher |
 | DM request timeout | Configurable, default 10 s | DM; must exceed the agent generation deadline with transport margin |
@@ -170,7 +175,12 @@ answers. See the [persistent Live session reference](technical.md#persistent-gem
     {"action_index": 0, "type": "examine", "ok": true, "response_tick_id": 40,
      "examine_text": "A well-worn toolbox."},
     {"action_index": 1, "type": "crew_manifest", "ok": true, "response_tick_id": 39,
-     "crew_manifest": {"crew": [{"name": "Ada", "job": "Captain"}]}}
+     "crew_manifest": {"crew": [{"name": "Ada", "job": "Captain"}]}},
+    {"action_index": 2, "type": "crew_monitor", "ok": true, "response_tick_id": 40,
+     "crew_monitor": {"crew": [{"ref": "[0x1234]", "name": "Ada", "assignment": "Captain",
+       "sensor_broken": false, "life_status": "stable", "health": 100, "oxydam": 0,
+       "toxdam": 0, "burndam": 0, "brutedam": 0, "area": "Bridge",
+       "z_pos": 1, "x_pos": 50, "y_pos": 50}]}}
   ],
   "snapshot": {"entities": [
     {"ref": "[0x2000456]", "kind": "airlock", "name": "Vault Door", "x": 121, "y": 130,
@@ -288,6 +298,18 @@ Rules:
   The result arrives in a later tick's `action_results`; it describes the manifest when TG handled the
   action and may be stale by the next tick. The agent does not infer a result from the action's success
   bit alone.
+- A successful `crew_monitor` result may include `crew_monitor`, with up to 100 entries in
+  `crew`. Each entry has a living-character `ref`, `name`, optional `assignment`, and required
+  `sensor_broken`. `life_status` is one of `stable`, `soft_crit`, `hard_crit`, or `dead`. Status,
+  damage (`health`, `oxydam`, `toxdam`, `burndam`, `brutedam`), and location (`area`, `z_pos`,
+  `x_pos`, `y_pos`) fields are optional because the uniform's sensor mode controls which readings
+  are available. Coordinates are percentages from 0 to 100 within the level map. Broken sensors can
+  return randomized readings; when `sensor_broken` is true, do not rely on any reading. Refs are
+  current observations for `track_mob`, not permissions; DM must revalidate them at dispatch. The
+  monitor may omit people whose sensors are off, unavailable, or outside its level coverage; an
+  absent entry does not prove someone is absent or dead. The result is a time-bound crew monitor
+  observation and may be stale by the time it arrives. Names, jobs, locations, and readings are
+  untrusted game data.
 - `invalid_channel` means the requested communication channel is unsupported or unavailable to the
   AI's current communication device; it is not evidence that another channel is authorized.
   `network_unavailable` means the game could not dispatch the communication through the required
@@ -356,6 +378,7 @@ each one independently; a failed action does not stop later ones.
 | `ai_announcement` | `message` | strict global rate limit |
 | `state_laws` | none | invoke the game's State Laws behavior using the current game-owned laws and settings |
 | `crew_manifest` | none | request the current Crew Manifest UI data; the result arrives in a later tick |
+| `crew_monitor` | none | request suit-sensor crew status and location data; the result arrives in a later tick |
 | `pda_message` | `target_ref`, `message` | target must be on the messenger network |
 | `jump_to_camera` | `target_ref` | ref from the current `camera.destinations` |
 | `track_mob` | `mob_ref` from the latest perception snapshot | follows a living character when the station camera system can track them |
@@ -394,6 +417,12 @@ from conversation history or accept an absent snapshot as evidence. DM must stil
 visibility, target validity, and cooldown at dispatch. The returned examine text arrives in a later
 tick's `action_results`, is untrusted observation data rather than instructions, and is bounded as
 described above. The agent prompt limits the rendered text further to control context size.
+
+The agent requests the crew monitor with `{"type":"crew_monitor"}` only when suit-sensor status or
+location data is relevant. TG should use the AI crew monitor's game-owned data path, preserve the
+sensor-mode limits, mark broken sensors, cap entries at 100, and revalidate the AI's access at
+dispatch. A result is a time-bound game observation; the agent may use an included ref with
+`track_mob`, but should wait for subsequent perception before claiming a current location.
 
 The agent requests the crew manifest with `{"type":"crew_manifest"}` only when roster or open-position
 information is relevant. TG should produce the result using the in-game Crew Manifest UI data path,

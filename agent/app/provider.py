@@ -142,6 +142,12 @@ def _function_tools() -> list[dict[str, object]]:
                 "crew names, ranks and trims plus open positions. The result arrives in a later "
                 "tick's action_results; do not claim roster details until that result is supplied."
             )
+        elif action_type == "crew_monitor":
+            description = (
+                "Request the current AI suit-sensor crew monitor data, including only readings "
+                "available from each crew member's sensor mode. The result arrives in a later "
+                "tick's action_results; do not claim health or location details until supplied."
+            )
         elif action_type == "jump_to_camera":
             description = (
                 "Request a camera or area from the current camera.destinations using its ref. "

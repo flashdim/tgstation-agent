@@ -60,6 +60,19 @@ def test_crew_manifest_tool_guidance_is_shared_by_providers():
     assert set(function["parameters"]["properties"]) == {"type"}
 
 
+def test_crew_monitor_tool_guidance_is_shared_by_providers():
+    function = next(
+        tool["function"] for tool in _function_tools() if tool["function"]["name"] == "crew_monitor"
+    )
+    live = next(tool for tool in _live_function_declarations() if tool["name"] == "crew_monitor")
+
+    assert "AI suit-sensor crew monitor data" in function["description"]
+    assert "sensor mode" in function["description"]
+    assert "later tick's action_results" in function["description"]
+    assert live["description"] == function["description"]
+    assert set(function["parameters"]["properties"]) == {"type"}
+
+
 def test_other_action_tools_have_specific_guidance_shared_by_providers():
     tools = {tool["function"]["name"]: tool["function"] for tool in _function_tools()}
     live = {tool["name"]: tool for tool in _live_function_declarations()}
