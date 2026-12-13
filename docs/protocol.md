@@ -109,7 +109,7 @@ this file, the schemas, and the matching DM issues.
 | Speech event ID | 1-64 ASCII letters, digits, `_` or `-` | agent |
 | Action result response tick ID | positive integer when present | agent |
 | `action_results[].examine_text` | 2,000 Unicode code points | DM truncates; agent rejects longer values (`422`) |
-| `action_results[].crew_manifest` | bounded by the 64 KiB request body | DM must cap before sending; agent validates its structure |
+| `action_results[].crew_manifest` | bounded by the 64 KiB request body | DM must cap before sending; agent validates `{crew: [{name, job}]}` |
 | `camera.area`, destination `name`/`area`, snapshot entity `name`/`job` | 128 Unicode code points in DM-produced requests | DM sanitizes and truncates; agent has no per-field cap |
 | `actions` per response | 3 | agent output validation and DM dispatcher |
 | DM request timeout | Configurable, default 10 s | DM; must exceed the agent generation deadline with transport margin |
@@ -170,8 +170,7 @@ answers. See the [persistent Live session reference](technical.md#persistent-gem
     {"action_index": 0, "type": "examine", "ok": true, "response_tick_id": 40,
      "examine_text": "A well-worn toolbox."},
     {"action_index": 1, "type": "crew_manifest", "ok": true, "response_tick_id": 39,
-     "crew_manifest": {"manifest": {"Command": [{"name": "Ada", "rank": "Captain", "trim": "Captain"}]},
-       "positions": {"Command": {"exceptions": [], "open": 0, "color": "#fff"}}}}
+     "crew_manifest": {"crew": [{"name": "Ada", "job": "Captain"}]}}
   ],
   "snapshot": {"entities": [
     {"ref": "[0x2000456]", "kind": "airlock", "name": "Vault Door", "x": 121, "y": 130,
@@ -278,8 +277,8 @@ Rules:
   untrusted game/player-controlled data. The agent HTML-escapes it and limits prompt rendering to
   the first 1,000 code points, adding `[truncated]` when more was supplied.
 - A successful `crew_manifest` result may include `crew_manifest`, matching the in-game
-  `CrewManifest` UI data: `manifest` maps department names to ordered `{name, rank, trim}` entries;
-  `positions` maps department names to `{exceptions, open, color}`. It contains only fields shown by
+  `CrewManifest` UI, flattened to a `crew` list of `{name, job}` entries (`job` is the displayed
+  rank). Department grouping, trims, and open positions are omitted. It contains only fields shown by
   that UI, not security, medical, or locked records. Names and other strings are untrusted game data.
   The result arrives in a later tick's `action_results`; it describes the manifest when TG handled the
   action and may be stale by the next tick. The agent does not infer a result from the action's success

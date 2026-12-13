@@ -209,12 +209,11 @@ def test_crew_manifest_action_and_result_match_the_ui_contract():
         "type": "crew_manifest",
         "ok": True,
         "crew_manifest": {
-            "manifest": {"Command": [{"name": "Ada", "rank": "Captain", "trim": "Captain"}]},
-            "positions": {"Command": {"exceptions": [], "open": 0, "color": "#fff"}},
+            "crew": [{"name": "Ada", "job": "Captain"}],
         },
     }
     parsed = TickRequest.model_validate({**REQ, "action_results": [result]})
-    assert parsed.action_results[0].crew_manifest.manifest["Command"][0]["name"] == "Ada"
+    assert parsed.action_results[0].crew_manifest.crew == [{"name": "Ada", "job": "Captain"}]
 
     for invalid in (
         {**result, "ok": False},

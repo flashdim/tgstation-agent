@@ -1,6 +1,6 @@
 """DM <-> agent wire protocol, version 1. Keep docs/protocol.md in sync."""
 
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -229,11 +229,9 @@ class ActionResult(_Model):
 
 
 class CrewManifestData(_Model):
-    """The data returned by the in-game CrewManifest UI."""
+    """Crew names and displayed jobs from the in-game CrewManifest UI."""
 
-    # Preserve the UI payload verbatim; TG owns its shape and may add display fields.
-    manifest: dict[str, Any]
-    positions: dict[str, Any]
+    crew: list[dict[str, str]]
 
 
 class Entity(_Model):

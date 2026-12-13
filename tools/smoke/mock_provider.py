@@ -86,8 +86,13 @@ class SmokeHandler(BaseHTTPRequestHandler):
             result.get("type") == "crew_manifest"
             and result.get("ok") is True
             and isinstance(result.get("crew_manifest"), dict)
-            and isinstance(result["crew_manifest"].get("manifest"), dict)
-            and isinstance(result["crew_manifest"].get("positions"), dict)
+            and isinstance(result["crew_manifest"].get("crew"), list)
+            and all(
+                isinstance(member, dict)
+                and isinstance(member.get("name"), str)
+                and isinstance(member.get("job"), str)
+                for member in result["crew_manifest"]["crew"]
+            )
             for result in observation["action_results"]
             if isinstance(result, dict)
         )

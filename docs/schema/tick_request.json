@@ -247,22 +247,21 @@
     },
     "CrewManifestData": {
       "additionalProperties": false,
-      "description": "The data returned by the in-game CrewManifest UI.",
+      "description": "Crew names and displayed jobs from the in-game CrewManifest UI.",
       "properties": {
-        "manifest": {
-          "additionalProperties": true,
-          "title": "Manifest",
-          "type": "object"
-        },
-        "positions": {
-          "additionalProperties": true,
-          "title": "Positions",
-          "type": "object"
+        "crew": {
+          "items": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "title": "Crew",
+          "type": "array"
         }
       },
       "required": [
-        "manifest",
-        "positions"
+        "crew"
       ],
       "title": "CrewManifestData",
       "type": "object"
