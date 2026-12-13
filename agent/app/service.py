@@ -15,10 +15,10 @@ from app import diagnostics
 from app.ledger import ResponseLedger
 from app.personality import PersonalityProfile, profile_for_round
 from app.protocol import (
-    ActionResult,
     MAX_EVENTS,
     MAX_EXAMINE_TEXT,
     MAX_PAYLOAD_BYTES,
+    ActionResult,
     Camera,
     CameraDestination,
     Event,
