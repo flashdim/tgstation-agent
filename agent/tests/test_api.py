@@ -473,9 +473,9 @@ def test_pda_event_is_rendered_as_private_message_and_prompt_prefers_pda_reply(c
 
     assert response.status_code == 200
     system = provider.calls[0][0]["content"]
-    assert "Reply to <crew_pda> privately with pda_message" in system
+    assert "Reply to <crew_pda> with pda_message using that message's exact ref" in system
     assert "use track_mob with that exact ref" in system
-    assert "only when explicitly requested and lawful" in system
+    assert "unless the sender explicitly requests a public reply and it is lawful" in system
     event = json.loads(provider.calls[0][-1]["content"])["events"][0]
     assert event["ref"] == "[0x1234]"
     assert event["speaker_ref"] == "[0x5678]"
@@ -483,6 +483,26 @@ def test_pda_event_is_rendered_as_private_message_and_prompt_prefers_pda_reply(c
         '<crew_pda speaker_ref="[0x5678]" speaker="Crew" job="" channel="">'
         "Please reply privately.</crew_pda>"
     )
+
+    delayed_result = {
+        **TICK,
+        "tick_id": 2,
+        "events": [],
+        "action_results": [{
+            "action_index": 0,
+            "type": "crew_manifest",
+            "ok": True,
+            "response_tick_id": 1,
+            "crew_manifest": {"crew": [{"name": "Ada", "job": "Captain"}]},
+        }],
+    }
+    assert test_client.post(
+        "/tick", json=delayed_result, headers={"Authorization": "Bearer " + TOKEN}
+    ).status_code == 200
+    followup_system = provider.calls[1][0]["content"]
+    assert "PDA conversation stays private across tool calls and delayed results" in followup_system
+    assert "even when the current tick has no PDA event" in followup_system
+    assert "Do not switch to say_radio or ai_announcement" in followup_system
 
 
 def test_ai_name_is_escaped_observation_and_tracks_renames(client):
