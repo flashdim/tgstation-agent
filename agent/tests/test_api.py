@@ -612,8 +612,12 @@ def test_crew_manifest_result_stays_within_action_results_in_model_context(clien
 
     assert response.status_code == 200
     user_message = json.loads(provider.calls[0][-1]["content"])
+    system_message = provider.calls[0][0]["content"]
     assert "crew_manifest" not in user_message
     assert user_message["action_results"] == [{**result, "reason": None}]
+    assert "Action results are continuations of earlier tool requests" in system_message
+    assert "continue that request in this turn using any returned data or status" in system_message
+    assert "report the returned names and jobs with say_radio" in system_message
 
 
 def test_reset_clears_only_the_requested_round(client):
