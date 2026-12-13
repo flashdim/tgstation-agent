@@ -793,21 +793,11 @@ class AgentService:
                 "Tick 10: use state_laws as your sole action unless laws or tool restrictions prohibit it. "
             )
         pda_policy = (
-            "A PDA conversation stays private across tool calls and delayed results. Reply to "
-            "<crew_pda> with pda_message using that message's exact ref. When continuing an "
-            "earlier PDA request after a tool result arrives, use the same originating ref and "
-            "pda_message even when the current tick has no PDA event. Do not switch to say_radio "
-            "or ai_announcement unless the sender explicitly requests a public reply and it is "
-            "lawful. Never guess or borrow a ref; without an authorized ref, do not reply publicly. "
+            "Reply to <crew_pda> privately with pda_message using that event's ref. Use another "
+            "channel only when explicitly requested and lawful. Never guess or borrow a ref; "
+            "without an authorized ref, do not reply publicly. "
             if pda_messages
-            else (
-                "A PDA conversation stays private across tool calls and delayed results. If a "
-                "tool result continues an earlier <crew_pda> request, reply with pda_message to "
-                "that message's exact originating ref, even when the current tick has no PDA "
-                "event. Do not switch to say_radio or ai_announcement unless the sender explicitly "
-                "requests a public reply and it is lawful. Never guess or borrow a ref; without an "
-                "authorized ref, do not reply publicly. "
-            )
+            else ""
         )
         return (
             "You are the station AI in a Space Station 13 round. Follow the active laws and act only "
