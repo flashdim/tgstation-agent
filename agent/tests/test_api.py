@@ -155,15 +155,15 @@ def test_failed_event_buffer_is_bounded_and_reset_and_round_isolated(capsys):
         payload = TickRequest.model_validate(TICK)
         session = store.get("round-a")
         events = [Event(type="radio", time=1, text="question")] * MAX_EVENTS
-        service._retain_failed_events(payload.model_copy(update={"events": events}), session)
-        service._retain_failed_events(payload.model_copy(update={"tick_id": 2}), session)
+        service._retain_failed_inputs(payload.model_copy(update={"events": events}), session)
+        service._retain_failed_inputs(payload.model_copy(update={"tick_id": 2}), session)
         assert list(session.pending_events) == [2]
         oversized = Event(type="radio", time=3, source="x" * MAX_PAYLOAD_BYTES)
-        service._retain_failed_events(
+        service._retain_failed_inputs(
             payload.model_copy(update={"tick_id": 3, "events": [oversized]}), session
         )
         assert not session.pending_events
-        service._retain_failed_events(payload, session)
+        service._retain_failed_inputs(payload, session)
         await service.process_tick(payload.model_copy(update={"round_id": "round-b"}), store)
         assert "pending_events" not in json.loads(provider.calls[-1][-1]["content"])
         await store.reset("round-a")
@@ -185,7 +185,7 @@ def test_pending_events_yield_to_current_request_budget(capsys):
         session = store.get("round-a")
         session.messages = [{"role": "user", "content": "old"},
                             {"role": "assistant", "content": "old reply"}]
-        service._retain_failed_events(payload, session)
+        service._retain_failed_inputs(payload, session)
         await service.process_tick(payload.model_copy(update={"tick_id": 2}), store)
         assert len(provider.calls) == 1
         assert len(provider.calls[0]) == 2
@@ -245,7 +245,7 @@ def test_retry_budget_eviction_only_drops_older_batches():
         payload = TickRequest.model_validate(TICK)
         session = store.get("round-a")
         for tick_id in (9, 10, 11):
-            service._retain_failed_events(payload.model_copy(update={"tick_id": tick_id}), session)
+            service._retain_failed_inputs(payload.model_copy(update={"tick_id": tick_id}), session)
         await service.process_tick(payload.model_copy(update={"tick_id": 10}), store)
         assert list(session.pending_events) == [11]
         assert "pending_events" not in json.loads(provider.calls[-1][-1]["content"])
@@ -264,7 +264,7 @@ def test_unfit_current_tick_preserves_pending_batches(capsys):
         service = AgentService(provider)
         payload = TickRequest.model_validate(TICK)
         session = store.get("round-a")
-        service._retain_failed_events(payload, session)
+        service._retain_failed_inputs(payload, session)
         oversized = payload.model_copy(deep=True, update={"tick_id": 2, "events": []})
         oversized.status.name = "oversized"
         await service.process_tick(oversized, store)
@@ -293,7 +293,7 @@ def test_ledger_summary_yields_to_budget_without_deleting_dispatches():
                 payload.model_copy(update={"tick_id": tick_id}),
                 [SayRadio(type="say_radio", channel="Common", message=f"Reply {tick_id}")],
             )
-        service._retain_failed_events(payload, session)
+        service._retain_failed_inputs(payload, session)
         await service.process_tick(payload.model_copy(update={"tick_id": 4, "events": []}), store)
         sent = json.loads(provider.calls[-1][-1]["content"])
         assert [entry["tick_id"] for entry in sent["recent_outgoing_communications"]] == [3]
@@ -618,6 +618,51 @@ def test_crew_manifest_result_stays_within_action_results_in_model_context(clien
     assert "Action results are continuations of earlier tool requests" in system_message
     assert "continue that request in this turn using any returned data or status" in system_message
     assert "report the returned names and jobs with say_radio" in system_message
+
+
+def test_action_results_survive_provider_failure_until_a_successful_generation():
+    class RecoveringProvider(FakeProvider):
+        async def generate(self, messages):
+            self.calls.append(deepcopy(messages))
+            if len(self.calls) == 1:
+                raise ProviderError("synthetic provider failure")
+            return []
+
+    async def run():
+        provider, store = RecoveringProvider(), SessionStore()
+        service = AgentService(provider)
+        manifest = {"crew": [{"name": "Ada", "job": "Captain"}]}
+        first = TickRequest.model_validate({
+            **TICK,
+            "tick_id": 2,
+            "events": [],
+            "action_results": [{
+                "action_index": 0,
+                "type": "crew_manifest",
+                "ok": True,
+                "response_tick_id": 1,
+                "crew_manifest": manifest,
+            }],
+        })
+        assert not (await service.process_tick(first, store)).actions
+        retry = first.model_copy(update={"tick_id": 3, "action_results": []})
+        assert not (await service.process_tick(retry, store)).actions
+
+        user_message = json.loads(provider.calls[-1][-1]["content"])
+        assert user_message["pending_action_results"] == [{
+            "tick_id": 2,
+            "action_results": [{
+                "action_index": 0,
+                "type": "crew_manifest",
+                "ok": True,
+                "response_tick_id": 1,
+                "reason": None,
+                "crew_manifest": manifest,
+            }],
+        }]
+        assert not store.get("round-a").pending_action_results
+
+    asyncio.run(run())
 
 
 def test_reset_clears_only_the_requested_round(client):
