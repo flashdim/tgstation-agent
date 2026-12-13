@@ -250,19 +250,12 @@
       "description": "The data returned by the in-game CrewManifest UI.",
       "properties": {
         "manifest": {
-          "additionalProperties": {
-            "items": {
-              "$ref": "#/$defs/CrewManifestEntry"
-            },
-            "type": "array"
-          },
+          "additionalProperties": true,
           "title": "Manifest",
           "type": "object"
         },
         "positions": {
-          "additionalProperties": {
-            "$ref": "#/$defs/CrewManifestDepartmentPositions"
-          },
+          "additionalProperties": true,
           "title": "Positions",
           "type": "object"
         }
@@ -272,57 +265,6 @@
         "positions"
       ],
       "title": "CrewManifestData",
-      "type": "object"
-    },
-    "CrewManifestDepartmentPositions": {
-      "additionalProperties": false,
-      "properties": {
-        "color": {
-          "title": "Color",
-          "type": "string"
-        },
-        "exceptions": {
-          "items": {
-            "type": "string"
-          },
-          "title": "Exceptions",
-          "type": "array"
-        },
-        "open": {
-          "minimum": 0,
-          "title": "Open",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "open",
-        "color"
-      ],
-      "title": "CrewManifestDepartmentPositions",
-      "type": "object"
-    },
-    "CrewManifestEntry": {
-      "additionalProperties": false,
-      "properties": {
-        "name": {
-          "title": "Name",
-          "type": "string"
-        },
-        "rank": {
-          "title": "Rank",
-          "type": "string"
-        },
-        "trim": {
-          "title": "Trim",
-          "type": "string"
-        }
-      },
-      "required": [
-        "name",
-        "rank",
-        "trim"
-      ],
-      "title": "CrewManifestEntry",
       "type": "object"
     },
     "Entity": {

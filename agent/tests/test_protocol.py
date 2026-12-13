@@ -214,7 +214,7 @@ def test_crew_manifest_action_and_result_match_the_ui_contract():
         },
     }
     parsed = TickRequest.model_validate({**REQ, "action_results": [result]})
-    assert parsed.action_results[0].crew_manifest.manifest["Command"][0].name == "Ada"
+    assert parsed.action_results[0].crew_manifest.manifest["Command"][0]["name"] == "Ada"
 
     for invalid in (
         {**result, "ok": False},
