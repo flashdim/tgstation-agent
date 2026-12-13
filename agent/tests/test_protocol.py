@@ -223,6 +223,67 @@ def test_crew_manifest_action_and_result_match_the_ui_contract():
             TickRequest.model_validate({**REQ, "action_results": [invalid]})
 
 
+def test_crew_monitor_action_and_sensor_limited_result_contract():
+    action = TypeAdapter(Action).validate_python({"type": "crew_monitor"})
+    assert action.model_dump() == {"type": "crew_monitor"}
+    result = {
+        "action_index": 0,
+        "type": "crew_monitor",
+        "ok": True,
+        "response_tick_id": 9,
+        "crew_monitor": {
+            "crew": [
+                {
+                    "ref": "[0x1234]",
+                    "name": "Ada",
+                    "assignment": "Captain",
+                    "sensor_broken": False,
+                    "life_status": "stable",
+                    "health": 100,
+                    "oxydam": 0,
+                    "toxdam": 0,
+                    "burndam": 0,
+                    "brutedam": 0,
+                    "area": "Bridge",
+                    "z_pos": 1,
+                    "x_pos": 50,
+                    "y_pos": 50,
+                },
+                {
+                    "ref": "[0x2345]",
+                    "name": "Bea",
+                    "sensor_broken": True,
+                },
+            ],
+        },
+    }
+    parsed = TickRequest.model_validate({**REQ, "action_results": [result]})
+    assert parsed.action_results[0].crew_monitor.crew[1].sensor_broken
+    assert parsed.action_results[0].crew_monitor.crew[1].health is None
+
+    for invalid_entry in (
+        {"ref": "[0x1]", "name": "Ada"},
+        {"ref": "[0x1]", "name": "Ada", "sensor_broken": False, "life_status": "unknown"},
+        {"ref": "[0x1]", "name": "Ada", "sensor_broken": False, "x_pos": 101},
+    ):
+        with pytest.raises(ValidationError):
+            TickRequest.model_validate({
+                **REQ,
+                "action_results": [{
+                    "action_index": 0,
+                    "type": "crew_monitor",
+                    "ok": True,
+                    "crew_monitor": {"crew": [invalid_entry]},
+                }],
+            })
+
+    with pytest.raises(ValidationError):
+        TickRequest.model_validate({
+            **REQ,
+            "action_results": [{**result, "type": "crew_manifest"}],
+        })
+
+
 def test_action_cap():
     acts = [{"type": "track_mob", "mob_ref": "[0x1]"}] * (MAX_ACTIONS + 1)
     with pytest.raises(ValidationError):

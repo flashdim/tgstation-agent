@@ -620,6 +620,49 @@ def test_crew_manifest_result_stays_within_action_results_in_model_context(clien
     assert "report the returned names and jobs with say_radio" in system_message
 
 
+def test_crew_monitor_result_is_exposed_with_sensor_guidance(client):
+    test_client, provider = client
+    monitor = {
+        "crew": [{
+            "ref": "[0x1234]",
+            "name": "Ada",
+            "assignment": "Captain",
+            "sensor_broken": False,
+            "life_status": "stable",
+            "health": 100,
+            "oxydam": 0,
+            "toxdam": 0,
+            "burndam": 0,
+            "brutedam": 0,
+            "area": "Bridge",
+            "z_pos": 1,
+            "x_pos": 50,
+            "y_pos": 50,
+        }],
+    }
+    result = {
+        "action_index": 0,
+        "type": "crew_monitor",
+        "ok": True,
+        "response_tick_id": 3,
+        "crew_monitor": monitor,
+    }
+
+    response = test_client.post(
+        "/tick",
+        json={**TICK, "tick_id": 4, "action_results": [result]},
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+
+    assert response.status_code == 200
+    user_message = json.loads(provider.calls[0][-1]["content"])
+    system_message = provider.calls[0][0]["content"]
+    assert user_message["action_results"] == [{**result, "reason": None}]
+    assert "Use crew_monitor when a question needs current suit-sensor health or location data" in system_message
+    assert "A sensor_broken entry has unreliable readings" in system_message
+    assert "You may use an exact crew_monitor ref with track_mob" in system_message
+
+
 def test_action_results_survive_provider_failure_until_a_successful_generation():
     class RecoveringProvider(FakeProvider):
         async def generate(self, messages):
