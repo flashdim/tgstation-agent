@@ -613,7 +613,7 @@ def test_crew_manifest_result_stays_within_action_results_in_model_context(clien
     assert response.status_code == 200
     user_message = json.loads(provider.calls[0][-1]["content"])
     assert "crew_manifest" not in user_message
-    assert user_message["action_results"] == [result]
+    assert user_message["action_results"] == [{**result, "reason": None}]
 
 
 def test_reset_clears_only_the_requested_round(client):
