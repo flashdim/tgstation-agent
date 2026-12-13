@@ -588,7 +588,7 @@ def test_communication_action_results_have_safe_retry_guidance(client):
     system_message = provider.calls[0][0]["content"]
     user_message = json.loads(provider.calls[0][-1]["content"])
     assert user_message["action_results"] == [{**result, "response_tick_id": None}]
-    assert "does not prove a player received a communication" in system_message
+    assert "communication dispatch does not prove a player received it" in system_message
     assert "switch to an unverified channel" in system_message
     assert "do not repeat or rephrase the same content" in system_message
     assert "do not immediately retry" in system_message
