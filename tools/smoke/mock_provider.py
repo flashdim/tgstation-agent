@@ -6,7 +6,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock
 
 MARKER = "[smoke] respond"
+MANIFEST_MARKER = "[smoke] manifest"
 REPLY = "[smoke] acknowledged"
+MANIFEST_REPLY = "[smoke] manifest acknowledged"
 MAX_OBSERVATIONS = 100
 
 
@@ -74,15 +76,40 @@ class SmokeHandler(BaseHTTPRequestHandler):
             and event["text"].endswith(f">{MARKER}</crew_radio>")
             for event in events
         )
+        manifest_requested = any(
+            event.get("type") == "radio"
+            and isinstance(event.get("text"), str)
+            and event["text"].endswith(f">{MANIFEST_MARKER}</crew_radio>")
+            for event in events
+        )
+        manifest_returned = any(
+            result.get("type") == "crew_manifest"
+            and result.get("ok") is True
+            and isinstance(result.get("crew_manifest"), dict)
+            and isinstance(result["crew_manifest"].get("manifest"), dict)
+            and isinstance(result["crew_manifest"].get("positions"), dict)
+            for result in observation["action_results"]
+            if isinstance(result, dict)
+        )
         message = {"role": "assistant", "content": None}
-        if requested:
+        if manifest_requested:
+            message["tool_calls"] = [{
+                "id": "call_manifest_smoke",
+                "type": "function",
+                "function": {
+                    "name": "crew_manifest",
+                    "arguments": json.dumps({"type": "crew_manifest"}),
+                },
+            }]
+        elif requested or manifest_returned:
+            reply = MANIFEST_REPLY if manifest_returned else REPLY
             message["tool_calls"] = [{
                 "id": "call_smoke",
                 "type": "function",
                 "function": {
                     "name": "say_radio",
                     "arguments": json.dumps({
-                        "type": "say_radio", "channel": "Common", "message": REPLY
+                        "type": "say_radio", "channel": "Common", "message": reply
                     }),
                 },
             }]
