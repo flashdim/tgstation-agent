@@ -21,6 +21,21 @@
       "title": "AiAnnouncement",
       "type": "object"
     },
+    "CrewManifest": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "crew_manifest",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "CrewManifest",
+      "type": "object"
+    },
     "Examine": {
       "additionalProperties": false,
       "properties": {
@@ -238,6 +253,7 @@
         "discriminator": {
           "mapping": {
             "ai_announcement": "#/$defs/AiAnnouncement",
+            "crew_manifest": "#/$defs/CrewManifest",
             "examine": "#/$defs/Examine",
             "jump_to_camera": "#/$defs/JumpToCamera",
             "pda_message": "#/$defs/PdaMessage",
@@ -259,6 +275,9 @@
           },
           {
             "$ref": "#/$defs/StateLaws"
+          },
+          {
+            "$ref": "#/$defs/CrewManifest"
           },
           {
             "$ref": "#/$defs/PdaMessage"

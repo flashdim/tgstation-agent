@@ -31,6 +31,18 @@
           "title": "Action Index",
           "type": "integer"
         },
+        "crew_manifest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CrewManifestData"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Crew manifest UI data returned by a successful crew_manifest action"
+        },
         "examine_text": {
           "anyOf": [
             {
@@ -231,6 +243,86 @@
         }
       },
       "title": "CameraDestinationsDelta",
+      "type": "object"
+    },
+    "CrewManifestData": {
+      "additionalProperties": false,
+      "description": "The data returned by the in-game CrewManifest UI.",
+      "properties": {
+        "manifest": {
+          "additionalProperties": {
+            "items": {
+              "$ref": "#/$defs/CrewManifestEntry"
+            },
+            "type": "array"
+          },
+          "title": "Manifest",
+          "type": "object"
+        },
+        "positions": {
+          "additionalProperties": {
+            "$ref": "#/$defs/CrewManifestDepartmentPositions"
+          },
+          "title": "Positions",
+          "type": "object"
+        }
+      },
+      "required": [
+        "manifest",
+        "positions"
+      ],
+      "title": "CrewManifestData",
+      "type": "object"
+    },
+    "CrewManifestDepartmentPositions": {
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "title": "Color",
+          "type": "string"
+        },
+        "exceptions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Exceptions",
+          "type": "array"
+        },
+        "open": {
+          "minimum": 0,
+          "title": "Open",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "open",
+        "color"
+      ],
+      "title": "CrewManifestDepartmentPositions",
+      "type": "object"
+    },
+    "CrewManifestEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "rank": {
+          "title": "Rank",
+          "type": "string"
+        },
+        "trim": {
+          "title": "Trim",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "rank",
+        "trim"
+      ],
+      "title": "CrewManifestEntry",
       "type": "object"
     },
     "Entity": {
