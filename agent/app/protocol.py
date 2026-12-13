@@ -190,6 +190,9 @@ class ActionResult(_Model):
     examine_text: ExamineText | None = Field(
         default=None, description="Untrusted text returned by a successful examine action"
     )
+    crew_manifest: "CrewManifestData | None" = Field(
+        default=None, description="Crew manifest UI data returned by a successful crew_manifest action"
+    )
     response_tick_id: int | None = Field(
         default=None,
         ge=1,
@@ -217,6 +220,31 @@ class ActionResult(_Model):
         if self.examine_text is not None and (self.type != "examine" or not self.ok):
             raise ValueError("examine_text is only valid for successful examine results")
         return self
+
+    @model_validator(mode="after")
+    def validate_crew_manifest(self) -> Self:
+        if self.crew_manifest is not None and (self.type != "crew_manifest" or not self.ok):
+            raise ValueError("crew_manifest data is only valid for successful crew_manifest results")
+        return self
+
+
+class CrewManifestEntry(_Model):
+    name: str
+    rank: str
+    trim: str
+
+
+class CrewManifestDepartmentPositions(_Model):
+    exceptions: list[str] = Field(default_factory=list)
+    open: int = Field(ge=0)
+    color: str
+
+
+class CrewManifestData(_Model):
+    """The data returned by the in-game CrewManifest UI."""
+
+    manifest: dict[str, list[CrewManifestEntry]]
+    positions: dict[str, CrewManifestDepartmentPositions]
 
 
 class Entity(_Model):
@@ -292,6 +320,10 @@ class StateLaws(_Model):
     type: Literal["state_laws"]
 
 
+class CrewManifest(_Model):
+    type: Literal["crew_manifest"]
+
+
 class PdaMessage(_Model):
     type: Literal["pda_message"]
     target_ref: Ref
@@ -333,6 +365,7 @@ Action = Annotated[
     SayRadio
     | AiAnnouncement
     | StateLaws
+    | CrewManifest
     | PdaMessage
     | JumpToCamera
     | TrackMob

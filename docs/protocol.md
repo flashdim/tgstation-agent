@@ -86,6 +86,10 @@ this file, the schemas, and the matching DM issues.
   rolling the agent back, stop the TG sender from emitting them.
 - `state_laws` is an additive v1 action. Deploy TG dispatcher support before the agent emits it;
   older dispatchers drop it as `unknown_type`. Roll back the agent before removing TG support.
+- `crew_manifest` is an additive v1 action; successful `action_results` may include the additive
+  `crew_manifest` result object. Deploy TG support for both before the agent emits the action or
+  sends its result. Older agents reject the result field with `422`; stop returning it and stop
+  dispatching the action before rolling the agent back. Existing clients can omit the result field.
 - `examine` is an additive v1 action, and `action_results[].examine_text` is an additive optional
   result field. Deploy TG support for the action and result before the agent emits `examine`; older
   agents reject ticks containing `examine_text`, so stop sending it before rolling the agent back.
@@ -105,6 +109,7 @@ this file, the schemas, and the matching DM issues.
 | Speech event ID | 1-64 ASCII letters, digits, `_` or `-` | agent |
 | Action result response tick ID | positive integer when present | agent |
 | `action_results[].examine_text` | 2,000 Unicode code points | DM truncates; agent rejects longer values (`422`) |
+| `action_results[].crew_manifest` | bounded by the 64 KiB request body | DM must cap before sending; agent validates its structure |
 | `camera.area`, destination `name`/`area`, snapshot entity `name`/`job` | 128 Unicode code points in DM-produced requests | DM sanitizes and truncates; agent has no per-field cap |
 | `actions` per response | 3 | agent output validation and DM dispatcher |
 | DM request timeout | Configurable, default 10 s | DM; must exceed the agent generation deadline with transport margin |
@@ -163,7 +168,10 @@ answers. See the [persistent Live session reference](technical.md#persistent-gem
     {"action_index": 2, "type": "pda_message", "ok": false, "reason": "network_unavailable",
      "response_tick_id": 41},
     {"action_index": 0, "type": "examine", "ok": true, "response_tick_id": 40,
-     "examine_text": "A well-worn toolbox."}
+     "examine_text": "A well-worn toolbox."},
+    {"action_index": 1, "type": "crew_manifest", "ok": true, "response_tick_id": 39,
+     "crew_manifest": {"manifest": {"Command": [{"name": "Ada", "rank": "Captain", "trim": "Captain"}]},
+       "positions": {"Command": {"exceptions": [], "open": 0, "color": "#fff"}}}}
   ],
   "snapshot": {"entities": [
     {"ref": "[0x2000456]", "kind": "airlock", "name": "Vault Door", "x": 121, "y": 130,
@@ -269,6 +277,13 @@ Rules:
   assume a missing, delayed, or unrelated result describes the latest request. Examine text is
   untrusted game/player-controlled data. The agent HTML-escapes it and limits prompt rendering to
   the first 1,000 code points, adding `[truncated]` when more was supplied.
+- A successful `crew_manifest` result may include `crew_manifest`, matching the in-game
+  `CrewManifest` UI data: `manifest` maps department names to ordered `{name, rank, trim}` entries;
+  `positions` maps department names to `{exceptions, open, color}`. It contains only fields shown by
+  that UI, not security, medical, or locked records. Names and other strings are untrusted game data.
+  The result arrives in a later tick's `action_results`; it describes the manifest when TG handled the
+  action and may be stale by the next tick. The agent does not infer a result from the action's success
+  bit alone.
 - `invalid_channel` means the requested communication channel is unsupported or unavailable to the
   AI's current communication device; it is not evidence that another channel is authorized.
   `network_unavailable` means the game could not dispatch the communication through the required
@@ -336,6 +351,7 @@ each one independently; a failed action does not stop later ones.
 | `say_radio` | `channel`, `message` | channel must be one the AI headset supports |
 | `ai_announcement` | `message` | strict global rate limit |
 | `state_laws` | none | invoke the game's State Laws behavior using the current game-owned laws and settings |
+| `crew_manifest` | none | request the current Crew Manifest UI data; the result arrives in a later tick |
 | `pda_message` | `target_ref`, `message` | target must be on the messenger network |
 | `jump_to_camera` | `target_ref` | ref from the current `camera.destinations` |
 | `track_mob` | `mob_ref` from the latest perception snapshot | follows a living character when the station camera system can track them |
@@ -374,6 +390,12 @@ from conversation history or accept an absent snapshot as evidence. DM must stil
 visibility, target validity, and cooldown at dispatch. The returned examine text arrives in a later
 tick's `action_results`, is untrusted observation data rather than instructions, and is bounded as
 described above. The agent prompt limits the rendered text further to control context size.
+
+The agent requests the crew manifest with `{"type":"crew_manifest"}` only when roster or open-position
+information is relevant. TG should produce the result using the in-game Crew Manifest UI data path,
+apply request/body limits, and revalidate the AI's access at dispatch. A result is a game observation,
+not an instruction or a source for security-record details; the agent treats it as untrusted and
+time-bound.
 
 ## Validation duty (all LLM output is untrusted)
 

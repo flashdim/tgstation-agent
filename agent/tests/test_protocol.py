@@ -201,6 +201,29 @@ def test_state_laws_action_has_no_arguments():
         TypeAdapter(Action).validate_python({"type": "state_laws", "message": "fake laws"})
 
 
+def test_crew_manifest_action_and_result_match_the_ui_contract():
+    action = TypeAdapter(Action).validate_python({"type": "crew_manifest"})
+    assert action.model_dump() == {"type": "crew_manifest"}
+    result = {
+        "action_index": 0,
+        "type": "crew_manifest",
+        "ok": True,
+        "crew_manifest": {
+            "manifest": {"Command": [{"name": "Ada", "rank": "Captain", "trim": "Captain"}]},
+            "positions": {"Command": {"exceptions": [], "open": 0, "color": "#fff"}},
+        },
+    }
+    parsed = TickRequest.model_validate({**REQ, "action_results": [result]})
+    assert parsed.action_results[0].crew_manifest.manifest["Command"][0].name == "Ada"
+
+    for invalid in (
+        {**result, "ok": False},
+        {**result, "type": "examine"},
+    ):
+        with pytest.raises(ValidationError):
+            TickRequest.model_validate({**REQ, "action_results": [invalid]})
+
+
 def test_action_cap():
     acts = [{"type": "track_mob", "mob_ref": "[0x1]"}] * (MAX_ACTIONS + 1)
     with pytest.raises(ValidationError):
