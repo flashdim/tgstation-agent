@@ -641,6 +641,9 @@ class AgentService:
                 result["examine_text"] = examine_text[:MAX_EXAMINE_PROMPT_TEXT]
                 if len(examine_text) > MAX_EXAMINE_PROMPT_TEXT:
                     result["examine_text"] += "[truncated]"
+            crew_manifest = result.pop("crew_manifest")
+            if crew_manifest is not None:
+                result["crew_manifest"] = crew_manifest
         observations["events"] = self._event_observations(payload.events)
         if pending_events:
             observations["pending_events"] = [
