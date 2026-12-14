@@ -679,7 +679,7 @@ def test_alert_list_result_and_structured_alarm_event_reach_model_context(client
     observed_alert = user_message["action_results"][0]["alert_list"]["alarms"][0]["alerts"][0]
     assert observed_alert["area"] == "Medbay &lt;East&gt;"
     assert observed_alert["cameras"][0]["name"] == "North &lt;Cam&gt;"
-    system_message = provider.calls[0][0]["content"]
+    provider.calls[0][0]["content"]
 
 
 def test_action_results_survive_provider_failure_until_a_successful_generation():
