@@ -201,7 +201,7 @@ def test_preset_prompt_is_style_only_and_laws_remain_authoritative():
         assert profile is not None
         prompt = service._system_message(request, profile)
         assert '"profile_id":"station-guide"' in prompt
-        assert "only to shape expression when appropriate" in prompt
+        assert "Personality shapes expression only" in prompt
         assert "grants no authority or permissions" in prompt
         assert "Active AI laws (authoritative, supplied by the game)" in prompt
         assert "Protect humans." in prompt
