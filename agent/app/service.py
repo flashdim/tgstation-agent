@@ -18,6 +18,7 @@ from app.protocol import (
     MAX_EVENTS,
     MAX_EXAMINE_TEXT,
     MAX_PAYLOAD_BYTES,
+    ActionResult,
     Camera,
     CameraDestination,
     Event,
@@ -79,6 +80,12 @@ class RoundSession:
     provider: ActionProvider | None = None
     closed: bool = False
     pending_events: OrderedDict[int, list[Event]] = field(default_factory=OrderedDict)
+    pending_action_results: OrderedDict[int, list[ActionResult]] = field(
+        default_factory=OrderedDict
+    )
+    action_communication_sources: OrderedDict[tuple[int, int], list[dict]] = field(
+        default_factory=OrderedDict
+    )
     camera_destinations: list[CameraDestination] | None = None
     camera_destinations_truncated: bool = False
     summary: str = ""
@@ -241,6 +248,15 @@ class AgentService:
                     for tick_id in sorted(session.pending_events)
                     if tick_id < payload.tick_id
                 )
+                pending_action_results = OrderedDict(
+                    (tick_id, session.pending_action_results[tick_id])
+                    for tick_id in sorted(session.pending_action_results)
+                    if tick_id < payload.tick_id
+                )
+                communication_sources = self._communication_sources(
+                    [event for events in pending_events.values() for event in events]
+                    + payload.events
+                )
                 if session.tick_diff.should_skip(
                     payload,
                     session.camera_destinations,
@@ -283,6 +299,7 @@ class AgentService:
                 user_message = self._user_message(
                     payload, communications, pending_events,
                     session.camera_destinations, session.camera_destinations_truncated,
+                    pending_action_results, session.action_communication_sources,
                 )
                 messages = [{"role": "system", "content": system_message}, *session.messages]
                 messages.append({"role": "user", "content": user_message})
@@ -327,6 +344,7 @@ class AgentService:
                                 payload, communications, pending_events,
                                 session.camera_destinations,
                                 session.camera_destinations_truncated,
+                                pending_action_results, session.action_communication_sources,
                             )
                         dropped = 0
                         dropped_ticks = []
@@ -338,17 +356,41 @@ class AgentService:
                                 payload, communications, pending_events,
                                 session.camera_destinations,
                                 session.camera_destinations_truncated,
+                                pending_action_results, session.action_communication_sources,
+                            )
+                        dropped_result_ticks = []
+                        dropped_results = 0
+                        while not fits(messages) and pending_action_results:
+                            tick_id, results = pending_action_results.popitem(last=False)
+                            dropped_result_ticks.append(tick_id)
+                            dropped_results += len(results)
+                            messages[-1]["content"] = self._user_message(
+                                payload, communications, pending_events,
+                                session.camera_destinations,
+                                session.camera_destinations_truncated,
+                                pending_action_results, session.action_communication_sources,
                             )
                         if not fits(messages):
                             raise ContextBudgetError("current request exceeds context budget")
+                        communication_sources = self._communication_sources(
+                            [event for events in pending_events.values() for event in events]
+                            + payload.events
+                        )
                         for tick_id in dropped_ticks:
                             session.pending_events.pop(tick_id)
+                        for tick_id in dropped_result_ticks:
+                            session.pending_action_results.pop(tick_id)
                         if dropped:
                             diagnostics.summary(
                                 "pending_events.dropped", level="WARNING",
                                 result="context_budget", event_count=dropped,
                             )
-                    if pending_events:
+                        if dropped_results:
+                            diagnostics.summary(
+                                "pending_action_results.dropped", level="WARNING",
+                                result="context_budget", result_count=dropped_results,
+                            )
+                    if pending_events or pending_action_results:
                         session.ledger.followup_pending = True
                     async with asyncio.timeout(self.generation_deadline_seconds):
                         actions = await provider.generate(messages)
@@ -432,6 +474,17 @@ class AgentService:
                     if action in unchanged_allowed
                 ]
                 if outcome == "success":
+                    if communication_sources:
+                        for action_index in range(len(actions)):
+                            session.action_communication_sources[
+                                (payload.tick_id, action_index)
+                            ] = communication_sources
+                        oldest_tick = payload.tick_id - MAX_TICK_CACHE
+                        while (
+                            session.action_communication_sources
+                            and next(iter(session.action_communication_sources))[0] < oldest_tick
+                        ):
+                            session.action_communication_sources.popitem(last=False)
                     session.ledger.finish_tick(actions)
                     if any(action.type == "jump_to_camera" for action in actions):
                         session.ledger.record_jump_dispatch(bool(pending_events))
@@ -441,6 +494,19 @@ class AgentService:
                     )
                     for tick_id in (*pending_events, payload.tick_id):
                         session.pending_events.pop(tick_id, None)
+                    for tick_id in pending_action_results:
+                        session.pending_action_results.pop(tick_id, None)
+                    for result in payload.action_results:
+                        if result.response_tick_id is not None:
+                            session.action_communication_sources.pop(
+                                (result.response_tick_id, result.action_index), None
+                            )
+                    for results in pending_action_results.values():
+                        for result in results:
+                            if result.response_tick_id is not None:
+                                session.action_communication_sources.pop(
+                                    (result.response_tick_id, result.action_index), None
+                                )
                 if outcome == "success":
                     if actions:
                         summary_result = "proposed"
@@ -483,7 +549,7 @@ class AgentService:
                     session.ticks.popitem(last=False)
                 if outcome != "success":
                     session.tick_diff.require_retry()
-                    self._retain_failed_events(payload, session)
+                    self._retain_failed_inputs(payload, session)
                     return response
                 session.last_processed_tick_id = payload.tick_id
                 session.tick_diff.commit(
@@ -575,13 +641,16 @@ class AgentService:
 
         session.summary_task = asyncio.create_task(update())
 
-    def _retain_failed_events(self, payload: TickRequest, session: RoundSession) -> None:
+    def _retain_failed_inputs(self, payload: TickRequest, session: RoundSession) -> None:
         events = [
             event.model_copy(deep=True)
             for event in payload.events if event.type in CREW_EVENT_TYPES
         ]
         if events:
             session.pending_events[payload.tick_id] = events
+        results = [result.model_copy(deep=True) for result in payload.action_results]
+        if results:
+            session.pending_action_results[payload.tick_id] = results
         sizes = [
             (len(events), sum(len(event.model_dump_json().encode("utf-8")) for event in events))
             for events in session.pending_events.values()
@@ -603,6 +672,33 @@ class AgentService:
             diagnostics.summary(
                 "pending_events.dropped", level="WARNING", result="capacity", event_count=dropped,
             )
+        result_sizes = [
+            (
+                len(results),
+                sum(len(result.model_dump_json().encode("utf-8")) for result in results),
+            )
+            for results in session.pending_action_results.values()
+        ]
+        result_count = sum(item[0] for item in result_sizes)
+        result_size = sum(item[1] for item in result_sizes)
+        dropped_result_count = 0
+        for batch_count, batch_size in result_sizes:
+            if result_count <= MAX_EVENTS and result_size <= MAX_PAYLOAD_BYTES:
+                break
+            session.pending_action_results.popitem(last=False)
+            result_count -= batch_count
+            result_size -= batch_size
+            dropped_result_count += batch_count
+        if results:
+            diagnostics.summary(
+                "pending_action_results.retained", result="provider_failure",
+                result_count=result_count,
+            )
+        if dropped_result_count:
+            diagnostics.summary(
+                "pending_action_results.dropped", level="WARNING", result="capacity",
+                result_count=dropped_result_count,
+            )
 
     def _user_message(
         self,
@@ -611,6 +707,8 @@ class AgentService:
         pending_events: dict[int, list[Event]] | None = None,
         camera_destinations: list[CameraDestination] | None = None,
         camera_destinations_truncated: bool | None = None,
+        pending_action_results: dict[int, list[ActionResult]] | None = None,
+        action_communication_sources: dict[tuple[int, int], list[dict]] | None = None,
     ) -> str:
         observations = payload.model_dump(exclude={"laws", "personality_presets"})
         if communications is not None:
@@ -636,18 +734,78 @@ class AgentService:
                 if not entity["state"]:
                     entity.pop("state")
         for result in observations["action_results"]:
+            self._add_communication_context(result, action_communication_sources)
             examine_text = result.pop("examine_text")
             if examine_text is not None:
                 result["examine_text"] = examine_text[:MAX_EXAMINE_PROMPT_TEXT]
                 if len(examine_text) > MAX_EXAMINE_PROMPT_TEXT:
                     result["examine_text"] += "[truncated]"
+            crew_manifest = result.pop("crew_manifest")
+            if crew_manifest is not None:
+                result["crew_manifest"] = crew_manifest
+            crew_monitor = result.pop("crew_monitor")
+            if crew_monitor is not None:
+                result["crew_monitor"] = crew_monitor
         observations["events"] = self._event_observations(payload.events)
         if pending_events:
             observations["pending_events"] = [
                 {"tick_id": tick_id, "events": self._event_observations(events)}
                 for tick_id, events in pending_events.items()
             ]
+        if pending_action_results:
+            observations["pending_action_results"] = [
+                {
+                    "tick_id": tick_id,
+                    "action_results": [
+                        self._action_result_observation(result, action_communication_sources)
+                        for result in results
+                    ],
+                }
+                for tick_id, results in pending_action_results.items()
+            ]
         return json.dumps(observations, ensure_ascii=False, separators=(",", ":"))
+
+    @staticmethod
+    def _communication_sources(events: list[Event]) -> list[dict]:
+        return [
+            {
+                "type": event.type,
+                "source": event.source,
+                "job": event.job,
+                "channel": event.channel,
+                "destination_ref": event.ref if event.type == "pda" else None,
+                "text": event.text,
+            }
+            for event in events
+            if event.type in CREW_EVENT_TYPES
+        ]
+
+    @staticmethod
+    def _add_communication_context(
+        result: dict, action_communication_sources: dict[tuple[int, int], list[dict]] | None
+    ) -> None:
+        if not action_communication_sources:
+            return
+        response_tick_id = result.get("response_tick_id")
+        action_index = result.get("action_index")
+        if response_tick_id is None or action_index is None:
+            return
+        sources = action_communication_sources.get((response_tick_id, action_index))
+        if sources:
+            result["communication_sources"] = sources
+
+    @classmethod
+    def _action_result_observation(
+        cls,
+        result: ActionResult,
+        action_communication_sources: dict[tuple[int, int], list[dict]] | None,
+    ) -> dict:
+        observation = result.model_dump(mode="json")
+        crew_monitor = observation.pop("crew_monitor")
+        if crew_monitor is not None:
+            observation["crew_monitor"] = crew_monitor
+        cls._add_communication_context(observation, action_communication_sources)
+        return observation
 
     @staticmethod
     def _update_camera_destinations(session: RoundSession, camera: Camera) -> None:

@@ -14,6 +14,7 @@ MAX_STATION_NAME = 80
 MAX_EVENT_ID = 64
 MAX_PERSONALITY_PRESETS = 16
 MAX_PERSONALITY_PRESET_ID = 32
+MAX_CREW_MONITOR_ENTRIES = 100
 MAX_PAYLOAD_BYTES = 64 * 1024
 
 Text = Annotated[str, Field(max_length=MAX_TEXT)]
@@ -180,7 +181,16 @@ class ActionResult(_Model):
                     "then": {
                         "properties": {"type": {"const": "examine"}, "ok": {"const": True}}
                     },
-                }
+                },
+                {
+                    "if": {
+                        "properties": {"crew_monitor": {"type": "object"}},
+                        "required": ["crew_monitor"],
+                    },
+                    "then": {
+                        "properties": {"type": {"const": "crew_monitor"}, "ok": {"const": True}}
+                    },
+                },
             ]
         },
     )
@@ -189,6 +199,13 @@ class ActionResult(_Model):
     ok: bool
     examine_text: ExamineText | None = Field(
         default=None, description="Untrusted text returned by a successful examine action"
+    )
+    crew_manifest: "CrewManifestData | None" = Field(
+        default=None, description="Crew manifest UI data returned by a successful crew_manifest action"
+    )
+    crew_monitor: "CrewMonitorData | None" = Field(
+        default=None,
+        description="Suit-sensor crew monitor data returned by a successful crew_monitor action",
     )
     response_tick_id: int | None = Field(
         default=None,
@@ -217,6 +234,49 @@ class ActionResult(_Model):
         if self.examine_text is not None and (self.type != "examine" or not self.ok):
             raise ValueError("examine_text is only valid for successful examine results")
         return self
+
+    @model_validator(mode="after")
+    def validate_crew_manifest(self) -> Self:
+        if self.crew_manifest is not None and (self.type != "crew_manifest" or not self.ok):
+            raise ValueError("crew_manifest data is only valid for successful crew_manifest results")
+        return self
+
+    @model_validator(mode="after")
+    def validate_crew_monitor(self) -> Self:
+        if self.crew_monitor is not None and (self.type != "crew_monitor" or not self.ok):
+            raise ValueError("crew_monitor data is only valid for successful crew_monitor results")
+        return self
+
+
+class CrewManifestData(_Model):
+    """Crew names and displayed jobs from the in-game CrewManifest UI."""
+
+    crew: list[dict[str, str]]
+
+
+class CrewMonitorEntry(_Model):
+    """One suit-sensor row; optional readings depend on the uniform's sensor mode."""
+
+    ref: Ref
+    name: str
+    assignment: str | None = None
+    sensor_broken: bool
+    life_status: Literal["stable", "soft_crit", "hard_crit", "dead"] | None = None
+    health: float | None = None
+    oxydam: float | None = None
+    toxdam: float | None = None
+    burndam: float | None = None
+    brutedam: float | None = None
+    area: str | None = None
+    z_pos: int | None = None
+    x_pos: float | None = Field(default=None, ge=0, le=100)
+    y_pos: float | None = Field(default=None, ge=0, le=100)
+
+
+class CrewMonitorData(_Model):
+    """Bounded crew-monitor rows from the current suit-sensor snapshot."""
+
+    crew: list[CrewMonitorEntry] = Field(max_length=MAX_CREW_MONITOR_ENTRIES)
 
 
 class Entity(_Model):
@@ -292,6 +352,14 @@ class StateLaws(_Model):
     type: Literal["state_laws"]
 
 
+class CrewManifest(_Model):
+    type: Literal["crew_manifest"]
+
+
+class CrewMonitor(_Model):
+    type: Literal["crew_monitor"]
+
+
 class PdaMessage(_Model):
     type: Literal["pda_message"]
     target_ref: Ref
@@ -305,7 +373,9 @@ class JumpToCamera(_Model):
 
 class TrackMob(_Model):
     type: Literal["track_mob"]
-    mob_ref: Ref = Field(description="Living character ref from the latest perception snapshot")
+    mob_ref: Ref = Field(
+        description="Living character ref from the latest snapshot or crew monitor result"
+    )
 
 
 class Examine(_Model):
@@ -333,6 +403,8 @@ Action = Annotated[
     SayRadio
     | AiAnnouncement
     | StateLaws
+    | CrewManifest
+    | CrewMonitor
     | PdaMessage
     | JumpToCamera
     | TrackMob

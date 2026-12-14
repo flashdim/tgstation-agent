@@ -136,6 +136,18 @@ def _function_tools() -> list[dict[str, object]]:
                 "Invoke the game's State Laws behavior using its current laws and settings. "
                 "Provide no law text."
             )
+        elif action_type == "crew_manifest":
+            description = (
+                "Request the current in-game Crew Manifest UI data, including department-grouped "
+                "crew names, ranks and trims plus open positions. The result arrives in a later "
+                "tick's action_results; do not claim roster details until that result is supplied."
+            )
+        elif action_type == "crew_monitor":
+            description = (
+                "Request the current AI suit-sensor crew monitor data, including only readings "
+                "available from each crew member's sensor mode. The result arrives in a later "
+                "tick's action_results; do not claim health or location details until supplied."
+            )
         elif action_type == "jump_to_camera":
             description = (
                 "Request a camera or area from the current camera.destinations using its ref. "

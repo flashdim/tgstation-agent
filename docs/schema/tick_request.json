@@ -24,12 +24,58 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "crew_monitor": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "crew_monitor"
+            ]
+          },
+          "then": {
+            "properties": {
+              "ok": {
+                "const": true
+              },
+              "type": {
+                "const": "crew_monitor"
+              }
+            }
+          }
         }
       ],
       "properties": {
         "action_index": {
           "title": "Action Index",
           "type": "integer"
+        },
+        "crew_manifest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CrewManifestData"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Crew manifest UI data returned by a successful crew_manifest action"
+        },
+        "crew_monitor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CrewMonitorData"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Suit-sensor crew monitor data returned by a successful crew_monitor action"
         },
         "examine_text": {
           "anyOf": [
@@ -231,6 +277,215 @@
         }
       },
       "title": "CameraDestinationsDelta",
+      "type": "object"
+    },
+    "CrewManifestData": {
+      "additionalProperties": false,
+      "description": "Crew names and displayed jobs from the in-game CrewManifest UI.",
+      "properties": {
+        "crew": {
+          "items": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "title": "Crew",
+          "type": "array"
+        }
+      },
+      "required": [
+        "crew"
+      ],
+      "title": "CrewManifestData",
+      "type": "object"
+    },
+    "CrewMonitorData": {
+      "additionalProperties": false,
+      "description": "Bounded crew-monitor rows from the current suit-sensor snapshot.",
+      "properties": {
+        "crew": {
+          "items": {
+            "$ref": "#/$defs/CrewMonitorEntry"
+          },
+          "maxItems": 100,
+          "title": "Crew",
+          "type": "array"
+        }
+      },
+      "required": [
+        "crew"
+      ],
+      "title": "CrewMonitorData",
+      "type": "object"
+    },
+    "CrewMonitorEntry": {
+      "additionalProperties": false,
+      "description": "One suit-sensor row; optional readings depend on the uniform's sensor mode.",
+      "properties": {
+        "area": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Area"
+        },
+        "assignment": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assignment"
+        },
+        "brutedam": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Brutedam"
+        },
+        "burndam": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Burndam"
+        },
+        "health": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Health"
+        },
+        "life_status": {
+          "anyOf": [
+            {
+              "enum": [
+                "stable",
+                "soft_crit",
+                "hard_crit",
+                "dead"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Life Status"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "oxydam": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Oxydam"
+        },
+        "ref": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Ref",
+          "type": "string"
+        },
+        "sensor_broken": {
+          "title": "Sensor Broken",
+          "type": "boolean"
+        },
+        "toxdam": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Toxdam"
+        },
+        "x_pos": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "X Pos"
+        },
+        "y_pos": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Y Pos"
+        },
+        "z_pos": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Z Pos"
+        }
+      },
+      "required": [
+        "ref",
+        "name",
+        "sensor_broken"
+      ],
+      "title": "CrewMonitorEntry",
       "type": "object"
     },
     "Entity": {

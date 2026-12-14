@@ -21,6 +21,36 @@
       "title": "AiAnnouncement",
       "type": "object"
     },
+    "CrewManifest": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "crew_manifest",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "CrewManifest",
+      "type": "object"
+    },
+    "CrewMonitor": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "crew_monitor",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "CrewMonitor",
+      "type": "object"
+    },
     "Examine": {
       "additionalProperties": false,
       "properties": {
@@ -211,7 +241,7 @@
       "additionalProperties": false,
       "properties": {
         "mob_ref": {
-          "description": "Living character ref from the latest perception snapshot",
+          "description": "Living character ref from the latest snapshot or crew monitor result",
           "maxLength": 64,
           "minLength": 1,
           "title": "Mob Ref",
@@ -238,6 +268,8 @@
         "discriminator": {
           "mapping": {
             "ai_announcement": "#/$defs/AiAnnouncement",
+            "crew_manifest": "#/$defs/CrewManifest",
+            "crew_monitor": "#/$defs/CrewMonitor",
             "examine": "#/$defs/Examine",
             "jump_to_camera": "#/$defs/JumpToCamera",
             "pda_message": "#/$defs/PdaMessage",
@@ -259,6 +291,12 @@
           },
           {
             "$ref": "#/$defs/StateLaws"
+          },
+          {
+            "$ref": "#/$defs/CrewManifest"
+          },
+          {
+            "$ref": "#/$defs/CrewMonitor"
           },
           {
             "$ref": "#/$defs/PdaMessage"
