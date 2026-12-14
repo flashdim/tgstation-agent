@@ -148,6 +148,12 @@ def _function_tools() -> list[dict[str, object]]:
                 "available from each crew member's sensor mode. The result arrives in a later "
                 "tick's action_results; do not claim health or location details until supplied."
             )
+        elif action_type == "alert_list":
+            description = (
+                "Request the current AI alert list, including active alarm areas and linked camera "
+                "refs. The result arrives in a later tick's action_results; use jump_to_camera only "
+                "with a linked ref present in current camera.destinations."
+            )
         elif action_type == "jump_to_camera":
             description = (
                 "Request a camera or area from the current camera.destinations using its ref. "

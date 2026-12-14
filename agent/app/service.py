@@ -746,6 +746,10 @@ class AgentService:
             crew_monitor = result.pop("crew_monitor")
             if crew_monitor is not None:
                 result["crew_monitor"] = crew_monitor
+            alert_list = result.pop("alert_list")
+            if alert_list is not None:
+                self._escape_alert_list(alert_list)
+                result["alert_list"] = alert_list
         observations["events"] = self._event_observations(payload.events)
         if pending_events:
             observations["pending_events"] = [
@@ -804,6 +808,10 @@ class AgentService:
         crew_monitor = observation.pop("crew_monitor")
         if crew_monitor is not None:
             observation["crew_monitor"] = crew_monitor
+        alert_list = observation.pop("alert_list")
+        if alert_list is not None:
+            cls._escape_alert_list(alert_list)
+            observation["alert_list"] = alert_list
         cls._add_communication_context(observation, action_communication_sources)
         return observation
 
@@ -835,6 +843,11 @@ class AgentService:
     def _event_observations(self, events: list[Event]) -> list[dict]:
         observations = [event.model_dump(mode="json") for event in events]
         for event in observations:
+            if event["alarm_state"] is None:
+                event.pop("alarm_state")
+                event.pop("alarm_type")
+                event.pop("area")
+                event.pop("cameras")
             tag = CREW_EVENT_TYPES.get(event["type"], "untrusted_event")
             source = html.escape(event["source"] or "Unknown", quote=True)
             job = html.escape(event["job"] or "", quote=True)
@@ -851,7 +864,21 @@ class AgentService:
                 f'<{tag}{event_attribute}{speaker_ref_attribute} speaker="{source}" job="{job}" channel="{channel}">'
                 f"{text}</{tag}>"
             )
+            if event.get("alarm_type") is not None:
+                event["alarm_type"] = html.escape(event["alarm_type"], quote=True)
+            if event.get("area") is not None:
+                event["area"] = html.escape(event["area"], quote=True)
+            for camera in event.get("cameras") or []:
+                camera["name"] = html.escape(camera["name"], quote=True)
         return observations
+
+    @staticmethod
+    def _escape_alert_list(alert_list: dict) -> None:
+        for category in alert_list["alarms"]:
+            for alert in category["alerts"]:
+                alert["area"] = html.escape(alert["area"], quote=True)
+                for camera in alert["cameras"]:
+                    camera["name"] = html.escape(camera["name"], quote=True)
 
     def _system_message(
         self,

@@ -15,6 +15,8 @@ MAX_EVENT_ID = 64
 MAX_PERSONALITY_PRESETS = 16
 MAX_PERSONALITY_PRESET_ID = 32
 MAX_CREW_MONITOR_ENTRIES = 100
+MAX_ALERTS = 100
+MAX_ALERT_CAMERAS = 20
 MAX_PAYLOAD_BYTES = 64 * 1024
 
 Text = Annotated[str, Field(max_length=MAX_TEXT)]
@@ -137,6 +139,16 @@ class Event(_Model):
                     },
                     "then": {"required": ["ref"], "properties": {"ref": {"type": "string"}}},
                 },
+                {
+                    "if": {
+                        "properties": {
+                            "type": {"const": "alert"},
+                            "alarm_state": {"enum": ["triggered", "cleared"]},
+                        },
+                        "required": ["type", "alarm_state"],
+                    },
+                    "then": {"required": ["alarm_type", "area"]},
+                },
             ]
         },
     )
@@ -160,6 +172,10 @@ class Event(_Model):
         default=None,
         description="Opaque round-scoped identity for correlating retries/fanout of one speech event",
     )
+    alarm_state: Literal["triggered", "cleared"] | None = None
+    alarm_type: Literal["Atmosphere", "Fire", "Power", "Camera", "Burglar", "Motion"] | None = None
+    area: str | None = Field(default=None, max_length=128)
+    cameras: list["AlertCamera"] | None = Field(default=None, max_length=MAX_ALERT_CAMERAS)
 
     @model_validator(mode="after")
     def validate_event_fields(self) -> Self:
@@ -169,6 +185,12 @@ class Event(_Model):
             raise ValueError("speaker_ref is only valid for crew communication events")
         if self.type not in {"radio", "speech"} and self.event_id is not None:
             raise ValueError("event_id is only valid for crew speech or radio events")
+        alarm_fields = (self.alarm_state, self.alarm_type, self.area, self.cameras)
+        if self.type == "alert" and self.alarm_state is not None:
+            if self.alarm_type is None or self.area is None:
+                raise ValueError("structured alarm events require alarm_type and area")
+        elif any(value is not None for value in alarm_fields):
+            raise ValueError("alarm fields are only valid on structured alert events")
         return self
 
 
@@ -184,6 +206,15 @@ class ActionResult(_Model):
                     },
                     "then": {
                         "properties": {"type": {"const": "examine"}, "ok": {"const": True}}
+                    },
+                },
+                {
+                    "if": {
+                        "properties": {"alert_list": {"type": "object"}},
+                        "required": ["alert_list"],
+                    },
+                    "then": {
+                        "properties": {"type": {"const": "alert_list"}, "ok": {"const": True}}
                     },
                 },
                 {
@@ -210,6 +241,10 @@ class ActionResult(_Model):
     crew_monitor: "CrewMonitorData | None" = Field(
         default=None,
         description="Suit-sensor crew monitor data returned by a successful crew_monitor action",
+    )
+    alert_list: "AlertListData | None" = Field(
+        default=None,
+        description="Current AI alert monitor data returned by a successful alert_list action",
     )
     response_tick_id: int | None = Field(
         default=None,
@@ -251,6 +286,12 @@ class ActionResult(_Model):
             raise ValueError("crew_monitor data is only valid for successful crew_monitor results")
         return self
 
+    @model_validator(mode="after")
+    def validate_alert_list(self) -> Self:
+        if self.alert_list is not None and (self.type != "alert_list" or not self.ok):
+            raise ValueError("alert_list data is only valid for successful alert_list results")
+        return self
+
 
 class CrewManifestData(_Model):
     """Crew names and displayed jobs from the in-game CrewManifest UI."""
@@ -281,6 +322,40 @@ class CrewMonitorData(_Model):
     """Bounded crew-monitor rows from the current suit-sensor snapshot."""
 
     crew: list[CrewMonitorEntry] = Field(max_length=MAX_CREW_MONITOR_ENTRIES)
+
+
+class AlertCamera(_Model):
+    """Camera linked to an active alert; refs are current observation handles."""
+
+    ref: Ref
+    name: str = Field(max_length=128)
+
+
+class AlertEntry(_Model):
+    area: str = Field(max_length=128)
+    sources: int = Field(ge=1)
+    cameras: list[AlertCamera] = Field(max_length=MAX_ALERT_CAMERAS)
+
+
+class AlertCategory(_Model):
+    name: Literal["Atmosphere", "Fire", "Power", "Camera", "Burglar", "Motion"]
+    alerts: list[AlertEntry]
+
+
+class AlertListData(_Model):
+    """Current AI station alert list, including linked cameras for active areas."""
+
+    alarms: list[AlertCategory] = Field(max_length=6)
+    truncated: bool = False
+
+    @model_validator(mode="after")
+    def validate_alert_count(self) -> Self:
+        if sum(len(category.alerts) for category in self.alarms) > MAX_ALERTS:
+            raise ValueError(f"alert list exceeds {MAX_ALERTS} active areas")
+        names = [category.name for category in self.alarms]
+        if len(names) != len(set(names)):
+            raise ValueError("alert list contains duplicate categories")
+        return self
 
 
 class Entity(_Model):
@@ -364,6 +439,10 @@ class CrewMonitor(_Model):
     type: Literal["crew_monitor"]
 
 
+class AlertList(_Model):
+    type: Literal["alert_list"]
+
+
 class PdaMessage(_Model):
     type: Literal["pda_message"]
     target_ref: Ref
@@ -409,6 +488,7 @@ Action = Annotated[
     | StateLaws
     | CrewManifest
     | CrewMonitor
+    | AlertList
     | PdaMessage
     | JumpToCamera
     | TrackMob

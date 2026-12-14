@@ -309,6 +309,62 @@ def test_crew_monitor_action_and_sensor_limited_result_contract():
         })
 
 
+def test_alert_list_action_result_and_structured_alarm_events():
+    action = TypeAdapter(Action).validate_python({"type": "alert_list"})
+    assert action.model_dump() == {"type": "alert_list"}
+    result = {
+        "action_index": 0,
+        "type": "alert_list",
+        "ok": True,
+        "alert_list": {
+            "alarms": [
+                {
+                    "name": "Fire",
+                    "alerts": [{
+                        "area": "Medbay",
+                        "sources": 1,
+                        "cameras": [{"ref": "[0x1234]", "name": "Medbay North"}],
+                    }],
+                },
+                {"name": "Power", "alerts": []},
+            ],
+            "truncated": False,
+        },
+    }
+    event = {
+        "type": "alert",
+        "time": 7,
+        "alarm_state": "triggered",
+        "alarm_type": "Fire",
+        "area": "Medbay",
+        "cameras": [{"ref": "[0x1234]", "name": "Medbay North"}],
+        "text": "Fire alarm triggered in Medbay.",
+    }
+    parsed = TickRequest.model_validate({**REQ, "events": [event], "action_results": [result]})
+    assert parsed.events[0].alarm_state == "triggered"
+    assert parsed.action_results[0].alert_list.alarms[0].alerts[0].cameras[0].ref == "[0x1234]"
+
+    for invalid in (
+        {**event, "alarm_type": "Unknown"},
+        {**event, "alarm_type": None},
+        {**event, "type": "radio"},
+    ):
+        with pytest.raises(ValidationError):
+            TickRequest.model_validate({**REQ, "events": [invalid]})
+    for invalid_result in (
+        {**result, "ok": False},
+        {**result, "type": "crew_monitor"},
+        {**result, "alert_list": {"alarms": [{"name": "Fire", "alerts": [{
+            "area": "Medbay", "sources": 0, "cameras": [],
+        }]}]}},
+        {**result, "alert_list": {"alarms": [{"name": "Fire", "alerts": [{
+            "area": "A" * 129, "sources": 1, "cameras": [],
+        }]}]}},
+    ):
+        with pytest.raises(ValidationError):
+            TickRequest.model_validate({**REQ, "action_results": [invalid_result]})
+
+
 def test_action_cap():
     acts = [{"type": "track_mob", "mob_ref": "[0x1]"}] * (MAX_ACTIONS + 1)
     with pytest.raises(ValidationError):

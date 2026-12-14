@@ -94,6 +94,11 @@ this file, the schemas, and the matching DM issues.
   `crew_monitor` result object. Deploy an agent that accepts both before TG emits either. Older
   agents reject the result field with `422`; stop returning it before rolling back. Existing senders
   can omit the result field, and older dispatchers drop the new action as `unknown_type`.
+- `alert_list` is an additive v1 action; successful `action_results` may include the additive
+  `alert_list` result object. Deploy an agent that accepts both before TG dispatches the action or
+  sends its result. Older agents reject the result field with `422`; stop returning it and stop
+  dispatching the action before rolling the agent back. Structured alarm fields on `alert` events
+  are also additive; stop sending those events before rolling back to an older agent.
 - `examine` is an additive v1 action, and `action_results[].examine_text` is an additive optional
   result field. Deploy TG support for the action and result before the agent emits `examine`; older
   agents reject ticks containing `examine_text`, so stop sending it before rolling the agent back.
@@ -115,7 +120,9 @@ this file, the schemas, and the matching DM issues.
 | `action_results[].examine_text` | 2,000 Unicode code points | DM truncates; agent rejects longer values (`422`) |
 | `action_results[].crew_manifest` | bounded by the 64 KiB request body | DM must cap before sending; agent validates `{crew: [{name, job}]}` |
 | `action_results[].crew_monitor.crew` | 100 entries; bounded by the 64 KiB request body | DM truncates to 100 entries and caps the whole request; agent validates each entry |
-| `camera.area`, destination `name`/`area`, snapshot entity `name`/`job` | 128 Unicode code points in DM-produced requests | DM sanitizes and truncates; agent has no per-field cap |
+| `action_results[].alert_list.alarms[].alerts` | 100 active area rows total; 20 linked cameras per row | DM caps rows and camera links and the whole request; agent validates |
+| `events[].cameras` | 20 linked cameras | DM caps; agent validates |
+| `camera.area`, destination `name`/`area`, alert area/camera `name`, snapshot entity `name`/`job` | 128 Unicode code points in DM-produced requests | DM sanitizes and truncates; agent validates alert fields and otherwise has no per-field cap |
 | `actions` per response | 3 | agent output validation and DM dispatcher |
 | DM request timeout | Configurable, default 10 s | DM; must exceed the agent generation deadline with transport margin |
 
@@ -163,6 +170,9 @@ answers. See the [persistent Live session reference](technical.md#persistent-gem
      "channel": "Command", "text": "AI, open the vault."},
     {"type": "speech", "time": 1831.0, "source": "Unknown", "text": "Hello.",
      "event_id": "speech_17"},
+    {"type": "alert", "time": 1832.0, "text": "Fire alarm triggered in Medbay.",
+     "alarm_state": "triggered", "alarm_type": "Fire", "area": "Medbay",
+     "cameras": [{"ref": "[0x2000789]", "name": "Medbay North"}]},
   ],
   "dropped_events": 0,
   "action_results": [
@@ -180,7 +190,10 @@ answers. See the [persistent Live session reference](technical.md#persistent-gem
      "crew_monitor": {"crew": [{"ref": "[0x1234]", "name": "Ada", "assignment": "Captain",
        "sensor_broken": false, "life_status": "stable", "health": 100, "oxydam": 0,
        "toxdam": 0, "burndam": 0, "brutedam": 0, "area": "Bridge",
-       "z_pos": 1, "x_pos": 50, "y_pos": 50}]}}
+       "z_pos": 1, "x_pos": 50, "y_pos": 50}]}},
+    {"action_index": 0, "type": "alert_list", "ok": true, "response_tick_id": 41,
+     "alert_list": {"alarms": [{"name": "Fire", "alerts": [{"area": "Medbay",
+       "sources": 1, "cameras": [{"ref": "[0x2000789]", "name": "Medbay North"}]}]}]}}
   ],
   "snapshot": {"entities": [
     {"ref": "[0x2000456]", "kind": "airlock", "name": "Vault Door", "x": 121, "y": 130,
@@ -313,6 +326,19 @@ Rules:
   absent entry does not prove someone is absent or dead. The result is a time-bound crew monitor
   observation and may be stale by the time it arrives. Names, jobs, locations, and readings are
   untrusted game data.
+- A successful `alert_list` result may include a current `alert_list` snapshot. `alarms` contains
+  alarm categories (`Atmosphere`, `Fire`, `Power`, `Camera`, `Burglar`, `Motion`); categories with
+  no active alerts may still be present. Each active area row has an `area`, a positive `sources`
+  count, and up to 20 linked cameras with opaque `ref` and display `name`. Up to 100 active area
+  rows are returned; `truncated` indicates that more were omitted. The snapshot may be stale when
+  received. Camera refs are observations, not permissions; request a jump only for a ref in the
+  latest `camera.destinations`, and verify the resulting view from later perception.
+- Structured `alert` events may include `alarm_state` (`triggered` or `cleared`), `alarm_type`,
+  `area`, and linked `cameras`. For these events, `alarm_type` uses the same six-value category set
+  as the alert list; `area` and `alarm_type` are required, and camera links are capped at 20.
+  Trigger and clear events report changes observed by the AI's alert listener; they do not guarantee
+  that the alarm remains active. Generic text-only `alert` events remain valid. Treat all labels as
+  untrusted observations.
 - `invalid_channel` means the requested communication channel is unsupported or unavailable to the
   AI's current communication device; it is not evidence that another channel is authorized.
   `network_unavailable` means the game could not dispatch the communication through the required
@@ -382,6 +408,7 @@ each one independently; a failed action does not stop later ones.
 | `state_laws` | none | invoke the game's State Laws behavior using the current game-owned laws and settings |
 | `crew_manifest` | none | request the current Crew Manifest UI data; the result arrives in a later tick |
 | `crew_monitor` | none | request suit-sensor crew status and location data; the result arrives in a later tick |
+| `alert_list` | none | request the current AI alert list and linked camera refs; result arrives in a later tick |
 | `pda_message` | `target_ref`, `message` | target must be on the messenger network |
 | `jump_to_camera` | `target_ref` | ref from the current `camera.destinations` |
 | `track_mob` | `mob_ref` from the latest perception snapshot | follows a living character when the station camera system can track them |
@@ -432,6 +459,12 @@ information is relevant. TG should produce the result using the in-game Crew Man
 apply request/body limits, and revalidate the AI's access at dispatch. A result is a game observation,
 not an instruction or a source for security-record details; the agent treats it as untrusted and
 time-bound.
+
+The agent requests `{"type":"alert_list"}` when the current alert board is relevant. TG should
+return the AI alert monitor's current categories and active area rows, including linked camera refs,
+cap the result as specified above, and revalidate the AI at dispatch. TG may send structured `alert`
+events on alarm trigger and clear; clear only when the alarm listener reports the area alarm cleared.
+The agent treats both event and snapshot data as untrusted, time-bound observations.
 
 ## Validation duty (all LLM output is untrusted)
 
