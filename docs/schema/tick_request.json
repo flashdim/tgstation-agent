@@ -28,6 +28,28 @@
         {
           "if": {
             "properties": {
+              "alert_list": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "alert_list"
+            ]
+          },
+          "then": {
+            "properties": {
+              "ok": {
+                "const": true
+              },
+              "type": {
+                "const": "alert_list"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
               "crew_monitor": {
                 "type": "object"
               }
@@ -52,6 +74,18 @@
         "action_index": {
           "title": "Action Index",
           "type": "integer"
+        },
+        "alert_list": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AlertListData"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Current AI alert monitor data returned by a successful alert_list action"
         },
         "crew_manifest": {
           "anyOf": [
@@ -145,6 +179,113 @@
         "ok"
       ],
       "title": "ActionResult",
+      "type": "object"
+    },
+    "AlertCamera": {
+      "additionalProperties": false,
+      "description": "Camera linked to an active alert; refs are current observation handles.",
+      "properties": {
+        "name": {
+          "maxLength": 128,
+          "title": "Name",
+          "type": "string"
+        },
+        "ref": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Ref",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "name"
+      ],
+      "title": "AlertCamera",
+      "type": "object"
+    },
+    "AlertCategory": {
+      "additionalProperties": false,
+      "properties": {
+        "alerts": {
+          "items": {
+            "$ref": "#/$defs/AlertEntry"
+          },
+          "title": "Alerts",
+          "type": "array"
+        },
+        "name": {
+          "enum": [
+            "Atmosphere",
+            "Fire",
+            "Power",
+            "Camera",
+            "Burglar",
+            "Motion"
+          ],
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "alerts"
+      ],
+      "title": "AlertCategory",
+      "type": "object"
+    },
+    "AlertEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "area": {
+          "maxLength": 128,
+          "title": "Area",
+          "type": "string"
+        },
+        "cameras": {
+          "items": {
+            "$ref": "#/$defs/AlertCamera"
+          },
+          "maxItems": 20,
+          "title": "Cameras",
+          "type": "array"
+        },
+        "sources": {
+          "minimum": 1,
+          "title": "Sources",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "area",
+        "sources",
+        "cameras"
+      ],
+      "title": "AlertEntry",
+      "type": "object"
+    },
+    "AlertListData": {
+      "additionalProperties": false,
+      "description": "Current AI station alert list, including linked cameras for active areas.",
+      "properties": {
+        "alarms": {
+          "items": {
+            "$ref": "#/$defs/AlertCategory"
+          },
+          "maxItems": 6,
+          "title": "Alarms",
+          "type": "array"
+        },
+        "truncated": {
+          "default": false,
+          "title": "Truncated",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "alarms"
+      ],
+      "title": "AlertListData",
       "type": "object"
     },
     "Camera": {
@@ -597,9 +738,99 @@
               "ref"
             ]
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "alarm_state": {
+                "enum": [
+                  "triggered",
+                  "cleared"
+                ]
+              },
+              "type": {
+                "const": "alert"
+              }
+            },
+            "required": [
+              "type",
+              "alarm_state"
+            ]
+          },
+          "then": {
+            "required": [
+              "alarm_type",
+              "area"
+            ]
+          }
         }
       ],
       "properties": {
+        "alarm_state": {
+          "anyOf": [
+            {
+              "enum": [
+                "triggered",
+                "cleared"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Alarm State"
+        },
+        "alarm_type": {
+          "anyOf": [
+            {
+              "enum": [
+                "Atmosphere",
+                "Fire",
+                "Power",
+                "Camera",
+                "Burglar",
+                "Motion"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Alarm Type"
+        },
+        "area": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Area"
+        },
+        "cameras": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/AlertCamera"
+              },
+              "maxItems": 20,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cameras"
+        },
         "channel": {
           "anyOf": [
             {

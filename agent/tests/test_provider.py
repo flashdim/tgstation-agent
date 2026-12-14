@@ -73,6 +73,19 @@ def test_crew_monitor_tool_guidance_is_shared_by_providers():
     assert set(function["parameters"]["properties"]) == {"type"}
 
 
+def test_alert_list_tool_guidance_is_shared_by_providers():
+    function = next(
+        tool["function"] for tool in _function_tools() if tool["function"]["name"] == "alert_list"
+    )
+    live = next(tool for tool in _live_function_declarations() if tool["name"] == "alert_list")
+
+    assert "current AI alert list" in function["description"]
+    assert "linked camera refs" in function["description"]
+    assert "later tick's action_results" in function["description"]
+    assert live["description"] == function["description"]
+    assert set(function["parameters"]["properties"]) == {"type"}
+
+
 def test_other_action_tools_have_specific_guidance_shared_by_providers():
     tools = {tool["function"]["name"]: tool["function"] for tool in _function_tools()}
     live = {tool["name"]: tool for tool in _live_function_declarations()}

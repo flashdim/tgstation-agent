@@ -638,6 +638,50 @@ def test_crew_manifest_result_stays_within_action_results_in_model_context(clien
     assert "continue their request without waiting" in system_message
 
 
+def test_alert_list_result_and_structured_alarm_event_reach_model_context(client):
+    test_client, provider = client
+    alert_list = {
+        "alarms": [{
+            "name": "Fire",
+            "alerts": [{
+                "area": "Medbay <East>",
+                "sources": 1,
+                "cameras": [{"ref": "[camera-1]", "name": "North <Cam>"}],
+            }],
+        }],
+    }
+    event = {
+        "type": "alert",
+        "time": 2,
+        "text": "Fire alarm.",
+        "alarm_state": "triggered",
+        "alarm_type": "Fire",
+        "area": "Medbay <East>",
+        "cameras": [{"ref": "[camera-1]", "name": "North <Cam>"}],
+    }
+    result = {
+        "action_index": 0,
+        "type": "alert_list",
+        "ok": True,
+        "response_tick_id": 1,
+        "alert_list": alert_list,
+    }
+    response = test_client.post(
+        "/tick",
+        json={**TICK, "tick_id": 2, "events": [event], "action_results": [result]},
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+
+    assert response.status_code == 200
+    user_message = json.loads(provider.calls[0][-1]["content"])
+    assert user_message["events"][0]["area"] == "Medbay &lt;East&gt;"
+    assert user_message["events"][0]["cameras"][0]["name"] == "North &lt;Cam&gt;"
+    observed_alert = user_message["action_results"][0]["alert_list"]["alarms"][0]["alerts"][0]
+    assert observed_alert["area"] == "Medbay &lt;East&gt;"
+    assert observed_alert["cameras"][0]["name"] == "North &lt;Cam&gt;"
+    provider.calls[0][0]["content"]
+
+
 def test_action_results_survive_provider_failure_until_a_successful_generation():
     class RecoveringProvider(FakeProvider):
         async def generate(self, messages):

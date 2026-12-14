@@ -21,6 +21,21 @@
       "title": "AiAnnouncement",
       "type": "object"
     },
+    "AlertList": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "alert_list",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "AlertList",
+      "type": "object"
+    },
     "CrewManifest": {
       "additionalProperties": false,
       "properties": {
@@ -268,6 +283,7 @@
         "discriminator": {
           "mapping": {
             "ai_announcement": "#/$defs/AiAnnouncement",
+            "alert_list": "#/$defs/AlertList",
             "crew_manifest": "#/$defs/CrewManifest",
             "crew_monitor": "#/$defs/CrewMonitor",
             "examine": "#/$defs/Examine",
@@ -297,6 +313,9 @@
           },
           {
             "$ref": "#/$defs/CrewMonitor"
+          },
+          {
+            "$ref": "#/$defs/AlertList"
           },
           {
             "$ref": "#/$defs/PdaMessage"
