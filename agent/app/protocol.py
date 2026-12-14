@@ -33,11 +33,12 @@ PersonalityPresetId = Annotated[
 ]
 
 Tone = Literal[
-    "calm", "warm", "measured", "curious", "upbeat", "steady", "thoughtful", "wry"
+    "calm", "warm", "measured", "curious", "upbeat", "steady", "thoughtful", "wry",
+    "pensive", "nihilistic"
 ]
-Formality = Literal["formal", "casual", "neutral"]
-Verbosity = Literal["concise", "balanced"]
-Humor = Literal["none", "light", "dry"]
+Formality = Literal["formal", "casual", "neutral", "familial", "medieval"]
+Verbosity = Literal["concise", "balanced", "meandering"]
+Humor = Literal["none", "light", "dry", "punny", "innuendo", "sarcastic", "dark"]
 Quirk = Literal[
     "plain-spoken",
     "encouraging",
@@ -47,6 +48,9 @@ Quirk = Literal[
     "practical",
     "reflective",
     "understated",
+    "caring",
+    "flatterer",
+    "introspective",
 ]
 
 

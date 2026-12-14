@@ -115,6 +115,19 @@ def test_personality_preset_accepts_documented_vocabulary():
     assert request.personality_presets[0].id == "calm-advisor"
 
 
+def test_personality_preset_accepts_shipped_extended_vocabulary():
+    preset = {
+        "id": "warm-granny",
+        "tone": "warm",
+        "formality": "familial",
+        "verbosity": "meandering",
+        "humor": "punny",
+        "quirk": "caring",
+    }
+    request = TickRequest.model_validate({**REQ, "personality_presets": [preset]})
+    assert request.personality_presets[0].model_dump() == preset
+
+
 @pytest.mark.parametrize(
     "preset",
     [
@@ -150,8 +163,20 @@ def test_personality_preset_constraints_are_exported_in_schema():
     preset_schema = schema["$defs"]["PersonalityPreset"]
     assert preset_schema["properties"]["id"]["maxLength"] == MAX_PERSONALITY_PRESET_ID
     assert preset_schema["properties"]["tone"]["enum"] == [
-        "calm", "warm", "measured", "curious", "upbeat", "steady", "thoughtful", "wry"
+        "calm", "warm", "measured", "curious", "upbeat", "steady", "thoughtful", "wry",
+        "pensive", "nihilistic",
     ]
+    expected_enums = {
+        "formality": ["formal", "casual", "neutral", "familial", "medieval"],
+        "verbosity": ["concise", "balanced", "meandering"],
+        "humor": ["none", "light", "dry", "punny", "innuendo", "sarcastic", "dark"],
+        "quirk": [
+            "plain-spoken", "encouraging", "observant", "inquisitive", "supportive",
+            "practical", "reflective", "understated", "caring", "flatterer", "introspective",
+        ],
+    }
+    for field, values in expected_enums.items():
+        assert preset_schema["properties"][field]["enum"] == values
 
 
 @pytest.mark.parametrize("name", ["🚀" * (MAX_STATION_NAME + 1), 123, ["Station"]])

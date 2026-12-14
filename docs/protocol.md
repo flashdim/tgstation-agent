@@ -215,17 +215,20 @@ Rules:
   built-ins. Malformed presets, more than 16 entries, or duplicate IDs reject the whole tick with
   `422` before processing; there is no partial-list fallback.
   ```text
-  tone: calm, warm, measured, curious, upbeat, steady, thoughtful, wry
-  formality: formal, casual, neutral
-  verbosity: concise, balanced
-  humor: none, light, dry
+  tone: calm, warm, measured, curious, upbeat, steady, thoughtful, wry, pensive, nihilistic
+  formality: formal, casual, neutral, familial, medieval
+  verbosity: concise, balanced, meandering
+  humor: none, light, dry, punny, innuendo, sarcastic, dark
   quirk: plain-spoken, encouraging, observant, inquisitive, supportive, practical,
-         reflective, understated
+         reflective, understated, caring, flatterer, introspective
   ```
   These closed values are style labels, not free text, instructions, laws, actions, or permissions.
   The agent renders only the selected preset as JSON style guidance in the system prompt. Current
   game-supplied laws and tool restrictions always take precedence. Presets are excluded from user
   observations and are never interpreted as authority.
+  Adding a vocabulary value requires updating both TG validation and the agent schema. Deploy the
+  agent that accepts the new value before TG begins sending presets that use it; older agents reject
+  unknown values with `422`.
   Rollout: deploy an agent that accepts this field before TG sends it. Existing clients may omit it.
   An older agent rejects the field because unknown request fields are forbidden; stop sending it
   before rolling the agent back. This additive optional field retains version `1`.
