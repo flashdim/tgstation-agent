@@ -482,7 +482,11 @@ class SetDoorElectrified(_Model):
     state: bool
 
 
-Action = Annotated[
+class ToggleCameraLight(_Model):
+    type: Literal["toggle_camera_light"]
+
+
+class Action = Annotated[
     SayRadio
     | AiAnnouncement
     | StateLaws
@@ -495,7 +499,8 @@ Action = Annotated[
     | Examine
     | ToggleDoorOpen
     | ToggleDoorBolt
-    | SetDoorElectrified,
+    | SetDoorElectrified
+    | ToggleCameraLight,
     Field(discriminator="type"),
 ]
 

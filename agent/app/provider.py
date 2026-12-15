@@ -199,6 +199,10 @@ def _function_tools() -> list[dict[str, object]]:
                 "Set electrification: true to electrify, false to de-electrify; cooldown applies; "
                 "admin-logged."
             )
+        elif action_type == "toggle_camera_light":
+            description = (
+                "Toggle the camera lights on or off."
+            )
         tools.append(
             {
                 "type": "function",
