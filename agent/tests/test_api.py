@@ -7,7 +7,15 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import BodySizeLimitMiddleware, app, create_service
-from app.protocol import MAX_EVENTS, MAX_PAYLOAD_BYTES, Event, SayRadio, StateLaws, TickRequest
+from app.protocol import (
+    MAX_EVENTS,
+    MAX_PAYLOAD_BYTES,
+    Event,
+    SayRadio,
+    StateLaws,
+    TickRequest,
+    ToggleCameraLight,
+)
 from app.provider import ProviderError
 from app.service import AgentService, SessionStore
 
@@ -47,6 +55,22 @@ def test_health_is_public(client):
     response = client[0].get("/health")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+def test_toggle_camera_light_action(client, monkeypatch):
+    test_client, _ = client
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+
+    class ActionProvider(FakeProvider):
+        async def generate(self, messages):
+            return [ToggleCameraLight(type="toggle_camera_light")]
+
+    monkeypatch.setattr("app.main.create_service", lambda: AgentService(ActionProvider()))
+    app.state.sessions = SessionStore()
+    response = test_client.post("/tick", json=TICK, headers=headers)
+
+    assert response.status_code == 200
+    assert response.json()["actions"] == [{"type": "toggle_camera_light"}]
 
 
 def test_body_limit_middleware_uses_starlette_constructor_convention():

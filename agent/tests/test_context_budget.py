@@ -156,18 +156,19 @@ def test_budgeted_concurrency_and_reset_isolate_rounds():
 
 
 def test_budget_configuration_validates_and_applies_to_fallback(monkeypatch):
-    monkeypatch.setenv("LLM_CONTEXT_TOKENS", "20000")
+    # The serialized tool definitions are part of the request estimate as well.
+    monkeypatch.setenv("LLM_CONTEXT_TOKENS", "25000")
     monkeypatch.setenv("LLM_OUTPUT_TOKENS", "2000")
     monkeypatch.setenv("LLM_MODEL", "primary")
     monkeypatch.setenv("LLM_FALLBACK_MODEL", "fallback")
     monkeypatch.setenv("LLM_BASE_URL", "http://localhost/v1")
     provider = OpenAICompatibleProvider.from_environment()
-    assert (provider.budget.context_tokens, provider.budget.output_tokens) == (20000, 2000)
+    assert (provider.budget.context_tokens, provider.budget.output_tokens) == (25000, 2000)
     messages = [{"role": "system", "content": "laws"}, {"role": "user", "content": "x" * 10000}]
     assert provider.request_fits(messages)
     provider.budget.context_tokens = 5000
     assert not provider.request_fits(messages)
-    monkeypatch.setenv("LLM_OUTPUT_TOKENS", "20000")
+    monkeypatch.setenv("LLM_OUTPUT_TOKENS", "25000")
     with pytest.raises(ProviderConfigurationError):
         OpenAICompatibleProvider.from_environment()
 
