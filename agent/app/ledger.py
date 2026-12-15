@@ -210,6 +210,7 @@ class ResponseLedger:
         if state_laws_authorized:
             self.last_state_laws = None
         kept = []
+        radio_channels: set[str] = set()
         for action in actions:
             if action.type == "state_laws" and not state_laws_authorized:
                 logger.warning("Suppressed unsolicited state_laws action")
@@ -225,6 +226,12 @@ class ResponseLedger:
             ):
                 logger.warning("Suppressed duplicate state_laws action")
                 diagnostics.summary("state_laws.suppressed", result="duplicate")
+                continue
+            if action.type == "say_radio" and action.channel in radio_channels:
+                logger.warning("Suppressed additional radio reply in channel=%s", action.channel)
+                diagnostics.summary(
+                    "communication.suppressed", result="multiple_radio_replies", channel=action.channel
+                )
                 continue
             matches = [
                 dispatch
@@ -252,6 +259,8 @@ class ResponseLedger:
                 diagnostics.emit("communication.suppressed", text_sha256=digest)
             else:
                 kept.append(action)
+                if action.type == "say_radio":
+                    radio_channels.add(action.channel)
         return kept
 
     def record(

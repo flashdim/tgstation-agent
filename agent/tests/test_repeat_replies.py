@@ -1017,6 +1017,24 @@ def test_state_laws_duplicate_in_one_response_is_suppressed():
     assert [action.type for action in asyncio.run(run()).actions] == ["state_laws", "say_radio"]
 
 
+def test_multiple_radio_replies_on_one_channel_are_reduced_to_one_per_tick():
+    second_reply = {**REPLY, "message": "And another reply on Common."}
+
+    async def run():
+        provider = ScriptedProvider(((REPLY, second_reply),))
+        return await AgentService(provider).process_tick(
+            _tick(1, {"events": [{
+                "type": "radio", "time": 1, "source": "Crew", "channel": "Common", "text": "Hello?"
+            }]}),
+            SessionStore(),
+        )
+
+    response = asyncio.run(run())
+    assert [action.message for action in response.actions if action.type == "say_radio"] == [
+        REPLY["message"]
+    ]
+
+
 @pytest.mark.parametrize(
     "results",
     [
