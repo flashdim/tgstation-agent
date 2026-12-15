@@ -486,7 +486,7 @@ class ToggleCameraLight(_Model):
     type: Literal["toggle_camera_light"]
 
 
-class Action = Annotated[
+Action = Annotated[
     SayRadio
     | AiAnnouncement
     | StateLaws
