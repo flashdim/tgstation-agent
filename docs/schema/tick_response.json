@@ -267,6 +267,21 @@
       "title": "ToggleDoorOpen",
       "type": "object"
     },
+    "ToggleSensors": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "toggle_sensors",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ToggleSensors",
+      "type": "object"
+    },
     "TrackMob": {
       "additionalProperties": false,
       "properties": {
@@ -310,6 +325,7 @@
             "toggle_camera_light": "#/$defs/ToggleCameraLight",
             "toggle_door_bolt": "#/$defs/ToggleDoorBolt",
             "toggle_door_open": "#/$defs/ToggleDoorOpen",
+            "toggle_sensors": "#/$defs/ToggleSensors",
             "track_mob": "#/$defs/TrackMob"
           },
           "propertyName": "type"
@@ -356,6 +372,9 @@
           },
           {
             "$ref": "#/$defs/ToggleCameraLight"
+          },
+          {
+            "$ref": "#/$defs/ToggleSensors"
           }
         ]
       },
