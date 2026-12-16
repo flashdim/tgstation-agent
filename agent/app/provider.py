@@ -203,6 +203,11 @@ def _function_tools() -> list[dict[str, object]]:
             description = (
                 "Toggle the camera lights on or off."
             )
+        elif action_type == "toggle_sensors":
+            description = (
+                "Toggle the sensor augmentation overlay on or off; it adds the silicon HUDs "
+                "(medical, security, diagnostic, and bot-path sensors) to the current view."
+            )
         tools.append(
             {
                 "type": "function",

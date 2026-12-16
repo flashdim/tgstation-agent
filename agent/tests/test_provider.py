@@ -102,6 +102,23 @@ def test_toggle_camera_light_tool_is_shared_by_providers():
     assert set(live["parameters"]["properties"]) == {"type"}
 
 
+def test_toggle_sensors_tool_is_shared_by_providers():
+    function = next(
+        tool["function"]
+        for tool in _function_tools()
+        if tool["function"]["name"] == "toggle_sensors"
+    )
+    live = next(
+        tool for tool in _live_function_declarations() if tool["name"] == "toggle_sensors"
+    )
+
+    assert "sensor augmentation overlay" in function["description"]
+    assert "silicon HUDs" in function["description"]
+    assert live["description"] == function["description"]
+    assert set(function["parameters"]["properties"]) == {"type"}
+    assert set(live["parameters"]["properties"]) == {"type"}
+
+
 def test_other_action_tools_have_specific_guidance_shared_by_providers():
     tools = {tool["function"]["name"]: tool["function"] for tool in _function_tools()}
     live = {tool["name"]: tool for tool in _live_function_declarations()}

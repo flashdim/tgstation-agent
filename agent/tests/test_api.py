@@ -15,6 +15,7 @@ from app.protocol import (
     StateLaws,
     TickRequest,
     ToggleCameraLight,
+    ToggleSensors,
 )
 from app.provider import ProviderError
 from app.service import AgentService, SessionStore
@@ -71,6 +72,22 @@ def test_toggle_camera_light_action(client, monkeypatch):
 
     assert response.status_code == 200
     assert response.json()["actions"] == [{"type": "toggle_camera_light"}]
+
+
+def test_toggle_sensors_action(client, monkeypatch):
+    test_client, _ = client
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+
+    class ActionProvider(FakeProvider):
+        async def generate(self, messages):
+            return [ToggleSensors(type="toggle_sensors")]
+
+    monkeypatch.setattr("app.main.create_service", lambda: AgentService(ActionProvider()))
+    app.state.sessions = SessionStore()
+    response = test_client.post("/tick", json=TICK, headers=headers)
+
+    assert response.status_code == 200
+    assert response.json()["actions"] == [{"type": "toggle_sensors"}]
 
 
 def test_body_limit_middleware_uses_starlette_constructor_convention():

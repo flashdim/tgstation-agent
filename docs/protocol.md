@@ -102,6 +102,9 @@ this file, the schemas, and the matching DM issues.
 - `toggle_camera_light` is an additive v1 action with no arguments. Deploy TG dispatcher support
   before the agent emits it; older dispatchers drop it as `unknown_type`. Roll back the agent before
   removing TG support.
+- `toggle_sensors` is an additive v1 action with no arguments. Deploy TG dispatcher support
+  (flashdim/tgstation#168) before the agent emits it; older dispatchers drop it as `unknown_type`.
+  Roll back the agent before removing TG support.
 - `examine` is an additive v1 action, and `action_results[].examine_text` is an additive optional
   result field. Deploy TG support for the action and result before the agent emits `examine`; older
   agents reject ticks containing `examine_text`, so stop sending it before rolling the agent back.
@@ -420,6 +423,7 @@ each one independently; a failed action does not stop later ones.
 | `toggle_door_bolt` | `door_ref` | cooldown, admin-logged |
 | `set_door_electrified` | `door_ref`, `state` (bool) | cooldown, admin-logged |
 | `toggle_camera_light` | none | toggle the AI's camera lights |
+| `toggle_sensors` | none | toggle the AI's sensor augmentation HUD overlay |
 
 DM allowlists these types; anything else is dropped and reported as `unknown_type`.
 For `state_laws`, TG must validate the AI and applicable communication restrictions and invoke

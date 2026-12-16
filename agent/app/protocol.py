@@ -486,6 +486,10 @@ class ToggleCameraLight(_Model):
     type: Literal["toggle_camera_light"]
 
 
+class ToggleSensors(_Model):
+    type: Literal["toggle_sensors"]
+
+
 Action = Annotated[
     SayRadio
     | AiAnnouncement
@@ -500,7 +504,8 @@ Action = Annotated[
     | ToggleDoorOpen
     | ToggleDoorBolt
     | SetDoorElectrified
-    | ToggleCameraLight,
+    | ToggleCameraLight
+    | ToggleSensors,
     Field(discriminator="type"),
 ]
 
