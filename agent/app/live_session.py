@@ -1,5 +1,7 @@
 """Round-local Live conversations; SDK contexts are owned by one dedicated task."""
 
+from __future__ import annotations
+
 import asyncio
 import json
 import time
