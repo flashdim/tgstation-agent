@@ -487,6 +487,167 @@ def test_action_result_schema_lists_only_documented_reasons():
     ]
 
 
+class TestEntitySensorOverlayFields:
+    """Tests for optional sensor overlay fields on Entity (issue #194)."""
+
+    def _make_request_with_entity(self, entity_data: dict) -> TickRequest:
+        req = {**REQ}
+        req["snapshot"] = {"entities": [entity_data], "truncated": False}
+        return TickRequest.model_validate(req)
+
+    def test_crew_entity_accepts_sensor_fields(self):
+        entity = {
+            "ref": "[0x1234]",
+            "kind": "crew",
+            "name": "John Doe",
+            "job": "Medical Doctor",
+            "x": 50,
+            "y": 60,
+            "state": ["stable"],
+            "health": 100.0,
+            "life_status": "stable",
+            "sensors_on": True,
+        }
+        result = self._make_request_with_entity(entity)
+        assert result.snapshot.entities[0].health == 100.0
+        assert result.snapshot.entities[0].life_status == "stable"
+        assert result.snapshot.entities[0].sensors_on is True
+
+    def test_crew_entity_without_sensor_fields_is_valid(self):
+        entity = {
+            "ref": "[0x5678]",
+            "kind": "crew",
+            "name": "Jane Doe",
+            "x": 10,
+            "y": 20,
+            "state": [],
+        }
+        result = self._make_request_with_entity(entity)
+        assert result.snapshot.entities[0].health is None
+        assert result.snapshot.entities[0].life_status is None
+        assert result.snapshot.entities[0].sensors_on is None
+
+    def test_health_accepts_zero_and_hundred(self):
+        for health in (0.0, 100.0, 50.5):
+            entity = {
+                "ref": "[0x1]",
+                "kind": "crew",
+                "name": "Test",
+                "x": 1,
+                "y": 1,
+                "state": [],
+                "health": health,
+            }
+            result = self._make_request_with_entity(entity)
+            assert result.snapshot.entities[0].health == health
+
+    def test_health_rejects_out_of_range(self):
+        for health in (-0.1, 100.1, -1, 200):
+            entity = {
+                "ref": "[0x1]",
+                "kind": "crew",
+                "name": "Test",
+                "x": 1,
+                "y": 1,
+                "state": [],
+                "health": health,
+            }
+            with pytest.raises(ValidationError):
+                self._make_request_with_entity(entity)
+
+    @pytest.mark.parametrize(
+        "status",
+        ["stable", "soft_crit", "hard_crit", "dead"],
+    )
+    def test_life_status_accepts_all_valid_values(self, status: str):
+        entity = {
+            "ref": "[0x1]",
+            "kind": "crew",
+            "name": "Test",
+            "x": 1,
+            "y": 1,
+            "state": [],
+            "life_status": status,
+        }
+        result = self._make_request_with_entity(entity)
+        assert result.snapshot.entities[0].life_status == status
+
+    def test_life_status_rejects_invalid_values(self):
+        for status in ("alive", "dying", "critical", ""):
+            entity = {
+                "ref": "[0x1]",
+                "kind": "crew",
+                "name": "Test",
+                "x": 1,
+                "y": 1,
+                "state": [],
+                "life_status": status,
+            }
+            with pytest.raises(ValidationError):
+                self._make_request_with_entity(entity)
+
+    def test_sensors_on_accepts_true_and_false(self):
+        for sensors in (True, False):
+            entity = {
+                "ref": "[0x1]",
+                "kind": "crew",
+                "name": "Test",
+                "x": 1,
+                "y": 1,
+                "state": [],
+                "sensors_on": sensors,
+            }
+            result = self._make_request_with_entity(entity)
+            assert result.snapshot.entities[0].sensors_on == sensors
+
+    def test_airlock_entity_omits_sensor_fields(self):
+        entity = {
+            "ref": "[0x999]",
+            "kind": "airlock",
+            "name": "Vault Door",
+            "x": 121,
+            "y": 130,
+            "state": ["closed", "bolted"],
+        }
+        result = self._make_request_with_entity(entity)
+        assert result.snapshot.entities[0].health is None
+        assert result.snapshot.entities[0].life_status is None
+        assert result.snapshot.entities[0].sensors_on is None
+
+    def test_model_dump_includes_null_sensor_fields(self):
+        entity = {
+            "ref": "[0x1]",
+            "kind": "crew",
+            "name": "Test",
+            "x": 1,
+            "y": 1,
+            "state": [],
+        }
+        result = self._make_request_with_entity(entity)
+        dumped = result.snapshot.entities[0].model_dump(mode="json")
+        assert dumped["health"] is None
+        assert dumped["life_status"] is None
+        assert dumped["sensors_on"] is None
+
+    def test_model_dump_includes_non_null_sensor_fields(self):
+        entity = {
+            "ref": "[0x1]",
+            "kind": "crew",
+            "name": "Test",
+            "x": 1,
+            "y": 1,
+            "state": [],
+            "health": 75.0,
+            "life_status": "soft_crit",
+            "sensors_on": True,
+        }
+        result = self._make_request_with_entity(entity)
+        dumped = result.snapshot.entities[0].model_dump(mode="json")
+        assert dumped["health"] == 75.0
+        assert dumped["life_status"] == "soft_crit"
+        assert dumped["sensors_on"] is True
+
+
 def test_committed_schemas_are_current():
     for fname, text in render().items():
         assert (OUT / fname).read_text() == text, "run: python -m app.export_schema"

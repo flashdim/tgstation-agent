@@ -1,5 +1,7 @@
 """Round-local Live conversations; SDK contexts are owned by one dedicated task."""
 
+from __future__ import annotations
+
 import asyncio
 import json
 import time
@@ -29,7 +31,7 @@ if TYPE_CHECKING:
 class GeminiLiveSession:
     """A bounded, in-memory conversation. Never share between rounds."""
 
-    def __init__(self, owner: "GeminiLiveProvider"):
+    def __init__(self, owner: GeminiLiveProvider):
         self.owner = owner
         self.last_usage: dict[str, int] = {}
         self._system: str | None = None

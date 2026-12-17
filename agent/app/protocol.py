@@ -1,5 +1,7 @@
 """DM <-> agent wire protocol, version 1. Keep docs/protocol.md in sync."""
 
+from __future__ import annotations
+
 from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -175,7 +177,7 @@ class Event(_Model):
     alarm_state: Literal["triggered", "cleared"] | None = None
     alarm_type: Literal["Atmosphere", "Fire", "Power", "Camera", "Burglar", "Motion"] | None = None
     area: str | None = Field(default=None, max_length=128)
-    cameras: list["AlertCamera"] | None = Field(default=None, max_length=MAX_ALERT_CAMERAS)
+    cameras: list[AlertCamera] | None = Field(default=None, max_length=MAX_ALERT_CAMERAS)
 
     @model_validator(mode="after")
     def validate_event_fields(self) -> Self:
@@ -235,14 +237,14 @@ class ActionResult(_Model):
     examine_text: ExamineText | None = Field(
         default=None, description="Untrusted text returned by a successful examine action"
     )
-    crew_manifest: "CrewManifestData | None" = Field(
+    crew_manifest: CrewManifestData | None = Field(
         default=None, description="Crew manifest UI data returned by a successful crew_manifest action"
     )
-    crew_monitor: "CrewMonitorData | None" = Field(
+    crew_monitor: CrewMonitorData | None = Field(
         default=None,
         description="Suit-sensor crew monitor data returned by a successful crew_monitor action",
     )
-    alert_list: "AlertListData | None" = Field(
+    alert_list: AlertListData | None = Field(
         default=None,
         description="Current AI alert monitor data returned by a successful alert_list action",
     )
@@ -368,6 +370,21 @@ class Entity(_Model):
     state: list[str] = Field(
         default_factory=list,
         description="e.g. open, closed, bolted, electrified, fire, atmos, power, dead, crit",
+    )
+    health: float | None = Field(
+        default=None,
+        ge=0,
+        le=100,
+        description="Medical HUD health reading (0-100); null when sensors are off or unavailable.",
+    )
+    life_status: Literal["stable", "soft_crit", "hard_crit", "dead"] | None = Field(
+        default=None,
+        description="Medical HUD life status; null when sensors are off or unavailable.",
+    )
+    sensors_on: bool | None = Field(
+        default=None,
+        description="Whether the AI's sensor overlay is currently active. When true, health and "
+                    "life_status may be populated for visible crew members.",
     )
 
 

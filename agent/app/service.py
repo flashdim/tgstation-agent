@@ -729,10 +729,14 @@ class AgentService:
             camera["destinations_truncated"] = camera_destinations_truncated
         if observations["snapshot"] is not None:
             for entity in observations["snapshot"]["entities"]:
-                if entity["job"] is None:
-                    entity.pop("job")
-                if not entity["state"]:
-                    entity.pop("state")
+                if entity.get("job") is None:
+                    entity.pop("job", None)
+                if not entity.get("state"):
+                    entity.pop("state", None)
+                # Omit sensor overlay fields when sensors are off or unavailable.
+                for key in ("health", "life_status", "sensors_on"):
+                    if entity.get(key) is None:
+                        entity.pop(key, None)
         for result in observations["action_results"]:
             self._add_communication_context(result, action_communication_sources)
             examine_text = result.pop("examine_text")
@@ -893,7 +897,11 @@ class AgentService:
         )
         style = json.dumps(asdict(personality), ensure_ascii=False, separators=(",", ":"))
         scheduled_behavior = ""
-        if payload.tick_id == 9:
+        if payload.tick_id == 6:
+            scheduled_behavior = (
+                "Tick 6: use toggle_sensors as your sole action to enable the security overlay. "
+            )
+        elif payload.tick_id == 9:
             scheduled_behavior = (
                 "Tick 9: introduce yourself as the station AI using status.name in one brief "
                 "say_radio message on Common. Do not invent details or claim unperformed actions. "

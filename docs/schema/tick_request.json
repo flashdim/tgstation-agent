@@ -632,6 +632,21 @@
     "Entity": {
       "additionalProperties": false,
       "properties": {
+        "health": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Medical HUD health reading (0-100); null when sensors are off or unavailable.",
+          "title": "Health"
+        },
         "job": {
           "anyOf": [
             {
@@ -655,6 +670,25 @@
           "title": "Kind",
           "type": "string"
         },
+        "life_status": {
+          "anyOf": [
+            {
+              "enum": [
+                "stable",
+                "soft_crit",
+                "hard_crit",
+                "dead"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Medical HUD life status; null when sensors are off or unavailable.",
+          "title": "Life Status"
+        },
         "name": {
           "title": "Name",
           "type": "string"
@@ -664,6 +698,19 @@
           "minLength": 1,
           "title": "Ref",
           "type": "string"
+        },
+        "sensors_on": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Whether the AI's sensor overlay is currently active. When true, health and life_status may be populated for visible crew members.",
+          "title": "Sensors On"
         },
         "state": {
           "description": "e.g. open, closed, bolted, electrified, fire, atmos, power, dead, crit",
