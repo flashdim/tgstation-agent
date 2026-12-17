@@ -1,3 +1,20 @@
+[project]
+name = "tgstation-agent"
+version = "0.0.0"
+requires-python = ">=3.14"
+dependencies = [
+    "fastapi",
+    "google-genai",
+    "openai",
+    "pydantic>=2",
+    "httpx",
+    "uvicorn",
+    "websockets",
+]
+
+[project.optional-dependencies]
+test = ["pytest", "anyio"]
+
 [tool.ruff]
 line-length = 100
 
