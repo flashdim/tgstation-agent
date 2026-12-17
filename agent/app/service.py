@@ -897,7 +897,11 @@ class AgentService:
         )
         style = json.dumps(asdict(personality), ensure_ascii=False, separators=(",", ":"))
         scheduled_behavior = ""
-        if payload.tick_id == 9:
+        if payload.tick_id == 6:
+            scheduled_behavior = (
+                "Tick 6: use toggle_sensors as your sole action to enable the security overlay. "
+            )
+        elif payload.tick_id == 9:
             scheduled_behavior = (
                 "Tick 9: introduce yourself as the station AI using status.name in one brief "
                 "say_radio message on Common. Do not invent details or claim unperformed actions. "
