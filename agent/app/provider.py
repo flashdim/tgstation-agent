@@ -71,7 +71,7 @@ class RequestBudget:
         self.output_tokens = output_tokens
 
     @classmethod
-    def from_environment(cls) -> "RequestBudget":
+    def from_environment(cls) -> RequestBudget:
         return cls(
             _positive_integer_from_environment("LLM_CONTEXT_TOKENS", DEFAULT_CONTEXT_TOKENS),
             _positive_integer_from_environment("LLM_OUTPUT_TOKENS", DEFAULT_OUTPUT_TOKENS),
@@ -391,7 +391,7 @@ class GeminiLiveProvider:
             )
 
     @classmethod
-    def from_environment(cls) -> "GeminiLiveProvider":
+    def from_environment(cls) -> GeminiLiveProvider:
         budget = RequestBudget.from_environment()
         trigger = _positive_integer_from_environment(
             "LLM_LIVE_COMPRESSION_TRIGGER_TOKENS", budget.context_tokens // 2
@@ -410,7 +410,7 @@ class GeminiLiveProvider:
             ),
         )
 
-    def create_session(self) -> "GeminiLiveSession":
+    def create_session(self) -> GeminiLiveSession:
         """Create private, disposable conversation state for one round."""
         from app.live_session import GeminiLiveSession
 
@@ -625,7 +625,7 @@ class OpenAICompatibleProvider:
         )
 
     @classmethod
-    def from_environment(cls) -> "OpenAICompatibleProvider":
+    def from_environment(cls) -> OpenAICompatibleProvider:
         return cls(
             base_url=os.getenv("LLM_BASE_URL", DEFAULT_BASE_URL),
             model=os.getenv("LLM_MODEL", ""),

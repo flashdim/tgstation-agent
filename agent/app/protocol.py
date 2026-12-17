@@ -175,7 +175,7 @@ class Event(_Model):
     alarm_state: Literal["triggered", "cleared"] | None = None
     alarm_type: Literal["Atmosphere", "Fire", "Power", "Camera", "Burglar", "Motion"] | None = None
     area: str | None = Field(default=None, max_length=128)
-    cameras: list["AlertCamera"] | None = Field(default=None, max_length=MAX_ALERT_CAMERAS)
+    cameras: list[AlertCamera] | None = Field(default=None, max_length=MAX_ALERT_CAMERAS)
 
     @model_validator(mode="after")
     def validate_event_fields(self) -> Self:
@@ -235,14 +235,14 @@ class ActionResult(_Model):
     examine_text: ExamineText | None = Field(
         default=None, description="Untrusted text returned by a successful examine action"
     )
-    crew_manifest: "CrewManifestData | None" = Field(
+    crew_manifest: CrewManifestData | None = Field(
         default=None, description="Crew manifest UI data returned by a successful crew_manifest action"
     )
-    crew_monitor: "CrewMonitorData | None" = Field(
+    crew_monitor: CrewMonitorData | None = Field(
         default=None,
         description="Suit-sensor crew monitor data returned by a successful crew_monitor action",
     )
-    alert_list: "AlertListData | None" = Field(
+    alert_list: AlertListData | None = Field(
         default=None,
         description="Current AI alert monitor data returned by a successful alert_list action",
     )

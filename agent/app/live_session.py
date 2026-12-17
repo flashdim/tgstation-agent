@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 class GeminiLiveSession:
     """A bounded, in-memory conversation. Never share between rounds."""
 
-    def __init__(self, owner: "GeminiLiveProvider"):
+    def __init__(self, owner: GeminiLiveProvider):
         self.owner = owner
         self.last_usage: dict[str, int] = {}
         self._system: str | None = None
