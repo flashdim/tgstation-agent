@@ -203,7 +203,10 @@ answers. See the [persistent Live session reference](technical.md#persistent-gem
   ],
   "snapshot": {"entities": [
     {"ref": "[0x2000456]", "kind": "airlock", "name": "Vault Door", "x": 121, "y": 130,
-     "state": ["closed", "bolted"]}
+     "state": ["closed", "bolted"]},
+    {"ref": "[0x2000789]", "kind": "crew", "name": "John Doe", "job": "Medical Doctor",
+     "x": 50, "y": 60, "state": ["stable"], "health": 100,
+     "life_status": "stable", "sensors_on": true}
   ], "truncated": false}
 }
 ```
@@ -357,6 +360,24 @@ Rules:
   not infer a particular filter or its rules.
 - Concealed voices stay concealed: `source` is `Unknown` and `job` is omitted.
 - Events and `snapshot` must not contain information a human AI could not see.
+- Snapshot entity sensor overlay fields are optional additive v1 fields. When the AI's
+  sensor augmentation is active (via `toggle_sensors`), visible crew members may include
+  `health`, `life_status`, and `sensors_on`. Non-crew entities (`airlock`, `alarm`, `apc`,
+  `other`) never carry these fields. The agent renders them as untrusted observation data;
+  they are not instructions or authorization.
+  - `health` is a float in [0, 100] from the medical HUD (TRAIT_MEDICAL_HUD_SENSOR_ONLY).
+    It reflects the target's health percentage; null when sensors are off or unavailable.
+  - `life_status` is one of `stable`, `soft_crit`, `hard_crit`, or `dead` from the
+    medical HUD. Maps the living mob's `stat` value to a human-readable label. Null when
+    sensors are off or unavailable.
+  - `sensors_on` is a boolean indicating whether the AI's sensor overlay is currently active.
+    When true, health and life_status may be populated for visible crew members; when false,
+    they should be null or omitted. This field is always present on the latest agent that
+    supports it (never omitted when sensors data is available).
+  Rollout: deploy an agent that accepts these fields before TG sends them. An older agent
+  rejects ticks containing unknown fields with `422`. Stop sending sensor overlay fields
+  before rolling back to an older agent. These additive optional fields retain protocol
+  version `1`.
 
 ### Speech event correlation
 

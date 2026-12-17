@@ -369,6 +369,21 @@ class Entity(_Model):
         default_factory=list,
         description="e.g. open, closed, bolted, electrified, fire, atmos, power, dead, crit",
     )
+    health: float | None = Field(
+        default=None,
+        ge=0,
+        le=100,
+        description="Medical HUD health reading (0-100); null when sensors are off or unavailable.",
+    )
+    life_status: Literal["stable", "soft_crit", "hard_crit", "dead"] | None = Field(
+        default=None,
+        description="Medical HUD life status; null when sensors are off or unavailable.",
+    )
+    sensors_on: bool | None = Field(
+        default=None,
+        description="Whether the AI's sensor overlay is currently active. When true, health and "
+                    "life_status may be populated for visible crew members.",
+    )
 
 
 class Snapshot(_Model):
