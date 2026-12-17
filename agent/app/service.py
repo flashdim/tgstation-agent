@@ -729,10 +729,14 @@ class AgentService:
             camera["destinations_truncated"] = camera_destinations_truncated
         if observations["snapshot"] is not None:
             for entity in observations["snapshot"]["entities"]:
-                if entity["job"] is None:
-                    entity.pop("job")
-                if not entity["state"]:
-                    entity.pop("state")
+                if entity.get("job") is None:
+                    entity.pop("job", None)
+                if not entity.get("state"):
+                    entity.pop("state", None)
+                # Omit sensor overlay fields when sensors are off or unavailable.
+                for key in ("health", "life_status", "sensors_on"):
+                    if entity.get(key) is None:
+                        entity.pop(key, None)
         for result in observations["action_results"]:
             self._add_communication_context(result, action_communication_sources)
             examine_text = result.pop("examine_text")
