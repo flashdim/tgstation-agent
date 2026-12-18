@@ -18,6 +18,8 @@ from websockets.http11 import Response
 from app.main import app, create_service
 from app.protocol import MAX_ACTIONS, TickRequest
 from app.provider import (
+    DEFAULT_FALLBACK_MODEL,
+    DEFAULT_MODEL,
     GeminiLiveProvider,
     OpenAICompatibleProvider,
     ProviderError,
@@ -107,7 +109,7 @@ def test_live_sends_input_and_returns_validated_actions(monkeypatch, capsys):
     provider = GeminiLiveProvider(api_key="secret")
     actions = asyncio.run(provider.generate(MESSAGES))
     assert actions[0].model_dump() == ARGS
-    assert connects[0]["model"] == "gemini-4-live"
+    assert connects[0]["model"] == DEFAULT_MODEL
     assert connects[0]["config"]["system_instruction"] == "Authoritative laws"
     assert connects[0]["config"]["output_audio_transcription"] == {}
     assert connects[0]["config"]["max_output_tokens"] == provider.budget.output_tokens
@@ -222,7 +224,7 @@ def test_fallback_only_for_explicit_429(monkeypatch, error):
     session = FakeSession([tool_response(call())])
     connects, clients = install_client(monkeypatch, [error, session])
     assert asyncio.run(GeminiLiveProvider(api_key="secret").generate(MESSAGES))[0].type == "say_radio"
-    assert [item["model"] for item in connects] == ["gemini-4-live", "gemini-3.8-live"]
+    assert [item["model"] for item in connects] == [DEFAULT_MODEL, DEFAULT_FALLBACK_MODEL]
     assert all(client.closed for client in clients)
 
 
@@ -276,7 +278,7 @@ def test_fallback_uses_remaining_timeout(monkeypatch):
         monkeypatch.setattr(provider, "_complete", complete)
         with pytest.raises(ProviderError, match="timed out"):
             await provider.generate(MESSAGES)
-        assert attempts == ["gemini-4-live", "gemini-3.8-live"]
+        assert attempts == [DEFAULT_MODEL, DEFAULT_FALLBACK_MODEL]
         assert cancelled.is_set()
 
     asyncio.run(exercise())
@@ -317,8 +319,8 @@ def test_timeout_shared_with_fallback_and_cancellation_closes_client(monkeypatch
 def test_tick_selection_reuses_session_and_keeps_observations_outside_system(monkeypatch):
     monkeypatch.setenv("AGENT_TOKEN", "test-token")
     monkeypatch.setenv("LLM_API_KEY", "secret")
+    monkeypatch.setenv("LLM_MODEL", "gemini-4-live")
     monkeypatch.delenv("LLM_BASE_URL", raising=False)
-    monkeypatch.delenv("LLM_MODEL", raising=False)
     monkeypatch.delenv("LLM_FALLBACK_MODEL", raising=False)
     class PersistentToolSession(FakeSession):
         def __init__(self):

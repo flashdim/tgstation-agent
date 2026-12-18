@@ -11,6 +11,7 @@ from pydantic import TypeAdapter
 
 from app.protocol import Action
 from app.provider import (
+    DEFAULT_MODEL,
     GeminiLiveProvider,
     OpenAICompatibleProvider,
     ProviderConfigurationError,
@@ -326,6 +327,13 @@ def test_provider_errors_do_not_include_upstream_text():
     assert raised.value.__suppress_context__
 
 
+def test_openai_defaults_use_the_default_model_without_an_explicit_override(monkeypatch):
+    monkeypatch.setenv("LLM_API_KEY", "test-cloud-key")
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    provider = OpenAICompatibleProvider.from_environment()
+    assert provider.model == DEFAULT_MODEL
+
+
 def test_cloud_defaults_require_api_key_but_custom_local_endpoint_does_not(monkeypatch):
     for name in ("LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY", "LLM_TIMEOUT_SECONDS"):
         monkeypatch.delenv(name, raising=False)
@@ -333,10 +341,39 @@ def test_cloud_defaults_require_api_key_but_custom_local_endpoint_does_not(monke
         GeminiLiveProvider.from_environment()
     monkeypatch.setenv("LLM_API_KEY", "test-cloud-key")
     cloud = GeminiLiveProvider.from_environment()
-    assert cloud.model == "gemini-4-live"
+    assert cloud.model == DEFAULT_MODEL
     assert cloud.fallback_model == "gemini-3.8-live"
     monkeypatch.setenv("LLM_BASE_URL", "http://localhost:8080/v1")
     monkeypatch.setenv("LLM_MODEL", "local")
     monkeypatch.delenv("LLM_API_KEY")
     local = OpenAICompatibleProvider.from_environment()
     assert local.model == "local"
+
+
+@pytest.mark.parametrize("model", ["gemini-4-live", "GEMINI-3.8-LIVE", "some-live-model"])
+def test_live_model_names_select_the_live_provider(monkeypatch, model):
+    from app.main import create_service
+
+    monkeypatch.setenv("LLM_API_KEY", "test-cloud-key")
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    monkeypatch.setenv("LLM_MODEL", model)
+    create_service.cache_clear()
+    try:
+        assert isinstance(create_service().provider, GeminiLiveProvider)
+    finally:
+        create_service.cache_clear()
+
+
+def test_non_live_model_names_use_openai_chat_completions(monkeypatch):
+    from app.main import create_service
+
+    monkeypatch.setenv("LLM_API_KEY", "test-cloud-key")
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    monkeypatch.setenv("LLM_MODEL", "gemini-3.5-flash-lite")
+    create_service.cache_clear()
+    try:
+        provider = create_service().provider
+        assert isinstance(provider, OpenAICompatibleProvider)
+        assert not isinstance(provider, GeminiLiveProvider)
+    finally:
+        create_service.cache_clear()

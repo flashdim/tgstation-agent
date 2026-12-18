@@ -164,8 +164,10 @@ tracked in #67, and long-round replay/benchmarks in #65/#64.
 References: [Live session management](https://ai.google.dev/gemini-api/docs/live-api/session-management),
 [Live best practices](https://ai.google.dev/gemini-api/docs/live-api/best-practices).
 
-Gemini Live is a separate WebSocket API, not an OpenAI chat-completions transport. The default
-Gemini URL (with or without its trailing slash) is a provider selector for Live. Ollama, vLLM,
+Gemini Live is a separate WebSocket API, not an OpenAI chat-completions transport. The provider
+is selected by model name: model names containing `Live` (case-insensitive) use the Live WebSocket
+API, while any other model name uses standard OpenAI chat-completions requests against
+`LLM_BASE_URL` (default `https://generativelanguage.googleapis.com/v1beta/openai/`). Ollama, vLLM,
 llama.cpp server and compatible hosted APIs can instead be configured with a custom `LLM_BASE_URL`,
 `LLM_MODEL` and `LLM_API_KEY`. Choose a chat model that supports function/tool calling and an
 endpoint reachable from the container. When switching an existing `.env` to a custom endpoint,
@@ -333,13 +335,17 @@ and fails the tool-call comparison: text is not a validated game action.
 `LLM_TIMEOUT_SECONDS` bounds each request and must remain shorter than `LLM_DEADLINE_SECONDS`. Normal unit tests skip the
 comparison unless explicitly enabled.
 
-The **LLM integration probes** workflow also includes a non-blocking `live-comparison` cloud matrix
-entry on matching pull requests and manual runs. It requires the `GEMINI_API_KEY` Actions secret,
-uses 10s/11s budgets, and skips if the secret is unavailable (including fork PRs without access to
-secrets). It probes the Live API directly, not the production Live adapter; chat completions are not compared.
+The **LLM integration probes** workflow also includes non-blocking cloud matrix entries on matching
+pull requests and manual runs. They require the `GEMINI_API_KEY` Actions secret and skip if the secret
+is unavailable (including fork PRs without access to secrets). The `openai-default` entry probes the
+default `gemini-3.5-flash-lite` model through standard chat completions; `live-4` and
+`live-fallback-model` probe each Live model name through the production Live websocket transport
+(9s/10s budgets); `live-comparison` probes the Live API directly, not the production adapter
+(10s/11s), and does not compare chat completions.
 Check each entry's step result and job summary for success, failure, or skip;
 the overall workflow may succeed even if a cloud probe fails. Each production Live model probe sends
-up to six requests; the comparison sends up to six more. These can consume provider quota.
+up to six requests and the chat-completions probe up to three; the comparison sends up to six more.
+These can consume provider quota.
 
 It does not measure cost, sustained load, long history, DM/game behavior, or production reliability.
 Compare repeated outcomes and latency, not one successful action.
@@ -424,7 +430,7 @@ round IDs, so this is not a long-round test.
 ```bash
 cd agent
 # With dependencies installed, export LLM_BASE_URL, LLM_MODEL and LLM_API_KEY as needed.
-# Set gemini-live for the default Gemini URL, or openai for a custom endpoint.
+# Set gemini-live for a Live model name, or openai for a non-Live model.
 # The endpoint must be reachable from this shell; Compose service DNS works only inside its network.
 TGAGENT_LIVE_LLM=1 TGAGENT_PROBE_PROVIDER=gemini-live pytest -q -s --log-cli-level=WARNING tests/test_live_llm.py
 ```
@@ -432,9 +438,10 @@ TGAGENT_LIVE_LLM=1 TGAGENT_PROBE_PROVIDER=gemini-live pytest -q -s --log-cli-lev
 The tests do not load `.env` automatically. With no timeout overrides they use production 9s/10s
 budgets; slower isolated CPU runs must explicitly export their longer values.
 The **LLM integration probes** workflow validates cloud/CPU/GPU Compose configurations, downloads and
-cache failures. It starts CPU models through the actual Compose profile and separately probes each
-requested Gemini Live model through the production `/tick` provider under 9s/10s budgets, including
-a second tick in the same round. Each cloud model is tested with fallback disabled, so a fallback
+cache failures. It starts CPU models through the actual Compose profile and separately probes the
+default chat-completions model and each requested Gemini Live model through the production `/tick`
+provider under 9s/10s budgets; Live probes include a second tick in the same round. Each cloud model
+is tested with fallback disabled, so a fallback
 cannot mask primary failure; fallback selection is covered by mocked tests. Cloud CI needs the
 `GEMINI_API_KEY` repository secret and
 reports skips when absent. Network/model probes are non-blocking experiments;
