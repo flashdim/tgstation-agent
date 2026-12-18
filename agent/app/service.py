@@ -17,11 +17,13 @@ from app.protocol import (
     MAX_EVENTS,
     MAX_EXAMINE_TEXT,
     MAX_PAYLOAD_BYTES,
+    MAX_PHOTO_SUMMARY,
     ActionResult,
     Camera,
     CameraDestination,
     Event,
     Examine,
+    TakePicture,
     TickRequest,
     TickResponse,
 )
@@ -40,6 +42,7 @@ MAX_ROUND_SESSIONS = 64
 GENERATION_DEADLINE_SECONDS = 10.0
 CREW_EVENT_TYPES = {"radio": "crew_radio", "speech": "crew_speech", "pda": "crew_pda"}
 MAX_EXAMINE_PROMPT_TEXT = MAX_EXAMINE_TEXT // 2
+MAX_PHOTO_SUMMARY_PROMPT_TEXT = MAX_PHOTO_SUMMARY // 2
 
 
 class TickConflictError(Exception):
@@ -447,7 +450,8 @@ class AgentService:
                 actions = [
                     action
                     for action in actions
-                    if not isinstance(action, Examine) or action.target_ref in snapshot_refs
+                    if not isinstance(action, (Examine, TakePicture))
+                    or action.target_ref in snapshot_refs
                 ]
                 if any(action.type == "jump_to_camera" for action in actions):
                     destinations = {
@@ -777,6 +781,11 @@ class AgentService:
                 result["examine_text"] = examine_text[:MAX_EXAMINE_PROMPT_TEXT]
                 if len(examine_text) > MAX_EXAMINE_PROMPT_TEXT:
                     result["examine_text"] += "[truncated]"
+            photo_summary = result.pop("photo_summary")
+            if photo_summary is not None:
+                result["photo_summary"] = photo_summary[:MAX_PHOTO_SUMMARY_PROMPT_TEXT]
+                if len(photo_summary) > MAX_PHOTO_SUMMARY_PROMPT_TEXT:
+                    result["photo_summary"] += "[truncated]"
             crew_manifest = result.pop("crew_manifest")
             if crew_manifest is not None:
                 result["crew_manifest"] = crew_manifest

@@ -208,6 +208,29 @@
       "title": "StateLaws",
       "type": "object"
     },
+    "TakePicture": {
+      "additionalProperties": false,
+      "properties": {
+        "target_ref": {
+          "description": "Entity ref from the latest snapshot.entities",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Target Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "take_picture",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "target_ref"
+      ],
+      "title": "TakePicture",
+      "type": "object"
+    },
     "ToggleCameraLight": {
       "additionalProperties": false,
       "properties": {
@@ -322,6 +345,7 @@
             "say_radio": "#/$defs/SayRadio",
             "set_door_electrified": "#/$defs/SetDoorElectrified",
             "state_laws": "#/$defs/StateLaws",
+            "take_picture": "#/$defs/TakePicture",
             "toggle_camera_light": "#/$defs/ToggleCameraLight",
             "toggle_door_bolt": "#/$defs/ToggleDoorBolt",
             "toggle_door_open": "#/$defs/ToggleDoorOpen",
@@ -360,6 +384,9 @@
           },
           {
             "$ref": "#/$defs/Examine"
+          },
+          {
+            "$ref": "#/$defs/TakePicture"
           },
           {
             "$ref": "#/$defs/ToggleDoorOpen"

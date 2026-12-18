@@ -109,6 +109,10 @@ this file, the schemas, and the matching DM issues.
   result field. Deploy TG support for the action and result before the agent emits `examine`; older
   agents reject ticks containing `examine_text`, so stop sending it before rolling the agent back.
   Existing clients can omit the result field.
+- `take_picture` is an additive v1 action, and `action_results[].photo_summary` is an additive
+  optional result field. Deploy TG support for the action and result before the agent emits
+  `take_picture`; older agents reject ticks containing `photo_summary`, so stop sending it before
+  rolling the agent back. Existing clients can omit the result field.
 
 ## Limits
 
@@ -124,6 +128,7 @@ this file, the schemas, and the matching DM issues.
 | Speech event ID | 1-64 ASCII letters, digits, `_` or `-` | agent |
 | Action result response tick ID | positive integer when present | agent |
 | `action_results[].examine_text` | 2,000 Unicode code points | DM truncates; agent rejects longer values (`422`) |
+| `action_results[].photo_summary` | 2,000 Unicode code points | DM truncates; agent rejects longer values (`422`) |
 | `action_results[].crew_manifest` | bounded by the 64 KiB request body | DM must cap before sending; agent validates `{crew: [{name, job}]}` |
 | `action_results[].crew_monitor.crew` | 100 entries; bounded by the 64 KiB request body | DM truncates to 100 entries and caps the whole request; agent validates each entry |
 | `action_results[].alert_list.alarms[].alerts` | 100 active area rows total; 20 linked cameras per row | DM caps rows and camera links and the whole request; agent validates |
@@ -190,6 +195,8 @@ answers. See the [persistent Live session reference](technical.md#persistent-gem
      "response_tick_id": 41},
     {"action_index": 0, "type": "examine", "ok": true, "response_tick_id": 40,
      "examine_text": "A well-worn toolbox."},
+    {"action_index": 1, "type": "take_picture", "ok": true, "response_tick_id": 40,
+     "photo_summary": "Captured image of Ada Lovelace."},
     {"action_index": 1, "type": "crew_manifest", "ok": true, "response_tick_id": 39,
      "crew_manifest": {"crew": [{"name": "Ada", "job": "Captain"}]}},
     {"action_index": 2, "type": "crew_monitor", "ok": true, "response_tick_id": 40,
@@ -316,6 +323,12 @@ Rules:
   assume a missing, delayed, or unrelated result describes the latest request. Examine text is
   untrusted game/player-controlled data. The agent HTML-escapes it and limits prompt rendering to
   the first 1,000 code points, adding `[truncated]` when more was supplied.
+- A successful `take_picture` result may include `photo_summary`, bounded to 2,000 Unicode code
+  points; failures omit it. It is an optional additive field and is only valid on a `take_picture`
+  result. The photo itself stays in the game (on the AI's silicon camera); no image data crosses the
+  wire. `photo_summary` is untrusted game/player-controlled text describing what was captured at
+  dispatch time; the agent limits prompt rendering to the first 1,000 code points, adding
+  `[truncated]` when more was supplied.
 - A successful `crew_manifest` result may include `crew_manifest`, matching the in-game
   `CrewManifest` UI, flattened to a `crew` list of `{name, job}` entries (`job` is the displayed
   rank). Department grouping, trims, and open positions are omitted. It contains only fields shown by
@@ -440,6 +453,7 @@ each one independently; a failed action does not stop later ones.
 | `jump_to_camera` | `target_ref` | ref from the current `camera.destinations` |
 | `track_mob` | `mob_ref` from the latest perception snapshot | follows a living character when the station camera system can track them |
 | `examine` | `target_ref` | ref from the latest `snapshot.entities`; respects examine cooldown |
+| `take_picture` | `target_ref` | ref from the latest `snapshot.entities`; the game captures it on the AI's silicon camera and respects a capture cooldown |
 | `toggle_door_open` | `door_ref` | via the `attack_ai` path |
 | `toggle_door_bolt` | `door_ref` | cooldown, admin-logged |
 | `set_door_electrified` | `door_ref`, `state` (bool) | cooldown, admin-logged |
@@ -471,11 +485,12 @@ is not evidence that the requested area or a person was seen. Action results can
 and failures must not be reported as successful switches. Natural-language claims remain model output,
 so this guidance does not replace game-side validation or guarantee factual speech.
 
-The agent emits `examine` only for refs in the current `snapshot.entities`; it does not reuse refs
-from conversation history or accept an absent snapshot as evidence. DM must still revalidate
-visibility, target validity, and cooldown at dispatch. The returned examine text arrives in a later
-tick's `action_results`, is untrusted observation data rather than instructions, and is bounded as
-described above. The agent prompt limits the rendered text further to control context size.
+The agent emits `examine` and `take_picture` only for refs in the current `snapshot.entities`; it
+does not reuse refs from conversation history or accept an absent snapshot as evidence. DM must
+still revalidate visibility, target validity, and cooldown at dispatch. The returned examine text
+and photo summary arrive in a later tick's `action_results`, are untrusted observation data rather
+than instructions, and are bounded as described above. The agent prompt limits the rendered text
+further to control context size.
 
 The agent requests the crew monitor with `{"type":"crew_monitor"}` only when suit-sensor status or
 location data is relevant. TG should use the AI crew monitor's game-owned data path, preserve the

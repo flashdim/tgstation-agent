@@ -28,6 +28,28 @@
         {
           "if": {
             "properties": {
+              "photo_summary": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "photo_summary"
+            ]
+          },
+          "then": {
+            "properties": {
+              "ok": {
+                "const": true
+              },
+              "type": {
+                "const": "take_picture"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
               "alert_list": {
                 "type": "object"
               }
@@ -128,6 +150,20 @@
         "ok": {
           "title": "Ok",
           "type": "boolean"
+        },
+        "photo_summary": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Bounded text summary of a successful take_picture capture",
+          "title": "Photo Summary"
         },
         "reason": {
           "anyOf": [

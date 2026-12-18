@@ -760,6 +760,7 @@ def test_action_results_survive_provider_failure_until_a_successful_generation()
                 "type": "crew_manifest",
                 "ok": True,
                 "examine_text": None,
+                "photo_summary": None,
                 "response_tick_id": 1,
                 "reason": None,
                 "crew_manifest": manifest,
