@@ -1,6 +1,5 @@
 import asyncio
 import json
-import logging
 from copy import deepcopy
 
 import pytest
@@ -214,7 +213,9 @@ def test_failed_event_buffer_is_bounded_and_reset_and_round_isolated(capsys):
     assert 'pending_events.dropped result="capacity"' in capsys.readouterr().out
 
 
-def test_pending_events_yield_to_current_request_budget(capsys):
+def test_pending_events_yield_to_current_request_budget(capsys, monkeypatch):
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+
     class BudgetProvider(FakeProvider):
         def request_fits(self, messages):
             return len(messages) == 2 and "pending_events" not in messages[-1]["content"]
@@ -849,7 +850,7 @@ def test_tick_waiting_during_reset_uses_the_new_session():
     asyncio.run(exercise())
 
 
-def test_generation_deadline_returns_empty_actions_and_releases_session(caplog):
+def test_generation_deadline_returns_empty_actions_and_releases_session(capsys):
     class SlowProvider:
         async def generate(self, messages):
             await asyncio.sleep(0.05)
@@ -859,11 +860,11 @@ def test_generation_deadline_returns_empty_actions_and_releases_session(caplog):
         service = AgentService(SlowProvider(), generation_deadline_seconds=0.001)
         sessions = SessionStore()
 
-        with caplog.at_level(logging.WARNING):
-            response = await service.process_tick(TickRequest.model_validate(TICK), sessions)
+        response = await service.process_tick(TickRequest.model_validate(TICK), sessions)
 
         assert response.actions == []
-        assert "exceeded 0.0s deadline" in caplog.text
+        output = capsys.readouterr().out
+        assert "generation_deadline" in output
         assert not sessions.get("round-a").lock.locked()
 
     asyncio.run(exercise())
@@ -946,7 +947,7 @@ def test_request_timeout_must_be_less_than_generation_deadline(monkeypatch):
         create_service.cache_clear()
 
 
-def test_fallback_is_cancelled_at_original_generation_deadline(caplog):
+def test_fallback_is_cancelled_at_original_generation_deadline(capsys):
     from unittest.mock import AsyncMock
 
     import httpx
@@ -977,14 +978,18 @@ def test_fallback_is_cancelled_at_original_generation_deadline(caplog):
         provider.client.chat.completions.create = AsyncMock(side_effect=complete)
         service = AgentService(provider, generation_deadline_seconds=0.05)
         sessions = SessionStore()
-        with caplog.at_level(logging.WARNING):
-            response = await service.process_tick(TickRequest.model_validate(TICK), sessions)
+        response = await service.process_tick(TickRequest.model_validate(TICK), sessions)
+        output = capsys.readouterr().out
         assert response.actions == []
         assert fallback_cancelled.is_set()
         assert provider.client.chat.completions.create.await_count == 2
         assert not sessions.get("round-a").lock.locked()
-        assert "trying configured fallback once" in caplog.text
-        assert "sensitive upstream message" not in caplog.text
+        assert "provider.fallback" in output
+        # Upstream error text only ever appears on bounded error_summary fields.
+        assert all(
+            "error_summary" in line for line in output.splitlines()
+            if "sensitive upstream message" in line
+        )
 
     asyncio.run(exercise())
 

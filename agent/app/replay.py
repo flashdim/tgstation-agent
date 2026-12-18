@@ -326,7 +326,7 @@ def main():
                 parser.error("--base-url is only supported for openai")
             provider = GeminiLiveProvider(api_key=os.getenv("LLM_API_KEY", ""),
                                           model=args.model, fallback_model=None, budget=budget)
-    os.environ["LLM_DIAGNOSTICS"] = "off"
+    os.environ["LOG_LEVEL"] = "ERROR"
     os.environ["LLM_ROUND_SUMMARY"] = "off"
     report = asyncio.run(run_replay(
         scenario, provider, max_ticks=args.max_ticks, mock_live=args.provider == "mock-live"

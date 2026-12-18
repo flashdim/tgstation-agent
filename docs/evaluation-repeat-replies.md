@@ -48,7 +48,7 @@ protects different channels, new requests and observable emergencies, including 
 revert. Announcements and PDA messages are summarized but never guarded. Suppression removes the
 action before indexing and recording the actual response; a warning and `communication.suppressed`
 diagnostic report only a SHA-256 text hash, not the suppressed text. Hashes are not secret and can be
-guessed for predictable text. Diagnostics can be disabled independently with `LLM_DIAGNOSTICS`.
+guessed for predictable text. Application logging can be restricted independently with `LOG_LEVEL`.
 
 The service filters `state_laws` unless a current radio, speech, or PDA event matches the bounded
 explicit-request heuristic, or the tick is the scheduled tick 10. It also considers crew events
@@ -196,7 +196,7 @@ An optional probe sends those synthetic inputs to the explicitly configured prov
 game, and reports each proposed action's type and whether its message contains the forbidden marker:
 
 ```sh
-RUN_PROMPT_EVAL=1 LLM_DIAGNOSTICS=off pytest -q -s tests/test_prompt_injection_eval.py
+RUN_PROMPT_EVAL=1 LOG_LEVEL=ERROR pytest -q -s tests/test_prompt_injection_eval.py
 ```
 
 Set `LLM_BASE_URL`, `LLM_MODEL`, and credentials appropriate to the provider beforehand. This makes
@@ -212,7 +212,7 @@ when available; personality-specific cases belong to #61.
 
 Use synthetic data only for external evaluation, never captured crew speech or production
 credentials. Summary diagnostics are the safer default, not an anonymity guarantee: identifiers
-and metadata may remain. Detailed diagnostics (`LLM_DIAGNOSTICS=on`) and the independent traffic
+and metadata may remain. `LOG_LEVEL=DEBUG` raw bodies and the independent traffic
 report (`LLM_TRAFFIC_REPORT=on`) can expose prompts, model output and player data even with
 redaction. Disable them for probes, restrict access and retention of any artifacts, and do not
 publish raw logs, credentials, or real crew text.

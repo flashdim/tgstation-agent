@@ -97,7 +97,7 @@ docker compose up -d --force-recreate tgstation-agent
 | `LLM_FALLBACK_MODEL` | Gemini fallback defaults to `gemini-3.8-live`; set empty to disable |
 | `LLM_TIMEOUT_SECONDS` | Provider request timeout; default `9` seconds |
 | `LLM_DEADLINE_SECONDS` | Total generation deadline; default `10` seconds |
-| `LLM_DIAGNOSTICS` | `summary` by default; see [health and logs](#health-and-logs) |
+| `LOG_LEVEL` | `INFO` by default; one of `DEBUG\|INFO\|WARN\|ERROR`; see [health and logs](#health-and-logs) |
 
 Keep the provider timeout shorter than the agent deadline, and configure the game server's request timeout to allow more than the agent deadline plus network overhead. Advanced context, session, summary, and diagnostic settings are documented in the [technical reference](docs/technical.md).
 
@@ -111,9 +111,9 @@ docker compose logs --tail=100 tgstation-agent
 docker compose logs -f tgstation-agent
 ```
 
-Concise application diagnostics are enabled by default. A successful tick with no actions can mean the agent chose silence; it can also mean generation failed, since the game-facing response uses an empty action list for both cases. Check the agent logs and game-side action results when diagnosing a round.
+Logs are single lines shaped like `{ISO-8601 UTC}Z LEVEL: DIR (PEER) - tool_call "message" key=value...`, where `DIR` is `TO` or `FROM` and `PEER` is `TGS`, `LLM`, or `AGENT` (agent-internal lines use `-- (AGENT)`). A boot line records the current and fallback model names and endpoints. A successful tick with no actions can mean the agent chose silence; it can also mean generation failed, since the game-facing response uses an empty action list for both cases. Check the agent logs and game-side action results when diagnosing a round.
 
-Detailed diagnostics (`LLM_DIAGNOSTICS=on`) and optional per-tick traffic reports (`LLM_TRAFFIC_REPORT=on`) can include player messages, visible names, or generated text. Restrict access and retention for logs, and enable these settings only when needed. See [Diagnostics and privacy](docs/technical.md#diagnostics-and-privacy) for details.
+`LOG_LEVEL` gates output: `INFO` (default) logs one line per message sent and the per-tick result; `WARN` adds provider fallback switches and timeouts; `ERROR` restricts output to startup failures, provider or TGS unavailability, and crashes; `DEBUG` additionally emits raw JSON request/response bodies with API keys sanitized as `[REDACTED]`. Optional per-tick traffic reports (`LLM_TRAFFIC_REPORT=on`) can include player messages, visible names, or generated text. `DEBUG` and traffic reports can expose player data; restrict access and retention for logs, and enable these settings only when needed. See [Diagnostics and privacy](docs/technical.md#diagnostics-and-privacy) for details.
 
 ## Images
 

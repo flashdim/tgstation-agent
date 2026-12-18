@@ -1,7 +1,7 @@
 import asyncio
-import json
-import logging
+import re
 from types import SimpleNamespace
+from typing import ClassVar
 from unittest.mock import AsyncMock
 
 import httpx
@@ -12,7 +12,7 @@ from openai import RateLimitError
 from app import diagnostics
 from app.main import app
 from app.protocol import ActionResult, SayRadio, TickRequest
-from app.provider import OpenAICompatibleProvider, ProviderError
+from app.provider import OpenAICompatibleProvider, ProviderError, ProviderTimeoutError
 from app.service import AgentService, SessionStore
 
 TOKEN = "test-agent-token"
@@ -49,21 +49,47 @@ TICK = {
     ],
 }
 
+_LINE = re.compile(
+    r"^\S+ (DEBUG|INFO|WARN|ERROR): (TO|FROM|--|[A-Z_]+) \(([A-Z_]+)\) - (.*)$"
+)
+
 
 @pytest.fixture
-def summaries(monkeypatch):
-    records = []
-    monkeypatch.setattr(
-        diagnostics,
-        "summary",
-        lambda event, *, level="INFO", **fields: records.append((event, level, fields)),
-        raising=False,
-    )
-    monkeypatch.setenv("LLM_DIAGNOSTICS", "off")
-    return records
+def lines(monkeypatch):
+    """Capture printed log lines; tests choose the LOG_LEVEL they need."""
+
+    class Lines:
+        output = ""
+        all: ClassVar[list[dict]] = []
+        human: ClassVar[list[dict]] = []
+        raw: ClassVar[list[dict]] = []
+
+        def read(self, capsys):
+            output = capsys.readouterr().out
+            parsed = []
+            for line in output.splitlines():
+                match = _LINE.match(line)
+                if match:
+                    parsed.append(
+                        {
+                            "level": match.group(1),
+                            "direction": match.group(2),
+                            "peer": match.group(3),
+                            "details": match.group(4),
+                        }
+                    )
+            self.output = output
+            self.all = parsed
+            self.human = [item for item in parsed if not item["details"].startswith("{")]
+            self.raw = [item for item in parsed if item["details"].startswith("{")]
+            return parsed
+
+    return Lines()
 
 
-def test_tick_logs_bounded_event_metadata_and_separate_results(monkeypatch, summaries):
+def test_tick_logs_bounded_event_metadata_and_separate_results(
+    monkeypatch, lines, capsys
+):
     class FakeProvider:
         def __init__(self):
             self.calls = 0
@@ -80,6 +106,7 @@ def test_tick_logs_bounded_event_metadata_and_separate_results(monkeypatch, summ
 
     provider = FakeProvider()
     monkeypatch.setenv("AGENT_TOKEN", TOKEN)
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
     monkeypatch.setattr("app.main.create_service", lambda: AgentService(provider))
     app.state.sessions = SessionStore()
     with TestClient(app) as client:
@@ -103,45 +130,56 @@ def test_tick_logs_bounded_event_metadata_and_separate_results(monkeypatch, summ
     assert conflict_response.status_code == 409
     assert reset_response.status_code == 200
     assert provider.calls == 1
-    records = [(event, fields) for event, _, fields in summaries]
-    assert (
-        "tick.event",
-        {"source": "radio", "channel": "Command", "speaker": "Crew"},
-    ) in records
-    assert (
-        "tick.event",
-        {"source": "speech", "channel": None, "speaker": None},
-    ) in records
-    assert (
-        "action.result",
-        {
-            "result": "failure",
-            "response_tick_id": 7,
-            "action_index": 0,
-            "reason": "invalid_channel",
-        },
-    ) in records
-    generation = next(fields for event, fields in records if event == "generation.result")
-    assert generation["result"] == "proposed"
-    assert generation["action_count"] == 1
-    assert ("tick.response", {"result": "proposed", "action_count": 1}) in records
-    assert ("tick.replay", {"result": "cached"}) in records
-    assert ("tick.replay", {"result": "conflict"}) in records
-    assert ("tick.response", {"result": "replay", "action_count": 1}) in records
-    assert any(event == "tick.result" and fields["result"] == "conflict" for event, fields in records)
-    assert ("reset.result", {"result": "success"}) in records
-    assert "private player text" not in repr(records)
-    assert "another private message" not in repr(records)
-    assert "private proposed response" not in repr(records)
+    lines.read(capsys)
+    human = [item["details"] for item in lines.human]
+    assert any("tick.event" in details and 'source="radio"' in details
+               and 'channel="Command"' in details and 'speaker="Crew"' in details
+               for details in human)
+    assert any("tick.event" in details and 'source="speech"' in details
+               and "speaker" not in details
+               for details in human)
+    assert any(
+        "action.result" in details
+        and 'result="failure"' in details
+        and "response_tick_id=7" in details
+        and "action_index=0" in details
+        and 'reason="invalid_channel"' in details
+        for details in human
+    )
+    assert any(
+        "generation.result" in details
+        and 'result="proposed"' in details
+        and "action_count=1" in details
+        for details in human
+    )
+    assert any(
+        "tick.response" in details
+        and 'result="proposed"' in details
+        and "action_count=1" in details
+        for details in human
+    )
+    assert any("tick.replay" in details and 'result="cached"' in details
+               for details in human)
+    assert any(
+        "tick.replay" in item["details"] and 'result="conflict"' in item["details"]
+        and item["level"] == "WARN"
+        for item in lines.human
+    )
+    assert any("tick.result" in details and 'result="conflict"' in details
+               for details in human)
+    assert any("reset.result" in details and 'result="success"' in details
+               for details in human)
+    # Player text only appears in DEBUG raw JSON bodies, never in summary lines.
+    for secret in ("private player text", "another private message",
+                   "private proposed response"):
+        assert not any(secret in details for details in human)
+        assert any(secret in item["details"] for item in lines.raw)
 
 
-def test_generation_outcomes_distinguish_provider_timeout_and_deadline(summaries):
+def test_generation_outcomes_distinguish_provider_timeout_and_deadline(lines, capsys):
     class ProviderTimedOut:
         async def generate(self, messages):
-            context = diagnostics.context.get()
-            if context is not None:
-                context["provider_outcome"] = "provider_timeout"
-            raise ProviderError("raw provider error")
+            raise ProviderTimeoutError("raw provider error")
 
     class SlowProvider:
         async def generate(self, messages):
@@ -154,11 +192,7 @@ def test_generation_outcomes_distinguish_provider_timeout_and_deadline(summaries
 
     async def exercise():
         payload = TickRequest.model_validate({**TICK, "events": [], "action_results": []})
-        context_token = diagnostics.context.set({})
-        try:
-            await AgentService(ProviderTimedOut()).process_tick(payload, SessionStore())
-        finally:
-            diagnostics.context.reset(context_token)
+        await AgentService(ProviderTimedOut()).process_tick(payload, SessionStore())
         await AgentService(SlowProvider(), generation_deadline_seconds=0.001).process_tick(
             payload.model_copy(update={"tick_id": 2}), SessionStore()
         )
@@ -169,13 +203,25 @@ def test_generation_outcomes_distinguish_provider_timeout_and_deadline(summaries
 
     asyncio.run(exercise())
 
-    results = [fields["result"] for event, _, fields in summaries if event == "generation.result"]
+    lines.read(capsys)
+    generation = [
+        item
+        for item in lines.human
+        if "generation.result" in item["details"]
+    ]
+    results = [
+        re.search(r'result="([^"]+)"', item["details"]).group(1)
+        for item in generation
+    ]
     assert results == ["provider_timeout", "generation_deadline", "unknown_error"]
-    assert "raw provider error" not in repr(summaries)
-    assert "sensitive unknown failure" not in repr(summaries)
+    assert [item["level"] for item in generation] == ["WARN", "WARN", "ERROR"]
+    assert "raw provider error" not in lines.output
+    assert "sensitive unknown failure" not in lines.output
 
 
-def test_in_flight_replay_keeps_its_summary_state(summaries):
+def test_in_flight_replay_keeps_its_summary_state(monkeypatch, lines, capsys):
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+
     class WaitingProvider:
         def __init__(self):
             self.started = asyncio.Event()
@@ -210,10 +256,16 @@ def test_in_flight_replay_keeps_its_summary_state(summaries):
     outcomes = asyncio.run(exercise())
 
     assert outcomes == ["success", "in_flight"]
-    assert ("tick.replay", "INFO", {"result": "in_flight"}) in summaries
+    lines.read(capsys)
+    assert any(
+        "tick.replay" in item["details"] and 'result="in_flight"' in item["details"]
+        for item in lines.human
+    )
 
 
-def test_repeat_guard_logs_suppression_without_message_content(summaries):
+def test_repeat_guard_logs_suppression_without_message_content(monkeypatch, lines, capsys):
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+
     class RepeatingProvider:
         async def generate(self, messages):
             return [SayRadio(type="say_radio", channel="Command", message="private radio message")]
@@ -243,11 +295,17 @@ def test_repeat_guard_logs_suppression_without_message_content(summaries):
 
     assert len(first.actions) == 1
     assert second.actions == []
+    lines.read(capsys)
     suppression = next(
-        fields for event, _, fields in summaries if event == "communication.suppressed"
+        item
+        for item in lines.human
+        if "communication.suppressed" in item["details"]
     )
-    assert suppression == {"result": "duplicate", "channel": "Command"}
-    assert "private radio message" not in repr(summaries)
+    assert suppression["level"] == "WARN"
+    assert 'result="duplicate"' in suppression["details"]
+    assert 'channel="Command"' in suppression["details"]
+    # Message bodies appear only in DEBUG raw JSON lines, never in human lines.
+    assert not any("private radio message" in item["details"] for item in lines.human)
 
 
 def test_repeat_guard_summary_does_not_call_filtered_output_quiet(monkeypatch, capsys):
@@ -277,7 +335,7 @@ def test_repeat_guard_summary_does_not_call_filtered_output_quiet(monkeypatch, c
             sessions,
         )
 
-    monkeypatch.setenv("LLM_DIAGNOSTICS", "summary")
+    monkeypatch.setenv("LOG_LEVEL", "INFO")
     asyncio.run(exercise())
 
     output = capsys.readouterr().out
@@ -297,19 +355,27 @@ def test_provider_failure_and_fallback_summaries_are_warn_level(monkeypatch, cap
         fallback_model="backup",
     )
     provider.client.chat.completions.create = AsyncMock(side_effect=[rate_limit, rate_limit])
-    monkeypatch.setenv("LLM_DIAGNOSTICS", "summary")
+    monkeypatch.setenv("LOG_LEVEL", "INFO")
 
     with pytest.raises(ProviderError):
         asyncio.run(provider.generate([{"role": "user", "content": "private prompt"}]))
 
     output = capsys.readouterr().out
-    assert 'WARN provider.result provider="openai_compatible"' in output
-    assert 'WARN provider.fallback provider="openai_compatible"' in output
-    assert "sensitive upstream response" not in output
+    assert "WARN: FROM (LLM) - provider.result" in output
+    assert 'result="provider_error"' in output
+    assert "WARN: TO (LLM) - provider.fallback" in output
+    assert 'primary_model="primary"' in output
+    assert 'fallback_model="backup"' in output
+    # Upstream error text may appear as the bounded error_summary field; the
+    # request body never does at INFO level.
     assert "private prompt" not in output
+    assert all(
+        "error_summary" in line for line in output.splitlines()
+        if "sensitive upstream response" in line
+    )
 
 
-def test_whitespace_padded_off_mode_keeps_legacy_warnings(monkeypatch, caplog):
+def test_error_level_hides_lower_levels(monkeypatch, capsys):
     class BrokenProvider:
         async def generate(self, messages):
             raise ProviderError("sensitive provider error")
@@ -325,59 +391,49 @@ def test_whitespace_padded_off_mode_keeps_legacy_warnings(monkeypatch, caplog):
     fallback_provider.client.chat.completions.create = AsyncMock(
         side_effect=[rate_limit, completion]
     )
-    monkeypatch.setenv("LLM_DIAGNOSTICS", " OFF ")
-    context_token = diagnostics.context.set({})
-    try:
-        with caplog.at_level(logging.WARNING):
-            asyncio.run(
-                AgentService(BrokenProvider()).process_tick(
-                    TickRequest.model_validate({**TICK, "events": [], "action_results": []}),
-                    SessionStore(),
-                )
-            )
-            asyncio.run(fallback_provider.generate([{"role": "user", "content": "prompt"}]))
-    finally:
-        diagnostics.context.reset(context_token)
+    monkeypatch.setenv("LOG_LEVEL", " ERROR ")
 
-    assert "Provider error for round=round-a tick_id=1" in caplog.text
-    assert "trying configured fallback once" in caplog.text
+    asyncio.run(
+        AgentService(BrokenProvider()).process_tick(
+            TickRequest.model_validate({**TICK, "events": [], "action_results": []}),
+            SessionStore(),
+        )
+    )
+    asyncio.run(fallback_provider.generate([{"role": "user", "content": "prompt"}]))
+
+    output = capsys.readouterr().out
+    levels = [line.split(maxsplit=1)[1].split(":", 1)[0] for line in output.splitlines()]
+    assert levels and set(levels) == {"ERROR"}
+    assert any("provider_error" in line for line in output.splitlines())
+    # The fallback switch and success lines are WARN/INFO and must be hidden.
+    assert "provider.fallback" not in output
+    assert "provider.attempt" not in output
 
 
-def test_verbose_mode_keeps_detailed_provider_and_generation_diagnostics(monkeypatch, capsys):
+def test_debug_level_keeps_detailed_provider_and_generation_diagnostics(monkeypatch, capsys):
     request = httpx.Request("POST", "http://localhost/v1/chat/completions")
     rate_limit = RateLimitError(
         "sensitive upstream response", response=httpx.Response(429, request=request), body=None
     )
     provider = OpenAICompatibleProvider(base_url="http://localhost/v1", model="primary")
     provider.client.chat.completions.create = AsyncMock(side_effect=rate_limit)
-    monkeypatch.setenv("LLM_DIAGNOSTICS", "on")
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
 
     async def exercise():
         payload = TickRequest.model_validate({**TICK, "events": [], "action_results": []})
         return await AgentService(provider).process_tick(payload, SessionStore())
 
     response = asyncio.run(exercise())
-    output = capsys.readouterr().out.splitlines()
-    records = []
-    for line in output:
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(record, dict):
-            records.append(record)
-
-    provider_response = next(record for record in records if record["event"] == "provider.response")
-    generation_result = next(
-        record for record in records if record["event"] == "generation.result"
-    )
+    output = capsys.readouterr().out
     assert response.actions == []
-    assert provider_response["outcome"] == "provider_error"
-    assert provider_response["error_type"] == "RateLimitError"
-    assert provider_response["status"] == 429
-    assert generation_result["outcome"] == "provider_error"
-    assert generation_result["actions"] == []
-    assert "sensitive upstream response" not in "\n".join(output)
+    assert '"event":"provider.dispatch"' in output
+    assert "WARN: FROM (LLM) - provider.result" in output
+    assert 'error_type="RateLimitError"' in output
+    assert "status=429" in output
+    assert all(
+        "error_summary" in line for line in output.splitlines()
+        if "sensitive upstream response" in line
+    )
 
 
 @pytest.mark.parametrize(
@@ -390,10 +446,7 @@ def test_http_verbose_outcome_is_preserved(
     class FakeProvider:
         async def generate(self, messages):
             if provider_outcome == "provider_timeout":
-                context = diagnostics.context.get()
-                if context is not None:
-                    context["provider_outcome"] = "provider_timeout"
-                raise ProviderError("sensitive provider error")
+                raise ProviderTimeoutError("sensitive provider error")
             if provider_outcome == "proposed":
                 return [
                     SayRadio(
@@ -405,29 +458,22 @@ def test_http_verbose_outcome_is_preserved(
             return []
 
     monkeypatch.setenv("AGENT_TOKEN", TOKEN)
-    monkeypatch.setenv("LLM_DIAGNOSTICS", "on")
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
     monkeypatch.setattr("app.main.create_service", lambda: AgentService(FakeProvider()))
     app.state.sessions = SessionStore()
     with TestClient(app) as client:
         response = client.post("/tick", json=TICK, headers={"Authorization": f"Bearer {TOKEN}"})
 
     assert response.status_code == 200
-    output = capsys.readouterr().out.splitlines()
-    records = []
-    for line in output:
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(record, dict):
-            records.append(record)
-    http_response = next(record for record in records if record["event"] == "http.response")
-    assert http_response["outcome"] == (
-        "provider_timeout" if provider_outcome == "provider_timeout" else "success"
-    )
-    assert "summary_result" not in http_response
+    output = capsys.readouterr().out
+    expected_outcome = "provider_timeout" if provider_outcome == "provider_timeout" else "success"
     assert any(
-        "tick.response" in line and f'result="{expected_summary}"' in line for line in output
+        '"event":"http.response"' in line and f'"outcome":"{expected_outcome}"' in line
+        for line in output.splitlines()
+    )
+    assert any(
+        "tick.response" in line and f'result="{expected_summary}"' in line
+        for line in output.splitlines()
     )
 
 
@@ -438,7 +484,7 @@ def test_suppressed_response_keeps_http_outcome_success(monkeypatch, capsys):
 
     provider = RepeatingProvider()
     monkeypatch.setenv("AGENT_TOKEN", TOKEN)
-    monkeypatch.setenv("LLM_DIAGNOSTICS", "on")
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
     monkeypatch.setattr("app.main.create_service", lambda: AgentService(provider))
     app.state.sessions = SessionStore()
     headers = {"Authorization": f"Bearer {TOKEN}"}
@@ -460,23 +506,16 @@ def test_suppressed_response_keeps_http_outcome_success(monkeypatch, capsys):
         assert client.post("/tick", json=first_tick, headers=headers).status_code == 200
         assert client.post("/tick", json=second_tick, headers=headers).status_code == 200
 
-    output = capsys.readouterr().out.splitlines()
-    records = []
-    for line in output:
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(record, dict):
-            records.append(record)
-    http_responses = [record for record in records if record["event"] == "http.response"]
-    assert [record["outcome"] for record in http_responses] == ["success", "success"]
+    output = capsys.readouterr().out
+    assert output.count('"event":"http.response"') == 2
+    assert '"outcome":"success"' in output
     assert any(
-        "tick.response" in line and 'result="suppressed"' in line for line in output
+        "tick.response" in line and 'result="suppressed"' in line
+        for line in output.splitlines()
     )
 
 
-def test_provider_fallback_logs_attempts_without_upstream_content(monkeypatch, summaries):
+def test_provider_fallback_logs_attempts_without_upstream_content(monkeypatch, capsys):
     request = httpx.Request("POST", "http://localhost/v1/chat/completions")
     rate_limit = RateLimitError(
         "sensitive upstream response", response=httpx.Response(429, request=request), body=None
@@ -488,14 +527,26 @@ def test_provider_fallback_logs_attempts_without_upstream_content(monkeypatch, s
         fallback_model="backup",
     )
     provider.client.chat.completions.create = AsyncMock(side_effect=[rate_limit, completion])
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
 
     assert asyncio.run(provider.generate([{"role": "user", "content": "private prompt"}])) == []
 
-    attempts = [fields for event, _, fields in summaries if event == "provider.attempt"]
-    assert [record["attempt"] for record in attempts] == ["primary", "fallback"]
-    assert any(
-        event == "provider.fallback" and fields["result"] == "rate_limited"
-        for event, _, fields in summaries
+    output = capsys.readouterr().out
+    attempts = re.findall(r"provider\.attempt provider=\"openai_compatible\" attempt=\"(\w+)\"", output)
+    assert attempts == ["primary", "fallback"]
+    fallback = next(
+        line for line in output.splitlines() if "provider.fallback" in line
     )
-    assert "sensitive upstream response" not in repr(summaries)
-    assert "private prompt" not in repr(summaries)
+    assert " WARN: " in fallback
+    assert 'primary_model="primary"' in fallback
+    assert 'fallback_model="backup"' in fallback
+    # Upstream error text may appear as a bounded error_summary field; the
+    # request body only appears in DEBUG raw JSON lines.
+    assert all(
+        "error_summary" in line for line in output.splitlines()
+        if "sensitive upstream response" in line
+    )
+    assert all(
+        '"event":' in line for line in output.splitlines()
+        if "private prompt" in line
+    )

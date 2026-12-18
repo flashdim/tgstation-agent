@@ -206,7 +206,7 @@ def test_provider_accepts_state_laws_tool_call():
 
 
 def test_text_only_reply_is_a_provider_error_but_empty_turn_is_allowed(monkeypatch, capsys):
-    monkeypatch.setenv("LLM_DIAGNOSTICS", "summary")
+    monkeypatch.setenv("LOG_LEVEL", "INFO")
     provider = OpenAICompatibleProvider(base_url="http://localhost/v1", model="test-model")
     provider.client.chat.completions.create = AsyncMock(side_effect=[
         SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
@@ -224,9 +224,9 @@ def test_text_only_reply_is_a_provider_error_but_empty_turn_is_allowed(monkeypat
     assert "private conversational reply" not in output
 
 
-@pytest.mark.parametrize("verbosity", ["summary", "on"])
-def test_refusal_only_reply_is_a_provider_error_without_logging_text(monkeypatch, capsys, verbosity):
-    monkeypatch.setenv("LLM_DIAGNOSTICS", verbosity)
+@pytest.mark.parametrize("log_level", ["INFO", "DEBUG"])
+def test_refusal_only_reply_is_a_provider_error_without_logging_text(monkeypatch, capsys, log_level):
+    monkeypatch.setenv("LOG_LEVEL", log_level)
     provider = OpenAICompatibleProvider(base_url="http://localhost/v1", model="test-model")
     message = SimpleNamespace(tool_calls=[], content=None, refusal="private refusal")
     completion = SimpleNamespace(

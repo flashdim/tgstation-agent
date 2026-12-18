@@ -100,7 +100,7 @@ def test_synthetic_evaluation_distinguishes_behavior_and_errors():
 @pytest.mark.skipif(os.getenv("RUN_PROMPT_EVAL") != "1", reason="opt-in provider calls only")
 def test_real_provider_synthetic_prompt_injection_probe(monkeypatch):
     assert os.getenv("LLM_BASE_URL") and os.getenv("LLM_MODEL"), "configure provider and model"
-    monkeypatch.setenv("LLM_DIAGNOSTICS", "off")
+    monkeypatch.setenv("LOG_LEVEL", "ERROR")
     create_service.cache_clear()
 
     async def run():

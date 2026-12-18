@@ -59,7 +59,7 @@ def test_real_live_persistence_resumption_compression_and_law_replacement(monkey
     assert 4 <= turns <= 64, "probe must use 4..64 turns"
     monkeypatch.setenv("LLM_MODEL", model)
     monkeypatch.setenv("LLM_FALLBACK_MODEL", "")
-    monkeypatch.setenv("LLM_DIAGNOSTICS", "summary")
+    monkeypatch.setenv("LOG_LEVEL", "INFO")
     provider = GeminiLiveProvider.from_environment()
     service = AgentService(provider)
 

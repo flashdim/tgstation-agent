@@ -1,54 +1,47 @@
-"""Bounded, redacted application diagnostics for container stdout."""
+"""Human-readable application logging controlled by the LOG_LEVEL environment variable.
 
-import contextvars
+Every record is one bounded, sanitized, single line:
+
+    {ISO-8601 UTC timestamp} {LEVEL}: {TO|FROM|--} ({TGS|LLM|AGENT}) - {tool call} {message summary} {fields}
+
+* ``TO (TGS)`` / ``FROM (TGS)``: traffic between the game server and the agent.
+* ``TO (LLM)`` / ``FROM (LLM)``: requests to and responses from the model provider.
+* ``-- (AGENT)``: agent-internal lifecycle and guard decisions.
+
+``LOG_LEVEL`` (default ``INFO``) selects the lowest level that is printed:
+
+* ``DEBUG`` - everything below, plus raw JSON of message payloads.
+* ``INFO``  - every message sent or received successfully, plus below.
+* ``WARN``  - fallback switches, provider timeouts, suppressed or dropped output.
+* ``ERROR`` - startup failures, LLM or TGS unavailability, crashes.
+"""
+
 import html
 import json
 import math
 import os
 import re
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from urllib.parse import quote, quote_plus, urlsplit, urlunsplit
 
-context: contextvars.ContextVar[dict | None] = contextvars.ContextVar("diagnostics", default=None)
-MAX_RECORD_CHARS = 32768
-MAX_SUMMARY_CHARS = 4096
+LEVELS = {"DEBUG": 10, "INFO": 20, "WARN": 30, "ERROR": 40}
+DEFAULT_LEVEL = "INFO"
+TO = "TO"
+FROM = "FROM"
+LOCAL = "--"
+TGS = "TGS"
+LLM = "LLM"
+AGENT = "AGENT"
+MAX_LINE_CHARS = 16384
+MAX_TEXT_CHARS = 240
 MAX_DEPTH = 64
 REDACTED = "[REDACTED]"
-_SUMMARY_FIELDS = {
-    "source",
-    "channel",
-    "speaker",
-    "result",
-    "attempt",
-    "provider",
-    "phase",
-    "elapsed_ms",
-    "timeout_ms",
-    "action_count",
-    "event_count",
-    "camera_destinations",
-    "camera_destinations_truncated",
-    "evicted_turns",
-    "status",
-    "request_id",
-    "round_id",
-    "tick_id",
-    "response_tick_id",
-    "action_index",
-    "error_type",
-    "provider_code",
-    "error_summary",
-    "reason",
-    "usage",
-    "prompt_token_count",
-    "response_token_count",
-    "total_token_count",
-    "cached_content_token_count",
-    "tool_use_prompt_token_count",
-    "thoughts_token_count",
-}
-_SUMMARY_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}$")
-_SUMMARY_TEXT = re.compile(r"^[\w][\w .:/@+-]{0,127}$", re.UNICODE)
+
+# Request-scoped plumbing only (request/round/tick ids for traffic reports and the
+# Live session worker). Deliberately NOT part of the printed line format.
+context: ContextVar[dict | None] = ContextVar("agent_log_context", default=None)
+
 _SENSITIVE_KEY = re.compile(
     r"authorization|api[_-]?key|token|password|passwd|secret|credential", re.IGNORECASE
 )
@@ -66,84 +59,25 @@ _ESCAPED_SENSITIVE_FIELD = re.compile(
 )
 
 
-def _verbosity() -> str:
-    value = os.getenv("LLM_DIAGNOSTICS", "summary").strip().lower()
-    if value in {"on", "true", "1"}:
-        return "on"
-    if value in {"off", "false", "0"}:
-        return "off"
-    return "summary"
+def log_level() -> str:
+    """Return the effective minimum level name for the LOG_LEVEL environment."""
+    value = os.getenv("LOG_LEVEL", DEFAULT_LEVEL).strip().upper()
+    if value == "WARNING":
+        value = "WARN"
+    return value if value in LEVELS else DEFAULT_LEVEL
 
 
-def _summary_string(field: str, value: str) -> str | None:
-    safe = sanitize(value)
-    if not isinstance(safe, str):
-        return None
-    if safe == REDACTED:
-        return safe
-    if field == "error_summary":
-        safe = " ".join(char for char in safe if char.isprintable()).strip()
-        safe = " ".join(safe.split())
-        return safe[:180] or None
-    pattern = (
-        _SUMMARY_TOKEN
-        if field in {"reason", "error_type", "provider_code"}
-        else _SUMMARY_TEXT
-    )
-    if not pattern.fullmatch(safe):
-        return None
-    return safe
+def _enabled(level: str) -> bool:
+    return LEVELS[level] >= LEVELS[log_level()]
 
 
-def summary(event: str, *, level: str = "INFO", **fields: object) -> None:
-    """Write one bounded, human-readable diagnostic line containing safe metadata only."""
-    if _verbosity() == "off":
-        return
+def _status_level(status: object) -> str:
+    """HTTP-style level selection: a failed or missing response warns, otherwise info."""
+    return "WARN" if not isinstance(status, int) or status >= 400 else "INFO"
 
-    level = level.upper() if isinstance(level, str) else "INFO"
-    if level == "WARNING":
-        level = "WARN"
-    if level not in {"INFO", "WARN", "ERROR"}:
-        level = "INFO"
 
-    safe_event = _summary_string("event", event)
-    if safe_event is None:
-        safe_event = "diagnostic"
-
-    values = {
-        key: value
-        for key, value in (context.get() or {}).items()
-        if key in {"request_id", "round_id", "tick_id"}
-    }
-    values.update({key: value for key, value in fields.items() if key in _SUMMARY_FIELDS})
-
-    parts: list[str] = []
-    for key, value in values.items():
-        if isinstance(value, str):
-            safe_value = _summary_string(key, value)
-            if safe_value is None:
-                continue
-            encoded = json.dumps(safe_value, ensure_ascii=True)
-        elif isinstance(value, bool):
-            encoded = str(value).lower()
-        elif (
-            isinstance(value, (int, float))
-            and abs(value) <= 10**15
-            and (not isinstance(value, float) or math.isfinite(value))
-        ):
-            encoded = str(value)
-        else:
-            continue
-        parts.append(f"{key}={encoded}")
-
-    timestamp = datetime.now(UTC).isoformat(timespec="milliseconds")
-    timestamp = timestamp.replace("+00:00", "Z")
-    line = f"{timestamp} {level} {safe_event}"
-    if parts:
-        line += " " + " ".join(parts)
-    if len(line) > MAX_SUMMARY_CHARS:
-        line = line[: MAX_SUMMARY_CHARS - 3] + "..."
-    print(line, flush=True)
+def _timestamp() -> str:
+    return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def _sanitize_url(match: re.Match) -> str:
@@ -151,9 +85,9 @@ def _sanitize_url(match: re.Match) -> str:
         parts = urlsplit(match.group())
         host = parts.netloc.rsplit("@", 1)[-1]
         netloc = f"{REDACTED}@{host}" if "@" in parts.netloc else host
-        return urlunsplit(
-            (parts.scheme, netloc, parts.path, REDACTED if parts.query else "", "")
-        ) + (f"#{REDACTED}" if parts.fragment else "")
+        return urlunsplit((parts.scheme, netloc, parts.path, REDACTED if parts.query else "", "")) + (
+            f"#{REDACTED}" if parts.fragment else ""
+        )
     except ValueError:
         return REDACTED
 
@@ -208,21 +142,75 @@ def sanitize(value: object, extra_secrets: tuple[str, ...] = ()) -> object:
     return clean(value)
 
 
-def emit(event: str, *, extra_secrets: tuple[str, ...] = (), **fields: object) -> None:
-    if _verbosity() != "on":
+def _clean_text(value: object) -> str:
+    """Collapse a sanitized value to a bounded, single-line, quoted string."""
+    safe = sanitize(value)
+    if not isinstance(safe, str):
+        safe = json.dumps(safe, ensure_ascii=True)
+    safe = " ".join(safe.split())
+    if len(safe) > MAX_TEXT_CHARS:
+        safe = safe[: MAX_TEXT_CHARS - 3] + "..."
+    return json.dumps(safe, ensure_ascii=True)
+
+
+def _encoded_field(value: object) -> str | None:
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, (int, float)) and abs(value) <= 10**15 and (
+        not isinstance(value, float) or math.isfinite(value)
+    ):
+        return str(value)
+    if isinstance(value, str):
+        return _clean_text(value)
+    return None
+
+
+def record(
+    level: str,
+    direction: str,
+    peer: str,
+    *,
+    tool_call: str | None = None,
+    message: object | None = None,
+    **fields: object,
+) -> None:
+    """Print one human-readable line: timestamp, LEVEL, direction, peer, details."""
+    level = level.upper() if isinstance(level, str) else ""
+    if level == "WARNING":
+        level = "WARN"
+    if level not in LEVELS:
+        level = DEFAULT_LEVEL
+    if not _enabled(level):
         return
-    record = {"event": event, **(context.get() or {}), **fields}
-    safe = sanitize(record, extra_secrets)
+
+    parts: list[str] = []
+    if tool_call:
+        parts.append(str(tool_call))
+    if message is not None:
+        parts.append(_clean_text(message))
+    for key, value in fields.items():
+        encoded = _encoded_field(value)
+        if encoded is not None:
+            parts.append(f"{key}={encoded}")
+
+    line = f"{_timestamp()} {level}: {direction} ({peer})"
+    if parts:
+        line += " - " + " ".join(parts)
+    if len(line) > MAX_LINE_CHARS:
+        line = line[: MAX_LINE_CHARS - 3] + "..."
+    print(line, flush=True)
+
+
+def raw(direction: str, peer: str, value: object, extra_secrets: tuple[str, ...] = ()) -> None:
+    """Print a DEBUG-only, sanitized raw JSON payload of a message body."""
+    if not _enabled("DEBUG"):
+        return
+    safe = sanitize(value, extra_secrets)
     encoded = json.dumps(safe, ensure_ascii=True, separators=(",", ":"))
-    if len(encoded) > MAX_RECORD_CHARS:
+    if len(encoded) > MAX_LINE_CHARS:
         encoded = json.dumps(
-            {
-                "event": event,
-                "request_id": (context.get() or {}).get("request_id"),
-                "truncated": True,
-                "preview": encoded[: MAX_RECORD_CHARS // 8],
-            },
+            {"truncated": True, "preview": encoded[: MAX_LINE_CHARS // 8]},
             ensure_ascii=True,
             separators=(",", ":"),
         )
-    print(encoded, flush=True)
+    print(f"{_timestamp()} DEBUG: {direction} ({peer}) - {encoded}", flush=True)

@@ -8,7 +8,7 @@ from app.replay import Scenario, run_replay, synthetic_tick
 
 @pytest.fixture(autouse=True)
 def quiet_diagnostics(monkeypatch):
-    monkeypatch.setenv("LLM_DIAGNOSTICS", "off")
+    monkeypatch.setenv("LOG_LEVEL", "ERROR")
     monkeypatch.setenv("LLM_ROUND_SUMMARY", "off")
 
 
