@@ -1,4 +1,4 @@
-# Standalone agent. Configure Gemini Live or a custom endpoint in .env before
+# Standalone agent. Configure the model (Live or OpenAI-compatible) in .env before
 # startup; env_file passes those settings to the agent without publishing them.
 # To run alongside tgstation, merge this service into the tgstation compose file
 # so both share the same network. Only the agent connects to the cloud provider.

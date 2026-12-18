@@ -35,7 +35,7 @@ class _ToolResponse(BaseModel):
 
 
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
-DEFAULT_MODEL = "gemini-4-live"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_FALLBACK_MODEL = "gemini-3.8-live"
 DEFAULT_TIMEOUT_SECONDS = 9.0
 DEFAULT_CONTEXT_TOKENS = 131072
@@ -630,7 +630,7 @@ class OpenAICompatibleProvider:
     def from_environment(cls) -> OpenAICompatibleProvider:
         return cls(
             base_url=os.getenv("LLM_BASE_URL", DEFAULT_BASE_URL),
-            model=os.getenv("LLM_MODEL", ""),
+            model=os.getenv("LLM_MODEL", DEFAULT_MODEL),
             api_key=os.getenv("LLM_API_KEY") or None,
             timeout_seconds=duration_from_environment(
                 "LLM_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS

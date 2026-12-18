@@ -54,7 +54,7 @@ The agent can only use targets supplied by the game. The game validates actions 
 
 ## Start the service
 
-The default provider is Gemini Live. You need a Gemini API key and an `AGENT_TOKEN` shared with the game server. Create `.env`, set both values, then start the container:
+The default model is `gemini-3.5-flash-lite`, served through the Gemini OpenAI-compatible endpoint. You need a Gemini API key and an `AGENT_TOKEN` shared with the game server. Create `.env`, set both values, then start the container:
 
 ```bash
 cp .env.example .env
@@ -78,7 +78,7 @@ The game integration is disabled by default. When enabled, it can fill an unclai
 
 ## Providers
 
-Gemini Live is selected by the default `LLM_BASE_URL`. To use a compatible OpenAI chat-completions service instead, set `LLM_BASE_URL`, `LLM_MODEL`, and `LLM_API_KEY` for that provider, and set `LLM_FALLBACK_MODEL` to a compatible model or leave it empty. The endpoint must be reachable from the agent container and support tool calling. For an optional local llama.cpp setup, see [the technical reference](docs/technical.md#optional-local-llamacpp).
+Model names containing `Live` (case-insensitive) are served by the Gemini Live websocket API. Any other model name uses standard OpenAI chat completions against `LLM_BASE_URL` (default `https://generativelanguage.googleapis.com/v1beta/openai/`). To use a compatible OpenAI chat-completions service, set `LLM_BASE_URL`, `LLM_MODEL`, and `LLM_API_KEY` for that provider, and set `LLM_FALLBACK_MODEL` to a compatible model or leave it empty. The endpoint must be reachable from the agent container and support tool calling. For an optional local llama.cpp setup, see [the technical reference](docs/technical.md#optional-local-llamacpp).
 
 For an existing deployment, recreate the service after changing `.env`:
 
@@ -91,9 +91,9 @@ docker compose up -d --force-recreate tgstation-agent
 | Setting | Purpose |
 |---|---|
 | `AGENT_TOKEN` | Shared bearer token; must match the game server's value |
-| `LLM_BASE_URL` | Selects Gemini Live by default, or a compatible custom provider |
-| `LLM_MODEL` | Model to use; defaults to `gemini-4-live` for Gemini Live |
-| `LLM_API_KEY` | Provider credential; required for Gemini |
+| `LLM_BASE_URL` | OpenAI-compatible chat-completions endpoint used for non-Live models |
+| `LLM_MODEL` | Model to use; defaults to `gemini-3.5-flash-lite`; names containing `Live` use the Gemini Live websocket API |
+| `LLM_API_KEY` | Provider credential; required for Gemini cloud models |
 | `LLM_FALLBACK_MODEL` | Gemini fallback defaults to `gemini-3.8-live`; set empty to disable |
 | `LLM_TIMEOUT_SECONDS` | Provider request timeout; default `9` seconds |
 | `LLM_DEADLINE_SECONDS` | Total generation deadline; default `10` seconds |
