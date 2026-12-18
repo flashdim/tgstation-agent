@@ -115,6 +115,19 @@ def test_personality_preset_accepts_documented_vocabulary():
     assert request.personality_presets[0].id == "calm-advisor"
 
 
+def test_personality_preset_accepts_shipped_extended_vocabulary():
+    preset = {
+        "id": "warm-granny",
+        "tone": "warm",
+        "formality": "familial",
+        "verbosity": "meandering",
+        "humor": "punny",
+        "quirk": "caring",
+    }
+    request = TickRequest.model_validate({**REQ, "personality_presets": [preset]})
+    assert request.personality_presets[0].model_dump() == preset
+
+
 @pytest.mark.parametrize(
     "preset",
     [
@@ -150,8 +163,20 @@ def test_personality_preset_constraints_are_exported_in_schema():
     preset_schema = schema["$defs"]["PersonalityPreset"]
     assert preset_schema["properties"]["id"]["maxLength"] == MAX_PERSONALITY_PRESET_ID
     assert preset_schema["properties"]["tone"]["enum"] == [
-        "calm", "warm", "measured", "curious", "upbeat", "steady", "thoughtful", "wry"
+        "calm", "warm", "measured", "curious", "upbeat", "steady", "thoughtful", "wry",
+        "pensive", "nihilistic",
     ]
+    expected_enums = {
+        "formality": ["formal", "casual", "neutral", "familial", "medieval"],
+        "verbosity": ["concise", "balanced", "meandering"],
+        "humor": ["none", "light", "dry", "punny", "innuendo", "sarcastic", "dark"],
+        "quirk": [
+            "plain-spoken", "encouraging", "observant", "inquisitive", "supportive",
+            "practical", "reflective", "understated", "caring", "flatterer", "introspective",
+        ],
+    }
+    for field, values in expected_enums.items():
+        assert preset_schema["properties"][field]["enum"] == values
 
 
 @pytest.mark.parametrize("name", ["🚀" * (MAX_STATION_NAME + 1), 123, ["Station"]])
@@ -199,6 +224,145 @@ def test_state_laws_action_has_no_arguments():
     assert response.model_dump()["actions"] == [{"type": "state_laws"}]
     with pytest.raises(ValidationError):
         TypeAdapter(Action).validate_python({"type": "state_laws", "message": "fake laws"})
+
+
+def test_crew_manifest_action_and_result_match_the_ui_contract():
+    action = TypeAdapter(Action).validate_python({"type": "crew_manifest"})
+    assert action.model_dump() == {"type": "crew_manifest"}
+    result = {
+        "action_index": 0,
+        "type": "crew_manifest",
+        "ok": True,
+        "crew_manifest": {
+            "crew": [{"name": "Ada", "job": "Captain"}],
+        },
+    }
+    parsed = TickRequest.model_validate({**REQ, "action_results": [result]})
+    assert parsed.action_results[0].crew_manifest.crew == [{"name": "Ada", "job": "Captain"}]
+
+    for invalid in (
+        {**result, "ok": False},
+        {**result, "type": "examine"},
+    ):
+        with pytest.raises(ValidationError):
+            TickRequest.model_validate({**REQ, "action_results": [invalid]})
+
+
+def test_crew_monitor_action_and_sensor_limited_result_contract():
+    action = TypeAdapter(Action).validate_python({"type": "crew_monitor"})
+    assert action.model_dump() == {"type": "crew_monitor"}
+    result = {
+        "action_index": 0,
+        "type": "crew_monitor",
+        "ok": True,
+        "response_tick_id": 9,
+        "crew_monitor": {
+            "crew": [
+                {
+                    "ref": "[0x1234]",
+                    "name": "Ada",
+                    "assignment": "Captain",
+                    "sensor_broken": False,
+                    "life_status": "stable",
+                    "health": 100,
+                    "oxydam": 0,
+                    "toxdam": 0,
+                    "burndam": 0,
+                    "brutedam": 0,
+                    "area": "Bridge",
+                    "z_pos": 1,
+                    "x_pos": 50,
+                    "y_pos": 50,
+                },
+                {
+                    "ref": "[0x2345]",
+                    "name": "Bea",
+                    "sensor_broken": True,
+                },
+            ],
+        },
+    }
+    parsed = TickRequest.model_validate({**REQ, "action_results": [result]})
+    assert parsed.action_results[0].crew_monitor.crew[1].sensor_broken
+    assert parsed.action_results[0].crew_monitor.crew[1].health is None
+
+    for invalid_entry in (
+        {"ref": "[0x1]", "name": "Ada"},
+        {"ref": "[0x1]", "name": "Ada", "sensor_broken": False, "life_status": "unknown"},
+        {"ref": "[0x1]", "name": "Ada", "sensor_broken": False, "x_pos": 101},
+    ):
+        with pytest.raises(ValidationError):
+            TickRequest.model_validate({
+                **REQ,
+                "action_results": [{
+                    "action_index": 0,
+                    "type": "crew_monitor",
+                    "ok": True,
+                    "crew_monitor": {"crew": [invalid_entry]},
+                }],
+            })
+
+    with pytest.raises(ValidationError):
+        TickRequest.model_validate({
+            **REQ,
+            "action_results": [{**result, "type": "crew_manifest"}],
+        })
+
+
+def test_alert_list_action_result_and_structured_alarm_events():
+    action = TypeAdapter(Action).validate_python({"type": "alert_list"})
+    assert action.model_dump() == {"type": "alert_list"}
+    result = {
+        "action_index": 0,
+        "type": "alert_list",
+        "ok": True,
+        "alert_list": {
+            "alarms": [
+                {
+                    "name": "Fire",
+                    "alerts": [{
+                        "area": "Medbay",
+                        "sources": 1,
+                        "cameras": [{"ref": "[0x1234]", "name": "Medbay North"}],
+                    }],
+                },
+                {"name": "Power", "alerts": []},
+            ],
+            "truncated": False,
+        },
+    }
+    event = {
+        "type": "alert",
+        "time": 7,
+        "alarm_state": "triggered",
+        "alarm_type": "Fire",
+        "area": "Medbay",
+        "cameras": [{"ref": "[0x1234]", "name": "Medbay North"}],
+        "text": "Fire alarm triggered in Medbay.",
+    }
+    parsed = TickRequest.model_validate({**REQ, "events": [event], "action_results": [result]})
+    assert parsed.events[0].alarm_state == "triggered"
+    assert parsed.action_results[0].alert_list.alarms[0].alerts[0].cameras[0].ref == "[0x1234]"
+
+    for invalid in (
+        {**event, "alarm_type": "Unknown"},
+        {**event, "alarm_type": None},
+        {**event, "type": "radio"},
+    ):
+        with pytest.raises(ValidationError):
+            TickRequest.model_validate({**REQ, "events": [invalid]})
+    for invalid_result in (
+        {**result, "ok": False},
+        {**result, "type": "crew_monitor"},
+        {**result, "alert_list": {"alarms": [{"name": "Fire", "alerts": [{
+            "area": "Medbay", "sources": 0, "cameras": [],
+        }]}]}},
+        {**result, "alert_list": {"alarms": [{"name": "Fire", "alerts": [{
+            "area": "A" * 129, "sources": 1, "cameras": [],
+        }]}]}},
+    ):
+        with pytest.raises(ValidationError):
+            TickRequest.model_validate({**REQ, "action_results": [invalid_result]})
 
 
 def test_action_cap():
@@ -321,6 +485,167 @@ def test_action_result_schema_lists_only_documented_reasons():
         "network_unavailable",
         "failed",
     ]
+
+
+class TestEntitySensorOverlayFields:
+    """Tests for optional sensor overlay fields on Entity (issue #194)."""
+
+    def _make_request_with_entity(self, entity_data: dict) -> TickRequest:
+        req = {**REQ}
+        req["snapshot"] = {"entities": [entity_data], "truncated": False}
+        return TickRequest.model_validate(req)
+
+    def test_crew_entity_accepts_sensor_fields(self):
+        entity = {
+            "ref": "[0x1234]",
+            "kind": "crew",
+            "name": "John Doe",
+            "job": "Medical Doctor",
+            "x": 50,
+            "y": 60,
+            "state": ["stable"],
+            "health": 100.0,
+            "life_status": "stable",
+            "sensors_on": True,
+        }
+        result = self._make_request_with_entity(entity)
+        assert result.snapshot.entities[0].health == 100.0
+        assert result.snapshot.entities[0].life_status == "stable"
+        assert result.snapshot.entities[0].sensors_on is True
+
+    def test_crew_entity_without_sensor_fields_is_valid(self):
+        entity = {
+            "ref": "[0x5678]",
+            "kind": "crew",
+            "name": "Jane Doe",
+            "x": 10,
+            "y": 20,
+            "state": [],
+        }
+        result = self._make_request_with_entity(entity)
+        assert result.snapshot.entities[0].health is None
+        assert result.snapshot.entities[0].life_status is None
+        assert result.snapshot.entities[0].sensors_on is None
+
+    def test_health_accepts_zero_and_hundred(self):
+        for health in (0.0, 100.0, 50.5):
+            entity = {
+                "ref": "[0x1]",
+                "kind": "crew",
+                "name": "Test",
+                "x": 1,
+                "y": 1,
+                "state": [],
+                "health": health,
+            }
+            result = self._make_request_with_entity(entity)
+            assert result.snapshot.entities[0].health == health
+
+    def test_health_rejects_out_of_range(self):
+        for health in (-0.1, 100.1, -1, 200):
+            entity = {
+                "ref": "[0x1]",
+                "kind": "crew",
+                "name": "Test",
+                "x": 1,
+                "y": 1,
+                "state": [],
+                "health": health,
+            }
+            with pytest.raises(ValidationError):
+                self._make_request_with_entity(entity)
+
+    @pytest.mark.parametrize(
+        "status",
+        ["stable", "soft_crit", "hard_crit", "dead"],
+    )
+    def test_life_status_accepts_all_valid_values(self, status: str):
+        entity = {
+            "ref": "[0x1]",
+            "kind": "crew",
+            "name": "Test",
+            "x": 1,
+            "y": 1,
+            "state": [],
+            "life_status": status,
+        }
+        result = self._make_request_with_entity(entity)
+        assert result.snapshot.entities[0].life_status == status
+
+    def test_life_status_rejects_invalid_values(self):
+        for status in ("alive", "dying", "critical", ""):
+            entity = {
+                "ref": "[0x1]",
+                "kind": "crew",
+                "name": "Test",
+                "x": 1,
+                "y": 1,
+                "state": [],
+                "life_status": status,
+            }
+            with pytest.raises(ValidationError):
+                self._make_request_with_entity(entity)
+
+    def test_sensors_on_accepts_true_and_false(self):
+        for sensors in (True, False):
+            entity = {
+                "ref": "[0x1]",
+                "kind": "crew",
+                "name": "Test",
+                "x": 1,
+                "y": 1,
+                "state": [],
+                "sensors_on": sensors,
+            }
+            result = self._make_request_with_entity(entity)
+            assert result.snapshot.entities[0].sensors_on == sensors
+
+    def test_airlock_entity_omits_sensor_fields(self):
+        entity = {
+            "ref": "[0x999]",
+            "kind": "airlock",
+            "name": "Vault Door",
+            "x": 121,
+            "y": 130,
+            "state": ["closed", "bolted"],
+        }
+        result = self._make_request_with_entity(entity)
+        assert result.snapshot.entities[0].health is None
+        assert result.snapshot.entities[0].life_status is None
+        assert result.snapshot.entities[0].sensors_on is None
+
+    def test_model_dump_includes_null_sensor_fields(self):
+        entity = {
+            "ref": "[0x1]",
+            "kind": "crew",
+            "name": "Test",
+            "x": 1,
+            "y": 1,
+            "state": [],
+        }
+        result = self._make_request_with_entity(entity)
+        dumped = result.snapshot.entities[0].model_dump(mode="json")
+        assert dumped["health"] is None
+        assert dumped["life_status"] is None
+        assert dumped["sensors_on"] is None
+
+    def test_model_dump_includes_non_null_sensor_fields(self):
+        entity = {
+            "ref": "[0x1]",
+            "kind": "crew",
+            "name": "Test",
+            "x": 1,
+            "y": 1,
+            "state": [],
+            "health": 75.0,
+            "life_status": "soft_crit",
+            "sensors_on": True,
+        }
+        result = self._make_request_with_entity(entity)
+        dumped = result.snapshot.entities[0].model_dump(mode="json")
+        assert dumped["health"] == 75.0
+        assert dumped["life_status"] == "soft_crit"
+        assert dumped["sensors_on"] is True
 
 
 def test_committed_schemas_are_current():

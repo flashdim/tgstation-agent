@@ -398,7 +398,7 @@ def test_gemini_live_api_comparison(monkeypatch, capsys):
     repeats = int(os.getenv("TGAGENT_COMPARE_REPEATS", "3"))
     assert 1 <= repeats <= 5, "TGAGENT_COMPARE_REPEATS must be between 1 and 5"
 
-    monkeypatch.setenv("LLM_DIAGNOSTICS", "off")
+    monkeypatch.setenv("LOG_LEVEL", "ERROR")
     provider = _ComparisonProvider(
         base_url=base_url,
         model=live_models[0],

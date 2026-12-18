@@ -1,5 +1,7 @@
 """Round-local Live conversations; SDK contexts are owned by one dedicated task."""
 
+from __future__ import annotations
+
 import asyncio
 import json
 import time
@@ -13,6 +15,7 @@ from app.protocol import MAX_ACTIONS
 from app.provider import (
     ContextBudgetError,
     ProviderError,
+    ProviderTimeoutError,
     ToolAction,
     _check_live_output,
     _has_native_output,
@@ -29,7 +32,7 @@ if TYPE_CHECKING:
 class GeminiLiveSession:
     """A bounded, in-memory conversation. Never share between rounds."""
 
-    def __init__(self, owner: "GeminiLiveProvider"):
+    def __init__(self, owner: GeminiLiveProvider):
         self.owner = owner
         self.last_usage: dict[str, int] = {}
         self._system: str | None = None
@@ -131,9 +134,10 @@ class GeminiLiveSession:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - never retain raw SDK exceptions.
-            diagnostics.summary(
-                "provider.session", provider="gemini_live", phase="receive",
-                result="disconnected", error_type=type(exc).__name__, status=_status_code(exc),
+            diagnostics.record(
+                "WARN", diagnostics.FROM, diagnostics.LLM,
+                tool_call="provider.session", phase="receive", result="disconnected",
+                error_type=type(exc).__name__, status=_status_code(exc),
                 **_provider_error_fields(exc),
             )
             await self._events.put(ProviderError("Live connection lost"))
@@ -151,8 +155,9 @@ class GeminiLiveSession:
             live_client.live.connect(model=self._model, config=self._config(self._system))
         )
         self.connection_count += 1
-        diagnostics.summary(
-            "provider.session", provider="gemini_live", phase="connect",
+        diagnostics.record(
+            "DEBUG", diagnostics.TO, diagnostics.LLM,
+            tool_call="provider.session", phase="connect",
             result="resumed" if self._handle else "cold_start",
         )
         self._reader = asyncio.create_task(self._read())
@@ -169,9 +174,11 @@ class GeminiLiveSession:
                 raise
             await self._drop()
             self._model = self.owner.fallback_model
-            diagnostics.summary(
-                "provider.session", provider="gemini_live", phase="connect",
-                result="fallback", status=429,
+            diagnostics.record(
+                "WARN", diagnostics.TO, diagnostics.LLM,
+                tool_call="provider.session", phase="connect",
+                result="fallback", primary_model=self.owner.model,
+                fallback_model=self.owner.fallback_model, status=429,
             )
             await self._open()
 
@@ -292,8 +299,9 @@ class GeminiLiveSession:
                         + self.last_usage.get("tool_use_prompt_token_count", 0)
                         + self.last_usage.get("thoughts_token_count", 0) + ack_size + 128
                     )
-                diagnostics.summary(
-                    "provider.live_turn", provider="gemini_live", result="success",
+                diagnostics.record(
+                    "INFO", diagnostics.FROM, diagnostics.LLM,
+                    tool_call="provider.live_turn", result="success",
                     action_count=len(actions),
                     usage="available" if self.last_usage else "unavailable",
                     **self.last_usage,
@@ -311,8 +319,10 @@ class GeminiLiveSession:
                 try:
                     actions = await self._turn(messages)
                 except Exception as exc:  # noqa: BLE001 - SDK failures must fail closed.
-                    diagnostics.summary(
-                        "provider.session", level="WARNING", provider="gemini_live",
+                    diagnostics.record(
+                        "ERROR" if not isinstance(exc, ProviderTimeoutError) else "WARN",
+                        diagnostics.FROM, diagnostics.LLM,
+                        tool_call="provider.session",
                         phase=self._phase, result="provider_error",
                         error_type=type(exc).__name__, status=_status_code(exc),
                         elapsed_ms=round((time.monotonic() - started) * 1000, 2),
@@ -360,15 +370,17 @@ class GeminiLiveSession:
                 ctx = diagnostics.context.get()
                 if ctx is not None:
                     ctx["provider_outcome"] = outcome
-                diagnostics.summary(
-                    "provider.session", level="WARNING", provider="gemini_live",
+                diagnostics.record(
+                    "WARN" if outcome == "provider_timeout" else "DEBUG",
+                    diagnostics.FROM, diagnostics.LLM,
+                    tool_call="provider.session",
                     phase=self._phase, result=outcome, error_type=type(exc).__name__,
                     timeout_ms=round(self.owner.timeout_seconds * 1000),
                 )
                 await self._stop()
                 if isinstance(exc, asyncio.CancelledError):
                     raise
-                raise ProviderError("Live session cancelled or timed out") from None
+                raise ProviderTimeoutError("Live session timed out") from None
 
     async def _stop(self) -> None:
         worker, self._worker = self._worker, None

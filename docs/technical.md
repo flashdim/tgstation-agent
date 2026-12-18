@@ -68,8 +68,8 @@ Summary failures, invalid results, timeouts, input-budget skips, busy skips and 
 leave ticks operational without claiming a successful update; the last valid summary is retained
 unless reset or disabled. Metadata-only `round_summary.updated`, `round_summary.failed`,
 `round_summary.skipped`, and `round_summary.omitted` diagnostics expose outcomes without logging
-summary content. For safe inspection, use those diagnostics in the default `LLM_DIAGNOSTICS=summary`
-mode; detailed diagnostics and traffic reports can contain summary and other player data even after
+summary content. For safe inspection, use those diagnostics at the default `LOG_LEVEL=INFO`;
+`LOG_LEVEL=DEBUG` and traffic reports can contain summary and other player data even after
 redaction, so restrict access and retention and do not share them. No summary-inspection endpoint or
 durable storage is provided.
 
@@ -164,8 +164,10 @@ tracked in #67, and long-round replay/benchmarks in #65/#64.
 References: [Live session management](https://ai.google.dev/gemini-api/docs/live-api/session-management),
 [Live best practices](https://ai.google.dev/gemini-api/docs/live-api/best-practices).
 
-Gemini Live is a separate WebSocket API, not an OpenAI chat-completions transport. The default
-Gemini URL (with or without its trailing slash) is a provider selector for Live. Ollama, vLLM,
+Gemini Live is a separate WebSocket API, not an OpenAI chat-completions transport. The provider
+is selected by model name: model names containing `Live` (case-insensitive) use the Live WebSocket
+API, while any other model name uses standard OpenAI chat-completions requests against
+`LLM_BASE_URL` (default `https://generativelanguage.googleapis.com/v1beta/openai/`). Ollama, vLLM,
 llama.cpp server and compatible hosted APIs can instead be configured with a custom `LLM_BASE_URL`,
 `LLM_MODEL` and `LLM_API_KEY`. Choose a chat model that supports function/tool calling and an
 endpoint reachable from the container. When switching an existing `.env` to a custom endpoint,
@@ -196,13 +198,17 @@ ensure exactly-once game execution or deduplicate restored events sent under a n
 
 ## Diagnostics and privacy
 
-Application diagnostics default to concise summary mode when `LLM_DIAGNOSTICS` is unset; set it to
-`summary` for the same mode. Set it to `on`, `true`, or `1` to include detailed sanitized JSON
-diagnostics in addition to the summaries. Set it to `off`, `false`, or `0` to disable application
-diagnostics; ordinary warnings remain. Recreate the container after changing `.env`.
+The `LOG_LEVEL` environment variable controls application logging (default `INFO`:
+`DEBUG < INFO < WARN < ERROR`). Each line is human-readable and single-line: `{ISO-8601 UTC}Z
+{LEVEL}: {TO|FROM|--} ({TGS|LLM|AGENT}) - {tool_call} "message" key=value...`, where `TO`/`FROM`
+indirection toward or from the game server (`TGS`) or the LLM provider (`LLM`), and `-- (AGENT)`
+marks agent-internal events. `WARN` adds provider fallback switches and timeouts; `ERROR` restricts
+output to startup failures, provider or TGS unavailability, and crashes; `DEBUG` additionally emits
+raw JSON request/response bodies. API keys and secret-looking fields are sanitized as `[REDACTED]`,
+but `DEBUG` can still contain player text. Recreate the container after changing `.env`.
 
 Set `LLM_TRAFFIC_REPORT=on` to additionally print a readable, single-line report for each validated
-tick. It works independently of `LLM_DIAGNOSTICS`, including when diagnostics are off:
+tick. It works independently of `LOG_LEVEL`, including at `ERROR`:
 
 ```text
 2026-12-06T01:23:45.678Z INFO traffic.report request_id="abc" round_id="round-a" tick_id=145 result="proposed" http_status=200 agent_processing_ms=1200 inputs=1 actions=1 prior_results=0 input[0]{type="radio" source="Crew" channel="Common" text="AI, report."} proposed[0]{type="say_radio" message="All clear." channel="Common"}
@@ -333,13 +339,17 @@ and fails the tool-call comparison: text is not a validated game action.
 `LLM_TIMEOUT_SECONDS` bounds each request and must remain shorter than `LLM_DEADLINE_SECONDS`. Normal unit tests skip the
 comparison unless explicitly enabled.
 
-The **LLM integration probes** workflow also includes a non-blocking `live-comparison` cloud matrix
-entry on matching pull requests and manual runs. It requires the `GEMINI_API_KEY` Actions secret,
-uses 10s/11s budgets, and skips if the secret is unavailable (including fork PRs without access to
-secrets). It probes the Live API directly, not the production Live adapter; chat completions are not compared.
+The **LLM integration probes** workflow also includes non-blocking cloud matrix entries on matching
+pull requests and manual runs. They require the `GEMINI_API_KEY` Actions secret and skip if the secret
+is unavailable (including fork PRs without access to secrets). The `openai-default` entry probes the
+default `gemini-3.5-flash-lite` model through standard chat completions; `live-4` and
+`live-fallback-model` probe each Live model name through the production Live websocket transport
+(9s/10s budgets); `live-comparison` probes the Live API directly, not the production adapter
+(10s/11s), and does not compare chat completions.
 Check each entry's step result and job summary for success, failure, or skip;
 the overall workflow may succeed even if a cloud probe fails. Each production Live model probe sends
-up to six requests; the comparison sends up to six more. These can consume provider quota.
+up to six requests and the chat-completions probe up to three; the comparison sends up to six more.
+These can consume provider quota.
 
 It does not measure cost, sustained load, long history, DM/game behavior, or production reliability.
 Compare repeated outcomes and latency, not one successful action.
@@ -424,7 +434,7 @@ round IDs, so this is not a long-round test.
 ```bash
 cd agent
 # With dependencies installed, export LLM_BASE_URL, LLM_MODEL and LLM_API_KEY as needed.
-# Set gemini-live for the default Gemini URL, or openai for a custom endpoint.
+# Set gemini-live for a Live model name, or openai for a non-Live model.
 # The endpoint must be reachable from this shell; Compose service DNS works only inside its network.
 TGAGENT_LIVE_LLM=1 TGAGENT_PROBE_PROVIDER=gemini-live pytest -q -s --log-cli-level=WARNING tests/test_live_llm.py
 ```
@@ -432,9 +442,10 @@ TGAGENT_LIVE_LLM=1 TGAGENT_PROBE_PROVIDER=gemini-live pytest -q -s --log-cli-lev
 The tests do not load `.env` automatically. With no timeout overrides they use production 9s/10s
 budgets; slower isolated CPU runs must explicitly export their longer values.
 The **LLM integration probes** workflow validates cloud/CPU/GPU Compose configurations, downloads and
-cache failures. It starts CPU models through the actual Compose profile and separately probes each
-requested Gemini Live model through the production `/tick` provider under 9s/10s budgets, including
-a second tick in the same round. Each cloud model is tested with fallback disabled, so a fallback
+cache failures. It starts CPU models through the actual Compose profile and separately probes the
+default chat-completions model and each requested Gemini Live model through the production `/tick`
+provider under 9s/10s budgets; Live probes include a second tick in the same round. Each cloud model
+is tested with fallback disabled, so a fallback
 cannot mask primary failure; fallback selection is covered by mocked tests. Cloud CI needs the
 `GEMINI_API_KEY` repository secret and
 reports skips when absent. Network/model probes are non-blocking experiments;

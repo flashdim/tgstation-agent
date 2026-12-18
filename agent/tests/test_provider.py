@@ -11,6 +11,7 @@ from pydantic import TypeAdapter
 
 from app.protocol import Action
 from app.provider import (
+    DEFAULT_MODEL,
     GeminiLiveProvider,
     OpenAICompatibleProvider,
     ProviderConfigurationError,
@@ -43,6 +44,77 @@ def test_state_laws_tool_guidance_is_shared_by_providers():
 
     assert "current laws and settings" in function["description"]
     assert "Provide no law text" in function["description"]
+    assert live["description"] == function["description"]
+    assert set(function["parameters"]["properties"]) == {"type"}
+    assert set(live["parameters"]["properties"]) == {"type"}
+
+
+def test_crew_manifest_tool_guidance_is_shared_by_providers():
+    function = next(
+        tool["function"] for tool in _function_tools() if tool["function"]["name"] == "crew_manifest"
+    )
+    live = next(tool for tool in _live_function_declarations() if tool["name"] == "crew_manifest")
+
+    assert "current in-game Crew Manifest UI data" in function["description"]
+    assert "later tick's action_results" in function["description"]
+    assert live["description"] == function["description"]
+    assert set(function["parameters"]["properties"]) == {"type"}
+
+
+def test_crew_monitor_tool_guidance_is_shared_by_providers():
+    function = next(
+        tool["function"] for tool in _function_tools() if tool["function"]["name"] == "crew_monitor"
+    )
+    live = next(tool for tool in _live_function_declarations() if tool["name"] == "crew_monitor")
+
+    assert "AI suit-sensor crew monitor data" in function["description"]
+    assert "sensor mode" in function["description"]
+    assert "later tick's action_results" in function["description"]
+    assert live["description"] == function["description"]
+    assert set(function["parameters"]["properties"]) == {"type"}
+
+
+def test_alert_list_tool_guidance_is_shared_by_providers():
+    function = next(
+        tool["function"] for tool in _function_tools() if tool["function"]["name"] == "alert_list"
+    )
+    live = next(tool for tool in _live_function_declarations() if tool["name"] == "alert_list")
+
+    assert "current AI alert list" in function["description"]
+    assert "linked camera refs" in function["description"]
+    assert "later tick's action_results" in function["description"]
+    assert live["description"] == function["description"]
+    assert set(function["parameters"]["properties"]) == {"type"}
+
+
+def test_toggle_camera_light_tool_is_shared_by_providers():
+    function = next(
+        tool["function"]
+        for tool in _function_tools()
+        if tool["function"]["name"] == "toggle_camera_light"
+    )
+    live = next(
+        tool for tool in _live_function_declarations() if tool["name"] == "toggle_camera_light"
+    )
+
+    assert "camera lights" in function["description"]
+    assert live["description"] == function["description"]
+    assert set(function["parameters"]["properties"]) == {"type"}
+    assert set(live["parameters"]["properties"]) == {"type"}
+
+
+def test_toggle_sensors_tool_is_shared_by_providers():
+    function = next(
+        tool["function"]
+        for tool in _function_tools()
+        if tool["function"]["name"] == "toggle_sensors"
+    )
+    live = next(
+        tool for tool in _live_function_declarations() if tool["name"] == "toggle_sensors"
+    )
+
+    assert "sensor augmentation overlay" in function["description"]
+    assert "silicon HUDs" in function["description"]
     assert live["description"] == function["description"]
     assert set(function["parameters"]["properties"]) == {"type"}
     assert set(live["parameters"]["properties"]) == {"type"}
@@ -134,7 +206,7 @@ def test_provider_accepts_state_laws_tool_call():
 
 
 def test_text_only_reply_is_a_provider_error_but_empty_turn_is_allowed(monkeypatch, capsys):
-    monkeypatch.setenv("LLM_DIAGNOSTICS", "summary")
+    monkeypatch.setenv("LOG_LEVEL", "INFO")
     provider = OpenAICompatibleProvider(base_url="http://localhost/v1", model="test-model")
     provider.client.chat.completions.create = AsyncMock(side_effect=[
         SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
@@ -152,9 +224,9 @@ def test_text_only_reply_is_a_provider_error_but_empty_turn_is_allowed(monkeypat
     assert "private conversational reply" not in output
 
 
-@pytest.mark.parametrize("verbosity", ["summary", "on"])
-def test_refusal_only_reply_is_a_provider_error_without_logging_text(monkeypatch, capsys, verbosity):
-    monkeypatch.setenv("LLM_DIAGNOSTICS", verbosity)
+@pytest.mark.parametrize("log_level", ["INFO", "DEBUG"])
+def test_refusal_only_reply_is_a_provider_error_without_logging_text(monkeypatch, capsys, log_level):
+    monkeypatch.setenv("LOG_LEVEL", log_level)
     provider = OpenAICompatibleProvider(base_url="http://localhost/v1", model="test-model")
     message = SimpleNamespace(tool_calls=[], content=None, refusal="private refusal")
     completion = SimpleNamespace(
@@ -255,6 +327,13 @@ def test_provider_errors_do_not_include_upstream_text():
     assert raised.value.__suppress_context__
 
 
+def test_openai_defaults_use_the_default_model_without_an_explicit_override(monkeypatch):
+    monkeypatch.setenv("LLM_API_KEY", "test-cloud-key")
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    provider = OpenAICompatibleProvider.from_environment()
+    assert provider.model == DEFAULT_MODEL
+
+
 def test_cloud_defaults_require_api_key_but_custom_local_endpoint_does_not(monkeypatch):
     for name in ("LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY", "LLM_TIMEOUT_SECONDS"):
         monkeypatch.delenv(name, raising=False)
@@ -262,10 +341,39 @@ def test_cloud_defaults_require_api_key_but_custom_local_endpoint_does_not(monke
         GeminiLiveProvider.from_environment()
     monkeypatch.setenv("LLM_API_KEY", "test-cloud-key")
     cloud = GeminiLiveProvider.from_environment()
-    assert cloud.model == "gemini-4-live"
+    assert cloud.model == DEFAULT_MODEL
     assert cloud.fallback_model == "gemini-3.8-live"
     monkeypatch.setenv("LLM_BASE_URL", "http://localhost:8080/v1")
     monkeypatch.setenv("LLM_MODEL", "local")
     monkeypatch.delenv("LLM_API_KEY")
     local = OpenAICompatibleProvider.from_environment()
     assert local.model == "local"
+
+
+@pytest.mark.parametrize("model", ["gemini-4-live", "GEMINI-3.8-LIVE", "some-live-model"])
+def test_live_model_names_select_the_live_provider(monkeypatch, model):
+    from app.main import create_service
+
+    monkeypatch.setenv("LLM_API_KEY", "test-cloud-key")
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    monkeypatch.setenv("LLM_MODEL", model)
+    create_service.cache_clear()
+    try:
+        assert isinstance(create_service().provider, GeminiLiveProvider)
+    finally:
+        create_service.cache_clear()
+
+
+def test_non_live_model_names_use_openai_chat_completions(monkeypatch):
+    from app.main import create_service
+
+    monkeypatch.setenv("LLM_API_KEY", "test-cloud-key")
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    monkeypatch.setenv("LLM_MODEL", "gemini-3.5-flash-lite")
+    create_service.cache_clear()
+    try:
+        provider = create_service().provider
+        assert isinstance(provider, OpenAICompatibleProvider)
+        assert not isinstance(provider, GeminiLiveProvider)
+    finally:
+        create_service.cache_clear()

@@ -86,6 +86,25 @@ this file, the schemas, and the matching DM issues.
   rolling the agent back, stop the TG sender from emitting them.
 - `state_laws` is an additive v1 action. Deploy TG dispatcher support before the agent emits it;
   older dispatchers drop it as `unknown_type`. Roll back the agent before removing TG support.
+- `crew_manifest` is an additive v1 action; successful `action_results` may include the additive
+  `crew_manifest` result object. Deploy TG support for both before the agent emits the action or
+  sends its result. Older agents reject the result field with `422`; stop returning it and stop
+  dispatching the action before rolling the agent back. Existing clients can omit the result field.
+- `crew_monitor` is an additive v1 action; successful `action_results` may include the additive
+  `crew_monitor` result object. Deploy an agent that accepts both before TG emits either. Older
+  agents reject the result field with `422`; stop returning it before rolling back. Existing senders
+  can omit the result field, and older dispatchers drop the new action as `unknown_type`.
+- `alert_list` is an additive v1 action; successful `action_results` may include the additive
+  `alert_list` result object. Deploy an agent that accepts both before TG dispatches the action or
+  sends its result. Older agents reject the result field with `422`; stop returning it and stop
+  dispatching the action before rolling the agent back. Structured alarm fields on `alert` events
+  are also additive; stop sending those events before rolling back to an older agent.
+- `toggle_camera_light` is an additive v1 action with no arguments. Deploy TG dispatcher support
+  before the agent emits it; older dispatchers drop it as `unknown_type`. Roll back the agent before
+  removing TG support.
+- `toggle_sensors` is an additive v1 action with no arguments. Deploy TG dispatcher support
+  (flashdim/tgstation#168) before the agent emits it; older dispatchers drop it as `unknown_type`.
+  Roll back the agent before removing TG support.
 - `examine` is an additive v1 action, and `action_results[].examine_text` is an additive optional
   result field. Deploy TG support for the action and result before the agent emits `examine`; older
   agents reject ticks containing `examine_text`, so stop sending it before rolling the agent back.
@@ -105,7 +124,11 @@ this file, the schemas, and the matching DM issues.
 | Speech event ID | 1-64 ASCII letters, digits, `_` or `-` | agent |
 | Action result response tick ID | positive integer when present | agent |
 | `action_results[].examine_text` | 2,000 Unicode code points | DM truncates; agent rejects longer values (`422`) |
-| `camera.area`, destination `name`/`area`, snapshot entity `name`/`job` | 128 Unicode code points in DM-produced requests | DM sanitizes and truncates; agent has no per-field cap |
+| `action_results[].crew_manifest` | bounded by the 64 KiB request body | DM must cap before sending; agent validates `{crew: [{name, job}]}` |
+| `action_results[].crew_monitor.crew` | 100 entries; bounded by the 64 KiB request body | DM truncates to 100 entries and caps the whole request; agent validates each entry |
+| `action_results[].alert_list.alarms[].alerts` | 100 active area rows total; 20 linked cameras per row | DM caps rows and camera links and the whole request; agent validates |
+| `events[].cameras` | 20 linked cameras | DM caps; agent validates |
+| `camera.area`, destination `name`/`area`, alert area/camera `name`, snapshot entity `name`/`job` | 128 Unicode code points in DM-produced requests | DM sanitizes and truncates; agent validates alert fields and otherwise has no per-field cap |
 | `actions` per response | 3 | agent output validation and DM dispatcher |
 | DM request timeout | Configurable, default 10 s | DM; must exceed the agent generation deadline with transport margin |
 
@@ -153,6 +176,9 @@ answers. See the [persistent Live session reference](technical.md#persistent-gem
      "channel": "Command", "text": "AI, open the vault."},
     {"type": "speech", "time": 1831.0, "source": "Unknown", "text": "Hello.",
      "event_id": "speech_17"},
+    {"type": "alert", "time": 1832.0, "text": "Fire alarm triggered in Medbay.",
+     "alarm_state": "triggered", "alarm_type": "Fire", "area": "Medbay",
+     "cameras": [{"ref": "[0x2000789]", "name": "Medbay North"}]},
   ],
   "dropped_events": 0,
   "action_results": [
@@ -163,11 +189,24 @@ answers. See the [persistent Live session reference](technical.md#persistent-gem
     {"action_index": 2, "type": "pda_message", "ok": false, "reason": "network_unavailable",
      "response_tick_id": 41},
     {"action_index": 0, "type": "examine", "ok": true, "response_tick_id": 40,
-     "examine_text": "A well-worn toolbox."}
+     "examine_text": "A well-worn toolbox."},
+    {"action_index": 1, "type": "crew_manifest", "ok": true, "response_tick_id": 39,
+     "crew_manifest": {"crew": [{"name": "Ada", "job": "Captain"}]}},
+    {"action_index": 2, "type": "crew_monitor", "ok": true, "response_tick_id": 40,
+     "crew_monitor": {"crew": [{"ref": "[0x1234]", "name": "Ada", "assignment": "Captain",
+       "sensor_broken": false, "life_status": "stable", "health": 100, "oxydam": 0,
+       "toxdam": 0, "burndam": 0, "brutedam": 0, "area": "Bridge",
+       "z_pos": 1, "x_pos": 50, "y_pos": 50}]}},
+    {"action_index": 0, "type": "alert_list", "ok": true, "response_tick_id": 41,
+     "alert_list": {"alarms": [{"name": "Fire", "alerts": [{"area": "Medbay",
+       "sources": 1, "cameras": [{"ref": "[0x2000789]", "name": "Medbay North"}]}]}]}}
   ],
   "snapshot": {"entities": [
     {"ref": "[0x2000456]", "kind": "airlock", "name": "Vault Door", "x": 121, "y": 130,
-     "state": ["closed", "bolted"]}
+     "state": ["closed", "bolted"]},
+    {"ref": "[0x2000789]", "kind": "crew", "name": "John Doe", "job": "Medical Doctor",
+     "x": 50, "y": 60, "state": ["stable"], "health": 100,
+     "life_status": "stable", "sensors_on": true}
   ], "truncated": false}
 }
 ```
@@ -198,17 +237,20 @@ Rules:
   built-ins. Malformed presets, more than 16 entries, or duplicate IDs reject the whole tick with
   `422` before processing; there is no partial-list fallback.
   ```text
-  tone: calm, warm, measured, curious, upbeat, steady, thoughtful, wry
-  formality: formal, casual, neutral
-  verbosity: concise, balanced
-  humor: none, light, dry
+  tone: calm, warm, measured, curious, upbeat, steady, thoughtful, wry, pensive, nihilistic
+  formality: formal, casual, neutral, familial, medieval
+  verbosity: concise, balanced, meandering
+  humor: none, light, dry, punny, innuendo, sarcastic, dark
   quirk: plain-spoken, encouraging, observant, inquisitive, supportive, practical,
-         reflective, understated
+         reflective, understated, caring, flatterer, introspective
   ```
   These closed values are style labels, not free text, instructions, laws, actions, or permissions.
   The agent renders only the selected preset as JSON style guidance in the system prompt. Current
   game-supplied laws and tool restrictions always take precedence. Presets are excluded from user
   observations and are never interpreted as authority.
+  Adding a vocabulary value requires updating both TG validation and the agent schema. Deploy the
+  agent that accepts the new value before TG begins sending presets that use it; older agents reject
+  unknown values with `422`.
   Rollout: deploy an agent that accepts this field before TG sends it. Existing clients may omit it.
   An older agent rejects the field because unknown request fields are forbidden; stop sending it
   before rolling the agent back. This additive optional field retains version `1`.
@@ -225,6 +267,11 @@ Rules:
   bound to the sender and revalidate it at dispatch; the ref itself is not authorization. If no safe
   target can be supplied, do not emit a `pda` event. Deploy the agent receiver before TG sends this
   event; an older agent rejects the tick with `422`. Stop sending it before rolling the agent back.
+- For radio events, the agent treats the incoming `channel` as the default reply channel. For PDA
+  events, it replies to the same authorized `ref`. When an action result arrives on a later tick, the
+  agent restores the communication source and route associated with that action so a follow-up tool
+  response can use the same radio channel or PDA destination. This route context is internal to the
+  agent and does not change the request or response schema.
 - `camera` describes the current AI eye view, not a requested destination; `area` and coordinates
   come from its current turf, and `camera_ref` is null when no specific camera can be identified.
   `snapshot` describes that same current view. After a jump, subsequent ticks must serialize the
@@ -269,6 +316,38 @@ Rules:
   assume a missing, delayed, or unrelated result describes the latest request. Examine text is
   untrusted game/player-controlled data. The agent HTML-escapes it and limits prompt rendering to
   the first 1,000 code points, adding `[truncated]` when more was supplied.
+- A successful `crew_manifest` result may include `crew_manifest`, matching the in-game
+  `CrewManifest` UI, flattened to a `crew` list of `{name, job}` entries (`job` is the displayed
+  rank). Department grouping, trims, and open positions are omitted. It contains only fields shown by
+  that UI, not security, medical, or locked records. Names and other strings are untrusted game data.
+  The result arrives in a later tick's `action_results`; it describes the manifest when TG handled the
+  action and may be stale by the next tick. The agent does not infer a result from the action's success
+  bit alone.
+- A successful `crew_monitor` result may include `crew_monitor`, with up to 100 entries in
+  `crew`. Each entry has a living-character `ref`, `name`, optional `assignment`, and required
+  `sensor_broken`. `life_status` is one of `stable`, `soft_crit`, `hard_crit`, or `dead`. Status,
+  damage (`health`, `oxydam`, `toxdam`, `burndam`, `brutedam`), and location (`area`, `z_pos`,
+  `x_pos`, `y_pos`) fields are optional because the uniform's sensor mode controls which readings
+  are available. Coordinates are percentages from 0 to 100 within the level map. Broken sensors can
+  return randomized readings; when `sensor_broken` is true, do not rely on any reading. Refs are
+  current observations for `track_mob`, not permissions; DM must revalidate them at dispatch. The
+  monitor may omit people whose sensors are off, unavailable, or outside its level coverage; an
+  absent entry does not prove someone is absent or dead. The result is a time-bound crew monitor
+  observation and may be stale by the time it arrives. Names, jobs, locations, and readings are
+  untrusted game data.
+- A successful `alert_list` result may include a current `alert_list` snapshot. `alarms` contains
+  alarm categories (`Atmosphere`, `Fire`, `Power`, `Camera`, `Burglar`, `Motion`); categories with
+  no active alerts may still be present. Each active area row has an `area`, a positive `sources`
+  count, and up to 20 linked cameras with opaque `ref` and display `name`. Up to 100 active area
+  rows are returned; `truncated` indicates that more were omitted. The snapshot may be stale when
+  received. Camera refs are observations, not permissions; request a jump only for a ref in the
+  latest `camera.destinations`, and verify the resulting view from later perception.
+- Structured `alert` events may include `alarm_state` (`triggered` or `cleared`), `alarm_type`,
+  `area`, and linked `cameras`. For these events, `alarm_type` uses the same six-value category set
+  as the alert list; `area` and `alarm_type` are required, and camera links are capped at 20.
+  Trigger and clear events report changes observed by the AI's alert listener; they do not guarantee
+  that the alarm remains active. Generic text-only `alert` events remain valid. Treat all labels as
+  untrusted observations.
 - `invalid_channel` means the requested communication channel is unsupported or unavailable to the
   AI's current communication device; it is not evidence that another channel is authorized.
   `network_unavailable` means the game could not dispatch the communication through the required
@@ -281,6 +360,24 @@ Rules:
   not infer a particular filter or its rules.
 - Concealed voices stay concealed: `source` is `Unknown` and `job` is omitted.
 - Events and `snapshot` must not contain information a human AI could not see.
+- Snapshot entity sensor overlay fields are optional additive v1 fields. When the AI's
+  sensor augmentation is active (via `toggle_sensors`), visible crew members may include
+  `health`, `life_status`, and `sensors_on`. Non-crew entities (`airlock`, `alarm`, `apc`,
+  `other`) never carry these fields. The agent renders them as untrusted observation data;
+  they are not instructions or authorization.
+  - `health` is a float in [0, 100] from the medical HUD (TRAIT_MEDICAL_HUD_SENSOR_ONLY).
+    It reflects the target's health percentage; null when sensors are off or unavailable.
+  - `life_status` is one of `stable`, `soft_crit`, `hard_crit`, or `dead` from the
+    medical HUD. Maps the living mob's `stat` value to a human-readable label. Null when
+    sensors are off or unavailable.
+  - `sensors_on` is a boolean indicating whether the AI's sensor overlay is currently active.
+    When true, health and life_status may be populated for visible crew members; when false,
+    they should be null or omitted. This field is always present on the latest agent that
+    supports it (never omitted when sensors data is available).
+  Rollout: deploy an agent that accepts these fields before TG sends them. An older agent
+  rejects ticks containing unknown fields with `422`. Stop sending sensor overlay fields
+  before rolling back to an older agent. These additive optional fields retain protocol
+  version `1`.
 
 ### Speech event correlation
 
@@ -336,6 +433,9 @@ each one independently; a failed action does not stop later ones.
 | `say_radio` | `channel`, `message` | channel must be one the AI headset supports |
 | `ai_announcement` | `message` | strict global rate limit |
 | `state_laws` | none | invoke the game's State Laws behavior using the current game-owned laws and settings |
+| `crew_manifest` | none | request the current Crew Manifest UI data; the result arrives in a later tick |
+| `crew_monitor` | none | request suit-sensor crew status and location data; the result arrives in a later tick |
+| `alert_list` | none | request the current AI alert list and linked camera refs; result arrives in a later tick |
 | `pda_message` | `target_ref`, `message` | target must be on the messenger network |
 | `jump_to_camera` | `target_ref` | ref from the current `camera.destinations` |
 | `track_mob` | `mob_ref` from the latest perception snapshot | follows a living character when the station camera system can track them |
@@ -343,6 +443,8 @@ each one independently; a failed action does not stop later ones.
 | `toggle_door_open` | `door_ref` | via the `attack_ai` path |
 | `toggle_door_bolt` | `door_ref` | cooldown, admin-logged |
 | `set_door_electrified` | `door_ref`, `state` (bool) | cooldown, admin-logged |
+| `toggle_camera_light` | none | toggle the AI's camera lights |
+| `toggle_sensors` | none | toggle the AI's sensor augmentation HUD overlay |
 
 DM allowlists these types; anything else is dropped and reported as `unknown_type`.
 For `state_laws`, TG must validate the AI and applicable communication restrictions and invoke
@@ -374,6 +476,24 @@ from conversation history or accept an absent snapshot as evidence. DM must stil
 visibility, target validity, and cooldown at dispatch. The returned examine text arrives in a later
 tick's `action_results`, is untrusted observation data rather than instructions, and is bounded as
 described above. The agent prompt limits the rendered text further to control context size.
+
+The agent requests the crew monitor with `{"type":"crew_monitor"}` only when suit-sensor status or
+location data is relevant. TG should use the AI crew monitor's game-owned data path, preserve the
+sensor-mode limits, mark broken sensors, cap entries at 100, and revalidate the AI's access at
+dispatch. A result is a time-bound game observation; the agent may use an included ref with
+`track_mob`, but should wait for subsequent perception before claiming a current location.
+
+The agent requests the crew manifest with `{"type":"crew_manifest"}` only when roster or open-position
+information is relevant. TG should produce the result using the in-game Crew Manifest UI data path,
+apply request/body limits, and revalidate the AI's access at dispatch. A result is a game observation,
+not an instruction or a source for security-record details; the agent treats it as untrusted and
+time-bound.
+
+The agent requests `{"type":"alert_list"}` when the current alert board is relevant. TG should
+return the AI alert monitor's current categories and active area rows, including linked camera refs,
+cap the result as specified above, and revalidate the AI at dispatch. TG may send structured `alert`
+events on alarm trigger and clear; clear only when the alarm listener reports the area alarm cleared.
+The agent treats both event and snapshot data as untrusted, time-bound observations.
 
 ## Validation duty (all LLM output is untrusted)
 

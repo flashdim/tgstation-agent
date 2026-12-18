@@ -125,7 +125,9 @@ def test_summary_is_untrusted_budgeted_and_not_nested_in_history(kind):
     asyncio.run(exercise())
 
 
-def test_summary_omitted_before_raw_history_on_budget_pressure(capsys):
+def test_summary_omitted_before_raw_history_on_budget_pressure(capsys, monkeypatch):
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+
     class Limited(Provider):
         def request_fits(self, messages):
             return "older_untrusted_summary" not in messages[-1]["content"]

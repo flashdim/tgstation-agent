@@ -16,7 +16,6 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app import diagnostics, traffic_report
 from app.protocol import MAX_PAYLOAD_BYTES, ResetRequest, ResetResponse, TickRequest, TickResponse
 from app.provider import (
-    DEFAULT_BASE_URL,
     DEFAULT_TIMEOUT_SECONDS,
     GeminiLiveProvider,
     OpenAICompatibleProvider,
@@ -30,6 +29,18 @@ from app.service import (
     SessionStore,
     TickConflictError,
 )
+
+
+def _log_boot(provider: GeminiLiveProvider | OpenAICompatibleProvider) -> None:
+    diagnostics.record(
+        "INFO", diagnostics.LOCAL, diagnostics.AGENT,
+        tool_call="agent.boot", message="LLM provider ready",
+        log_level=diagnostics.log_level(),
+        model=provider.model,
+        fallback_model=provider.fallback_model or "none",
+        endpoint=provider.base_url,
+        timeout_seconds=provider.timeout_seconds,
+    )
 
 
 @asynccontextmanager
@@ -129,7 +140,10 @@ class BodySizeLimitMiddleware:
                 response_body.extend(message.get("body", b""))
             await send(message)
 
-        diagnostics.emit("http.request", direction="inbound", route=scope["path"], body=request_body)
+        diagnostics.raw(
+            diagnostics.FROM, diagnostics.TGS,
+            {"event": "http.request", "route": scope["path"], "body": request_body},
+        )
         try:
             await self.application(scope, replay_receive, capture_send)
         finally:
@@ -140,19 +154,15 @@ class BodySizeLimitMiddleware:
             ctx = diagnostics.context.get() or {}
             outcome = ctx.get("outcome", "success" if response_status == 200 else "http_error")
             elapsed_ms = round((time.monotonic() - started) * 1000, 2)
-            diagnostics.emit(
-                "http.response",
-                direction="outbound",
-                route=scope["path"],
-                status=response_status,
-                elapsed_ms=elapsed_ms,
-                outcome=outcome,
-                body=body_json,
+            diagnostics.raw(
+                diagnostics.TO, diagnostics.TGS,
+                {"event": "http.response", "route": scope["path"],
+                 "status": response_status, "outcome": outcome, "body": body_json},
             )
-            diagnostics.summary(
-                "http.response",
-                level="WARNING" if response_status is None or response_status >= 400 else "INFO",
-                result=outcome,
+            diagnostics.record(
+                diagnostics._status_level(response_status),
+                diagnostics.TO, diagnostics.TGS,
+                tool_call="http.response", result=outcome,
                 status=response_status,
                 elapsed_ms=elapsed_ms,
             )
@@ -179,18 +189,14 @@ class BodySizeLimitMiddleware:
             context_token = diagnostics.context.set(
                 {"request_id": uuid.uuid4().hex, "round_id": None, "tick_id": None}
             )
-            diagnostics.emit(
-                "http.request",
-                direction="inbound",
-                route=scope["path"],
-                body="[request body omitted: too large]",
-                body_bytes=body_bytes,
+            diagnostics.raw(
+                diagnostics.FROM, diagnostics.TGS,
+                {"event": "http.request", "route": scope["path"],
+                 "body": "[request body omitted: too large]", "body_bytes": body_bytes},
             )
-            diagnostics.summary(
-                "http.request",
-                level="WARNING",
-                result="payload_too_large",
-                status=413,
+            diagnostics.record(
+                "WARN", diagnostics.FROM, diagnostics.TGS,
+                tool_call="http.request", result="payload_too_large", status=413,
             )
         try:
             await send(
@@ -205,20 +211,16 @@ class BodySizeLimitMiddleware:
             )
             await send({"type": "http.response.body", "body": body})
             if trace:
-                diagnostics.emit(
-                    "http.response",
-                    direction="outbound",
-                    route=scope["path"],
-                    status=413,
-                    elapsed_ms=round((time.monotonic() - started) * 1000, 2),
-                    outcome="payload_too_large",
-                    body={"detail": "request body too large"},
+                diagnostics.raw(
+                    diagnostics.TO, diagnostics.TGS,
+                    {"event": "http.response", "route": scope["path"], "status": 413,
+                     "outcome": "payload_too_large",
+                     "body": {"detail": "request body too large"},
+                     "elapsed_ms": round((time.monotonic() - started) * 1000, 2)},
                 )
-                diagnostics.summary(
-                    "http.response",
-                    level="WARNING",
-                    result="payload_too_large",
-                    status=413,
+                diagnostics.record(
+                    "WARN", diagnostics.TO, diagnostics.TGS,
+                    tool_call="http.response", result="payload_too_large", status=413,
                     elapsed_ms=round((time.monotonic() - started) * 1000, 2),
                 )
         finally:
@@ -263,16 +265,22 @@ def create_service() -> AgentService:
             raise ProviderConfigurationError(
                 "LLM_TIMEOUT_SECONDS must be shorter than LLM_DEADLINE_SECONDS"
             )
-        base_url = os.getenv("LLM_BASE_URL", DEFAULT_BASE_URL)
-        if base_url.rstrip("/") == DEFAULT_BASE_URL.rstrip("/"):
+        provider = OpenAICompatibleProvider.from_environment()
+        if "live" in provider.model.lower():
+            # Live model names always use the Gemini Live websocket transport.
             provider = GeminiLiveProvider.from_environment()
-        else:
-            provider = OpenAICompatibleProvider.from_environment()
     except ProviderConfigurationError as exc:
+        diagnostics.record(
+            "ERROR", diagnostics.LOCAL, diagnostics.AGENT,
+            tool_call="agent.boot", message="LLM provider is not configured",
+            error_type=type(exc).__name__, error_summary=diagnostics.sanitize(str(exc)),
+            log_level=diagnostics.log_level(),
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"LLM provider is not configured: {exc}",
         ) from exc
+    _log_boot(provider)
     return AgentService(provider, generation_deadline_seconds=deadline)
 
 
@@ -286,23 +294,24 @@ async def tick(payload: TickRequest, request: Request) -> TickResponse:
     if traffic_report.enabled():
         request.state.traffic_payload = payload
     service = create_service()
-    diagnostics.summary(
-        "tick.received",
-        result="accepted",
+    diagnostics.record(
+        "INFO", diagnostics.FROM, diagnostics.TGS,
+        tool_call="tick.received", result="accepted",
         event_count=len(payload.events),
         camera_destinations=len(payload.camera.destinations or []),
         camera_destinations_truncated=payload.camera.destinations_truncated,
     )
     for event in payload.events:
-        diagnostics.summary(
-            "tick.event",
-            source=event.type,
-            channel=event.channel,
+        diagnostics.record(
+            "DEBUG", diagnostics.FROM, diagnostics.TGS,
+            tool_call="tick.event", source=event.type, channel=event.channel,
             speaker=_safe_speaker(event.source),
         )
     for action_result in payload.action_results:
-        diagnostics.summary(
-            "action.result",
+        diagnostics.record(
+            "INFO" if action_result.ok else "WARN",
+            diagnostics.FROM, diagnostics.TGS,
+            tool_call="action.result",
             result="success" if action_result.ok else "failure",
             response_tick_id=action_result.response_tick_id,
             action_index=action_result.action_index,
@@ -316,11 +325,9 @@ async def tick(payload: TickRequest, request: Request) -> TickResponse:
         ctx = diagnostics.context.get()
         if ctx is not None:
             ctx["outcome"] = "conflict"
-        diagnostics.summary(
-            "tick.result",
-            level="WARNING",
-            result="conflict",
-            error_type=type(exc).__name__,
+        diagnostics.record(
+            "WARN", diagnostics.FROM, diagnostics.TGS,
+            tool_call="tick.result", result="conflict", error_type=type(exc).__name__,
         )
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     ctx = diagnostics.context.get() or {}
@@ -330,9 +337,12 @@ async def tick(payload: TickRequest, request: Request) -> TickResponse:
         response_result = (
             ("proposed" if response.actions else "quiet") if outcome == "success" else outcome
         )
-    diagnostics.summary(
-        "tick.response",
-        result=response_result,
+    diagnostics.record(
+        "WARN" if response_result in {"generation_deadline", "provider_timeout", "conflict"}
+        else "ERROR" if response_result in {"provider_error", "unknown_error"}
+        else "INFO",
+        diagnostics.TO, diagnostics.TGS,
+        tool_call="tick.response", result=response_result,
         action_count=len(response.actions),
     )
     if traffic_report.enabled():
@@ -350,5 +360,8 @@ async def tick(payload: TickRequest, request: Request) -> TickResponse:
 @app.post("/reset", response_model=ResetResponse, dependencies=[Depends(require_agent_token)])
 async def reset(payload: ResetRequest, request: Request) -> ResetResponse:
     await request.app.state.sessions.reset(payload.round_id)
-    diagnostics.summary("reset.result", result="success")
+    diagnostics.record(
+        "INFO", diagnostics.FROM, diagnostics.TGS,
+        tool_call="reset.result", result="success",
+    )
     return ResetResponse()

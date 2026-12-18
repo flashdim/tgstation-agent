@@ -506,7 +506,7 @@ def test_openai_compatible_sends_prior_action_history_as_assistant_text():
     assert "tool_calls" not in sent[2]
 
 
-def test_guard_summary_correlation_and_sanitized_suppression(caplog, capsys):
+def test_guard_summary_correlation_and_sanitized_suppression(capsys):
     async def run():
         provider = ScriptedProvider(
             ((REPLY,), ({**REPLY, "message": "  PLEASE report  TO the bridge now. "},))
@@ -529,9 +529,10 @@ def test_guard_summary_correlation_and_sanitized_suppression(caplog, capsys):
         {"type": "radio", "event_id": "opaque&lt;id&gt;"}
     ]
     assert "not proven answers" in provider.calls[-1][0]["content"]
-    assert "communication.suppressed" in capsys.readouterr().out
-    assert "text_sha256=" in caplog.text
-    assert REPLY["message"] not in caplog.text
+    output = capsys.readouterr().out
+    assert "communication.suppressed" in output
+    assert "text_sha256=" in output
+    assert REPLY["message"] not in output
 
 
 def test_guard_can_be_disabled(monkeypatch):
@@ -1015,6 +1016,24 @@ def test_state_laws_duplicate_in_one_response_is_suppressed():
         )
 
     assert [action.type for action in asyncio.run(run()).actions] == ["state_laws", "say_radio"]
+
+
+def test_multiple_radio_replies_on_one_channel_are_reduced_to_one_per_tick():
+    second_reply = {**REPLY, "message": "And another reply on Common."}
+
+    async def run():
+        provider = ScriptedProvider(((REPLY, second_reply),))
+        return await AgentService(provider).process_tick(
+            _tick(1, {"events": [{
+                "type": "radio", "time": 1, "source": "Crew", "channel": "Common", "text": "Hello?"
+            }]}),
+            SessionStore(),
+        )
+
+    response = asyncio.run(run())
+    assert [action.message for action in response.actions if action.type == "say_radio"] == [
+        REPLY["message"]
+    ]
 
 
 @pytest.mark.parametrize(

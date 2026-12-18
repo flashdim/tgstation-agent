@@ -64,7 +64,7 @@ docker build .                # image build
 
 - **Conventional Commits** for commits and PR titles: `<type>(<scope>): <description>`;
   types: `feat fix docs style refactor perf test build ci chore revert`.
-- Python 3.12, type hints, Pydantic models for payloads, ruff line length 100. Add tests for new endpoints.
+- Python 3.14, type hints, Pydantic models for payloads, ruff line length 100. Add tests for new endpoints.
 - Do not change the protocol shape without updating `docs/protocol.md` and the matching DM issue.
 - Copilot customization lives under `.github/`: agents `.agent.md` (`name`, `description`, `tools`), prompts
   `.prompt.md` (`name`, `description`), skills `.github/skills/<name>/SKILL.md`; use `user-invokable` and

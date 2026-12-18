@@ -3,10 +3,9 @@ import asyncio
 import pytest
 from fastapi.testclient import TestClient
 
-from app import diagnostics
 from app.main import app
 from app.protocol import SayRadio
-from app.provider import ProviderError
+from app.provider import ProviderError, ProviderTimeoutError
 from app.service import AgentService, SessionStore
 from app.traffic_report import MAX_REPORT_CHARS
 
@@ -49,9 +48,9 @@ def post(client, payload=TICK, token=TOKEN):
     return client.post("/tick", json=payload, headers={"Authorization": f"Bearer {token}"})
 
 
-@pytest.mark.parametrize("diagnostics_mode", ["off", "summary", "on"])
-def test_report_is_opt_in_and_independent(monkeypatch, capsys, setup, diagnostics_mode):
-    monkeypatch.setenv("LLM_DIAGNOSTICS", diagnostics_mode)
+@pytest.mark.parametrize("log_level", ["INFO", "DEBUG"])
+def test_report_is_opt_in_and_independent(monkeypatch, capsys, setup, log_level):
+    monkeypatch.setenv("LOG_LEVEL", log_level)
     monkeypatch.delenv("LLM_TRAFFIC_REPORT", raising=False)
     with TestClient(app) as client:
         assert post(client).status_code == 200
@@ -73,7 +72,7 @@ def test_report_is_opt_in_and_independent(monkeypatch, capsys, setup, diagnostic
 
 def test_report_replay_delayed_results_and_unauthorized(monkeypatch, capsys, setup):
     monkeypatch.setenv("LLM_TRAFFIC_REPORT", "on")
-    monkeypatch.setenv("LLM_DIAGNOSTICS", "off")
+    monkeypatch.setenv("LOG_LEVEL", "ERROR")
     next_tick = {
         **TICK,
         "tick_id": 2,
@@ -108,7 +107,7 @@ def test_report_distinguishes_timeout_and_provider_error(monkeypatch, capsys, se
         lambda: AgentService(FailedProvider(), generation_deadline_seconds=0.001),
     )
     monkeypatch.setenv("LLM_TRAFFIC_REPORT", "true")
-    monkeypatch.setenv("LLM_DIAGNOSTICS", "off")
+    monkeypatch.setenv("LOG_LEVEL", "ERROR")
     with TestClient(app) as client:
         assert post(client).json()["actions"] == []
     line = next(line for line in capsys.readouterr().out.splitlines() if "traffic.report" in line)
@@ -126,13 +125,10 @@ def test_report_quiet_and_provider_timeout(monkeypatch, capsys, setup):
         timeout_seconds = 3
 
         async def generate(self, messages):
-            context = diagnostics.context.get()
-            if context is not None:
-                context["provider_outcome"] = "provider_timeout"
-            raise ProviderError("untrusted detail")
+            raise ProviderTimeoutError("untrusted detail")
 
     monkeypatch.setenv("LLM_TRAFFIC_REPORT", "on")
-    monkeypatch.setenv("LLM_DIAGNOSTICS", "off")
+    monkeypatch.setenv("LOG_LEVEL", "ERROR")
     monkeypatch.setattr("app.main.create_service", lambda: AgentService(QuietProvider()))
     with TestClient(app) as client:
         assert post(client, {**TICK, "events": []}).status_code == 200
@@ -146,7 +142,7 @@ def test_report_quiet_and_provider_timeout(monkeypatch, capsys, setup):
 
 def test_report_escapes_redacts_and_bounds_untrusted_text(monkeypatch, capsys, setup):
     monkeypatch.setenv("LLM_TRAFFIC_REPORT", "1")
-    monkeypatch.setenv("LLM_DIAGNOSTICS", "off")
+    monkeypatch.setenv("LOG_LEVEL", "ERROR")
     payload = {
         **TICK,
         "events": [

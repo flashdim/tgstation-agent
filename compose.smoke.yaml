@@ -6,7 +6,7 @@ services:
       AGENT_TOKEN: smoke-test-token
       LLM_BASE_URL: http://mock-provider:8080/v1
       LLM_MODEL: smoke
-      LLM_DIAGNOSTICS: "off"
+      LOG_LEVEL: "ERROR"
     depends_on:
       mock-provider:
         condition: service_healthy

@@ -21,6 +21,51 @@
       "title": "AiAnnouncement",
       "type": "object"
     },
+    "AlertList": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "alert_list",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "AlertList",
+      "type": "object"
+    },
+    "CrewManifest": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "crew_manifest",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "CrewManifest",
+      "type": "object"
+    },
+    "CrewMonitor": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "crew_monitor",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "CrewMonitor",
+      "type": "object"
+    },
     "Examine": {
       "additionalProperties": false,
       "properties": {
@@ -163,6 +208,21 @@
       "title": "StateLaws",
       "type": "object"
     },
+    "ToggleCameraLight": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "toggle_camera_light",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ToggleCameraLight",
+      "type": "object"
+    },
     "ToggleDoorBolt": {
       "additionalProperties": false,
       "properties": {
@@ -207,11 +267,26 @@
       "title": "ToggleDoorOpen",
       "type": "object"
     },
+    "ToggleSensors": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "toggle_sensors",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ToggleSensors",
+      "type": "object"
+    },
     "TrackMob": {
       "additionalProperties": false,
       "properties": {
         "mob_ref": {
-          "description": "Living character ref from the latest perception snapshot",
+          "description": "Living character ref from the latest snapshot or crew monitor result",
           "maxLength": 64,
           "minLength": 1,
           "title": "Mob Ref",
@@ -238,14 +313,19 @@
         "discriminator": {
           "mapping": {
             "ai_announcement": "#/$defs/AiAnnouncement",
+            "alert_list": "#/$defs/AlertList",
+            "crew_manifest": "#/$defs/CrewManifest",
+            "crew_monitor": "#/$defs/CrewMonitor",
             "examine": "#/$defs/Examine",
             "jump_to_camera": "#/$defs/JumpToCamera",
             "pda_message": "#/$defs/PdaMessage",
             "say_radio": "#/$defs/SayRadio",
             "set_door_electrified": "#/$defs/SetDoorElectrified",
             "state_laws": "#/$defs/StateLaws",
+            "toggle_camera_light": "#/$defs/ToggleCameraLight",
             "toggle_door_bolt": "#/$defs/ToggleDoorBolt",
             "toggle_door_open": "#/$defs/ToggleDoorOpen",
+            "toggle_sensors": "#/$defs/ToggleSensors",
             "track_mob": "#/$defs/TrackMob"
           },
           "propertyName": "type"
@@ -259,6 +339,15 @@
           },
           {
             "$ref": "#/$defs/StateLaws"
+          },
+          {
+            "$ref": "#/$defs/CrewManifest"
+          },
+          {
+            "$ref": "#/$defs/CrewMonitor"
+          },
+          {
+            "$ref": "#/$defs/AlertList"
           },
           {
             "$ref": "#/$defs/PdaMessage"
@@ -280,6 +369,12 @@
           },
           {
             "$ref": "#/$defs/SetDoorElectrified"
+          },
+          {
+            "$ref": "#/$defs/ToggleCameraLight"
+          },
+          {
+            "$ref": "#/$defs/ToggleSensors"
           }
         ]
       },

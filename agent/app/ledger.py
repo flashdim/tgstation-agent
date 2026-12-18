@@ -2,15 +2,12 @@
 
 import hashlib
 import html
-import logging
 import re
 from collections import deque
 from dataclasses import dataclass
 
 from app import diagnostics
 from app.protocol import Action, Event, TickRequest
-
-logger = logging.getLogger(__name__)
 
 MAX_RESPONSES = 16
 GUARD_WINDOW = 8
@@ -154,9 +151,10 @@ class ResponseLedger:
 
     def filter_unchanged_actions(self, actions: list[Action], enabled: bool) -> list[Action]:
         if enabled and not self.followup_pending and actions:
-            logger.warning("Suppressed actions on unchanged tick")
-            diagnostics.summary(
-                "unchanged_tick.suppressed", result="unchanged", action_count=len(actions)
+            diagnostics.record(
+                "WARN", diagnostics.LOCAL, diagnostics.AGENT,
+                tool_call="unchanged_tick.suppressed", result="unchanged",
+                action_count=len(actions),
             )
             return []
         return actions
@@ -210,10 +208,13 @@ class ResponseLedger:
         if state_laws_authorized:
             self.last_state_laws = None
         kept = []
+        radio_channels: set[str] = set()
         for action in actions:
             if action.type == "state_laws" and not state_laws_authorized:
-                logger.warning("Suppressed unsolicited state_laws action")
-                diagnostics.summary("state_laws.suppressed", result="not_commanded")
+                diagnostics.record(
+                    "WARN", diagnostics.TO, diagnostics.TGS,
+                    tool_call="state_laws.suppressed", result="not_commanded",
+                )
                 continue
             if (
                 enabled
@@ -223,8 +224,17 @@ class ResponseLedger:
                     or (self.last_state_laws is not None and self.last_state_laws.result == "ok")
                 )
             ):
-                logger.warning("Suppressed duplicate state_laws action")
-                diagnostics.summary("state_laws.suppressed", result="duplicate")
+                diagnostics.record(
+                    "WARN", diagnostics.TO, diagnostics.TGS,
+                    tool_call="state_laws.suppressed", result="duplicate",
+                )
+                continue
+            if action.type == "say_radio" and action.channel in radio_channels:
+                diagnostics.record(
+                    "WARN", diagnostics.TO, diagnostics.TGS,
+                    tool_call="communication.suppressed",
+                    result="multiple_radio_replies", channel=action.channel,
+                )
                 continue
             matches = [
                 dispatch
@@ -243,15 +253,15 @@ class ResponseLedger:
             duplicate = bool(matches) and matches[-1].result == "ok"
             if duplicate:
                 digest = hashlib.sha256(normalize(action.message).encode()).hexdigest()
-                logger.warning("Suppressed duplicate communication text_sha256=%s", digest)
-                diagnostics.summary(
-                    "communication.suppressed",
-                    result="duplicate",
-                    channel=action.channel,
+                diagnostics.record(
+                    "WARN", diagnostics.TO, diagnostics.TGS,
+                    tool_call="communication.suppressed", result="duplicate",
+                    channel=action.channel, text_sha256=digest,
                 )
-                diagnostics.emit("communication.suppressed", text_sha256=digest)
             else:
                 kept.append(action)
+                if action.type == "say_radio":
+                    radio_channels.add(action.channel)
         return kept
 
     def record(
