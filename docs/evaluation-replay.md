@@ -23,7 +23,7 @@ and budget with a simulated completion. Neither sends network requests. Both run
 tick models, tool schemas, history, session lifecycle, and action filters. Scripted actions are
 not model behavior. Deterministic reports should match for the same configuration, seed, code and
 environment except for latency. The CLI disables diagnostic body logging and asynchronous summaries
-for repeatability; library callers must control `LLM_DIAGNOSTICS`, `LLM_ROUND_SUMMARY`,
+for repeatability; library callers must control `LOG_LEVEL`, `LLM_ROUND_SUMMARY`,
 `LLM_REPEAT_GUARD`, and `LLM_UNCHANGED_TICK_GUARD` consistently. Reported latencies are wall-clock
 measurements, not simulated game time, and are not deterministic.
 

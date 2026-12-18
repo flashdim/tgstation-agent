@@ -4,7 +4,6 @@ import asyncio
 import hashlib
 import html
 import json
-import logging
 import os
 import secrets
 import time
@@ -26,11 +25,14 @@ from app.protocol import (
     TickRequest,
     TickResponse,
 )
-from app.provider import ActionProvider, ContextBudgetError, ProviderError
+from app.provider import (
+    ActionProvider,
+    ContextBudgetError,
+    ProviderError,
+    ProviderTimeoutError,
+)
 from app.round_summary import MAX_INPUT_BYTES, MAX_SUMMARY_BYTES, merge_summary
 from app.tick_diff import TickDiff
-
-logger = logging.getLogger(__name__)
 
 MAX_HISTORY_TURNS = 12
 MAX_TICK_CACHE = 64
@@ -38,14 +40,6 @@ MAX_ROUND_SESSIONS = 64
 GENERATION_DEADLINE_SECONDS = 10.0
 CREW_EVENT_TYPES = {"radio": "crew_radio", "speech": "crew_speech", "pda": "crew_pda"}
 MAX_EXAMINE_PROMPT_TEXT = MAX_EXAMINE_TEXT // 2
-
-
-def _legacy_warning_needed() -> bool:
-    return diagnostics.context.get() is None or os.getenv("LLM_DIAGNOSTICS", "on").strip().lower() in {
-        "off",
-        "false",
-        "0",
-    }
 
 
 class TickConflictError(Exception):
@@ -144,8 +138,10 @@ class SessionStore:
                     async with asyncio.timeout(2):
                         await close()
                 except Exception as exc:  # noqa: BLE001 - close remaining rounds after SDK failures.
-                    diagnostics.summary(
-                        "session.close", result="error", error_type=type(exc).__name__
+                    diagnostics.record(
+                        "WARN", diagnostics.LOCAL, diagnostics.AGENT,
+                        tool_call="session.close", result="error",
+                        error_type=type(exc).__name__,
                     )
 
         await asyncio.gather(*(close_provider(session) for session in removed))
@@ -179,9 +175,15 @@ class AgentService:
         pending = session.in_flight.get(payload.tick_id)
         if pending is not None:
             if pending.fingerprint != fingerprint:
-                diagnostics.summary("tick.replay", level="WARNING", result="conflict")
+                diagnostics.record(
+                    "WARN", diagnostics.FROM, diagnostics.TGS,
+                    tool_call="tick.replay", result="conflict",
+                )
                 raise TickConflictError("tick ID is already in use with a different payload")
-            diagnostics.summary("tick.replay", result="in_flight")
+            diagnostics.record(
+                "DEBUG", diagnostics.FROM, diagnostics.TGS,
+                tool_call="tick.replay", result="in_flight",
+            )
             ctx = diagnostics.context.get()
             if ctx is not None:
                 ctx["outcome"] = "in_flight"
@@ -220,18 +222,27 @@ class AgentService:
                 cached = session.ticks.get(payload.tick_id)
                 if cached is not None:
                     if cached.fingerprint != fingerprint:
-                        diagnostics.summary("tick.replay", level="WARNING", result="conflict")
+                        diagnostics.record(
+                            "WARN", diagnostics.FROM, diagnostics.TGS,
+                            tool_call="tick.replay", result="conflict",
+                        )
                         raise TickConflictError(
                             "tick ID is already in use with a different payload"
                         )
                     if cached.response is not None:
-                        diagnostics.summary("tick.replay", result="cached")
+                        diagnostics.record(
+                            "DEBUG", diagnostics.FROM, diagnostics.TGS,
+                            tool_call="tick.replay", result="cached",
+                        )
                         ctx = diagnostics.context.get()
                         if ctx is not None:
                             ctx["outcome"] = "replay"
                         return cached.response
                 if payload.tick_id <= session.last_processed_tick_id:
-                    diagnostics.summary("tick.replay", level="WARNING", result="stale")
+                    diagnostics.record(
+                        "WARN", diagnostics.FROM, diagnostics.TGS,
+                        tool_call="tick.replay", result="stale",
+                    )
                     raise TickConflictError("tick ID is stale or no longer retained")
 
                 if session.personality is None:
@@ -281,7 +292,10 @@ class AgentService:
                     session.ticks.move_to_end(payload.tick_id)
                     while len(session.ticks) > MAX_TICK_CACHE:
                         session.ticks.popitem(last=False)
-                    diagnostics.summary("tick_diff.skipped", result="unchanged")
+                    diagnostics.record(
+                        "DEBUG", diagnostics.FROM, diagnostics.TGS,
+                        tool_call="tick_diff.skipped", result="unchanged",
+                    )
                     ctx = diagnostics.context.get()
                     if ctx is not None:
                         ctx["outcome"] = "unchanged"
@@ -317,9 +331,9 @@ class AgentService:
                 started = time.monotonic()
                 outcome = "success"
                 generated_action_count = 0
-                diagnostics.summary(
-                    "generation.started",
-                    result="started",
+                diagnostics.record(
+                    "DEBUG", diagnostics.TO, diagnostics.LLM,
+                    tool_call="generation.started", result="started",
                     timeout_ms=round(self.generation_deadline_seconds * 1000),
                     event_count=len(payload.events),
                 )
@@ -334,7 +348,10 @@ class AgentService:
                         if not fits(messages) and summary_included:
                             messages[-1]["content"] = user_message
                             summary_included = False
-                            diagnostics.summary("round_summary.omitted", result="context_budget")
+                            diagnostics.record(
+                                "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+                                tool_call="round_summary.omitted", result="context_budget",
+                            )
                         while not fits(messages) and len(messages) > 2:
                             del messages[1:3]
                             evicted += 1
@@ -381,13 +398,15 @@ class AgentService:
                         for tick_id in dropped_result_ticks:
                             session.pending_action_results.pop(tick_id)
                         if dropped:
-                            diagnostics.summary(
-                                "pending_events.dropped", level="WARNING",
+                            diagnostics.record(
+                                "WARN", diagnostics.LOCAL, diagnostics.AGENT,
+                                tool_call="pending_events.dropped",
                                 result="context_budget", event_count=dropped,
                             )
                         if dropped_results:
-                            diagnostics.summary(
-                                "pending_action_results.dropped", level="WARNING",
+                            diagnostics.record(
+                                "WARN", diagnostics.LOCAL, diagnostics.AGENT,
+                                tool_call="pending_action_results.dropped",
                                 result="context_budget", result_count=dropped_results,
                             )
                     if pending_events or pending_action_results:
@@ -397,40 +416,24 @@ class AgentService:
                         generated_action_count = len(actions)
                 except ContextBudgetError:
                     outcome = "context_budget_exceeded"
-                    logger.warning("Current model request exceeds the configured context budget")
                     actions = []
                 except TimeoutError:
                     outcome = "generation_deadline"
-                    if _legacy_warning_needed():
-                        logger.warning(
-                            "LLM generation exceeded %.1fs deadline for round=%s tick_id=%s",
-                            self.generation_deadline_seconds,
-                            diagnostics.sanitize(payload.round_id),
-                            diagnostics.sanitize(payload.tick_id),
-                        )
+                    actions = []
+                except ProviderTimeoutError:
+                    outcome = "provider_timeout"
                     actions = []
                 except ProviderError:
-                    ctx = diagnostics.context.get() or {}
-                    outcome = (
-                        "provider_timeout"
-                        if ctx.get("provider_outcome") == "provider_timeout"
-                        else "provider_error"
-                    )
-                    if _legacy_warning_needed():
-                        logger.warning(
-                            "Provider error for round=%s tick_id=%s",
-                            diagnostics.sanitize(payload.round_id),
-                            diagnostics.sanitize(payload.tick_id),
-                        )
+                    outcome = "provider_error"
                     actions = []
                 except Exception as exc:
                     ctx = diagnostics.context.get()
                     if ctx is not None:
                         ctx["outcome"] = "unknown_error"
-                    diagnostics.summary(
-                        "generation.result",
-                        level="WARNING",
-                        result="unknown_error",
+                    diagnostics.record(
+                        "ERROR", diagnostics.LOCAL, diagnostics.AGENT,
+                        tool_call="generation.result", result="unknown_error",
+                        round_id=payload.round_id, tick_id=payload.tick_id,
                         error_type=type(exc).__name__,
                         elapsed_ms=round((time.monotonic() - started) * 1000, 2),
                     )
@@ -520,16 +523,21 @@ class AgentService:
                 if ctx is not None:
                     ctx["outcome"] = outcome
                     ctx["summary_result"] = summary_result
-                diagnostics.emit(
-                    "generation.result",
-                    outcome=outcome,
-                    elapsed_ms=round((time.monotonic() - started) * 1000, 2),
-                    actions=[action.model_dump(mode="json") for action in actions],
+                diagnostics.raw(
+                    diagnostics.TO, diagnostics.TGS,
+                    {"event": "generation.result", "outcome": outcome,
+                     "elapsed_ms": round((time.monotonic() - started) * 1000, 2),
+                     "actions": [action.model_dump(mode="json") for action in actions]},
                 )
-                diagnostics.summary(
-                    "generation.result",
-                    level="WARNING" if outcome != "success" else "INFO",
+                diagnostics.record(
+                    "WARN" if outcome == "context_budget_exceeded"
+                    else "ERROR" if outcome in {"provider_error", "unknown_error"}
+                    else "INFO" if outcome == "success"
+                    else "WARN",
+                    diagnostics.TO, diagnostics.TGS,
+                    tool_call="generation.result",
                     result=summary_result,
+                    round_id=payload.round_id, tick_id=payload.tick_id,
                     elapsed_ms=round((time.monotonic() - started) * 1000, 2),
                     timeout_ms=(
                         round(self.generation_deadline_seconds * 1000)
@@ -585,7 +593,10 @@ class AgentService:
                 if removed and self._summaries_enabled():
                     self._schedule_summary(session, removed)
                 if evicted:
-                    diagnostics.summary("context.eviction", evicted_turns=evicted)
+                    diagnostics.record(
+                        "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+                        tool_call="context.eviction", evicted_turns=evicted,
+                    )
                 return response
 
     @staticmethod
@@ -600,7 +611,10 @@ class AgentService:
 
     def _schedule_summary(self, session: RoundSession, removed: list[dict[str, str]]) -> None:
         if session.summary_task is not None and not session.summary_task.done():
-            diagnostics.summary("round_summary.skipped", result="busy")
+            diagnostics.record(
+                "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+                tool_call="round_summary.skipped", result="busy",
+            )
             return
         observations = []
         size = 0
@@ -608,7 +622,10 @@ class AgentService:
             content = message.get("content", "")
             length = len(content.encode("utf-8"))
             if size + length > MAX_INPUT_BYTES:
-                diagnostics.summary("round_summary.skipped", result="input_budget")
+                diagnostics.record(
+                    "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+                    tool_call="round_summary.skipped", result="input_budget",
+                )
                 continue
             observations.insert(0, content)
             size += length
@@ -627,15 +644,25 @@ class AgentService:
                     raise ValueError("invalid summary")
                 if not session.closed and revision == session.summary_revision:
                     session.summary = result
-                    diagnostics.summary("round_summary.updated", result="success")
+                    diagnostics.record(
+                        "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+                        tool_call="round_summary.updated", result="success",
+                    )
                 else:
-                    diagnostics.summary("round_summary.skipped", result="stale")
+                    diagnostics.record(
+                        "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+                        tool_call="round_summary.skipped", result="stale",
+                    )
             except asyncio.CancelledError:
-                diagnostics.summary("round_summary.failed", result="cancelled")
+                diagnostics.record(
+                    "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+                    tool_call="round_summary.failed", result="cancelled",
+                )
                 raise
             except Exception as exc:  # noqa: BLE001 - summary failure must not fail ticks.
-                diagnostics.summary(
-                    "round_summary.failed", level="WARNING", result="error",
+                diagnostics.record(
+                    "WARN", diagnostics.LOCAL, diagnostics.AGENT,
+                    tool_call="round_summary.failed", result="error",
                     error_type=type(exc).__name__,
                 )
 
@@ -665,12 +692,16 @@ class AgentService:
             size -= event_size
             dropped += event_count
         if events:
-            diagnostics.summary(
-                "pending_events.retained", result="provider_failure", event_count=count,
+            diagnostics.record(
+                "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+                tool_call="pending_events.retained", result="provider_failure",
+                event_count=count,
             )
         if dropped:
-            diagnostics.summary(
-                "pending_events.dropped", level="WARNING", result="capacity", event_count=dropped,
+            diagnostics.record(
+                "WARN", diagnostics.LOCAL, diagnostics.AGENT,
+                tool_call="pending_events.dropped", result="capacity",
+                event_count=dropped,
             )
         result_sizes = [
             (
@@ -690,13 +721,15 @@ class AgentService:
             result_size -= batch_size
             dropped_result_count += batch_count
         if results:
-            diagnostics.summary(
-                "pending_action_results.retained", result="provider_failure",
-                result_count=result_count,
+            diagnostics.record(
+                "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+                tool_call="pending_action_results.retained",
+                result="provider_failure", result_count=result_count,
             )
         if dropped_result_count:
-            diagnostics.summary(
-                "pending_action_results.dropped", level="WARNING", result="capacity",
+            diagnostics.record(
+                "WARN", diagnostics.LOCAL, diagnostics.AGENT,
+                tool_call="pending_action_results.dropped", result="capacity",
                 result_count=dropped_result_count,
             )
 

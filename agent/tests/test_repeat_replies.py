@@ -506,7 +506,7 @@ def test_openai_compatible_sends_prior_action_history_as_assistant_text():
     assert "tool_calls" not in sent[2]
 
 
-def test_guard_summary_correlation_and_sanitized_suppression(caplog, capsys):
+def test_guard_summary_correlation_and_sanitized_suppression(capsys):
     async def run():
         provider = ScriptedProvider(
             ((REPLY,), ({**REPLY, "message": "  PLEASE report  TO the bridge now. "},))
@@ -529,9 +529,10 @@ def test_guard_summary_correlation_and_sanitized_suppression(caplog, capsys):
         {"type": "radio", "event_id": "opaque&lt;id&gt;"}
     ]
     assert "not proven answers" in provider.calls[-1][0]["content"]
-    assert "communication.suppressed" in capsys.readouterr().out
-    assert "text_sha256=" in caplog.text
-    assert REPLY["message"] not in caplog.text
+    output = capsys.readouterr().out
+    assert "communication.suppressed" in output
+    assert "text_sha256=" in output
+    assert REPLY["message"] not in output
 
 
 def test_guard_can_be_disabled(monkeypatch):

@@ -68,8 +68,8 @@ Summary failures, invalid results, timeouts, input-budget skips, busy skips and 
 leave ticks operational without claiming a successful update; the last valid summary is retained
 unless reset or disabled. Metadata-only `round_summary.updated`, `round_summary.failed`,
 `round_summary.skipped`, and `round_summary.omitted` diagnostics expose outcomes without logging
-summary content. For safe inspection, use those diagnostics in the default `LLM_DIAGNOSTICS=summary`
-mode; detailed diagnostics and traffic reports can contain summary and other player data even after
+summary content. For safe inspection, use those diagnostics at the default `LOG_LEVEL=INFO`;
+`LOG_LEVEL=DEBUG` and traffic reports can contain summary and other player data even after
 redaction, so restrict access and retention and do not share them. No summary-inspection endpoint or
 durable storage is provided.
 
@@ -198,13 +198,17 @@ ensure exactly-once game execution or deduplicate restored events sent under a n
 
 ## Diagnostics and privacy
 
-Application diagnostics default to concise summary mode when `LLM_DIAGNOSTICS` is unset; set it to
-`summary` for the same mode. Set it to `on`, `true`, or `1` to include detailed sanitized JSON
-diagnostics in addition to the summaries. Set it to `off`, `false`, or `0` to disable application
-diagnostics; ordinary warnings remain. Recreate the container after changing `.env`.
+The `LOG_LEVEL` environment variable controls application logging (default `INFO`:
+`DEBUG < INFO < WARN < ERROR`). Each line is human-readable and single-line: `{ISO-8601 UTC}Z
+{LEVEL}: {TO|FROM|--} ({TGS|LLM|AGENT}) - {tool_call} "message" key=value...`, where `TO`/`FROM`
+indirection toward or from the game server (`TGS`) or the LLM provider (`LLM`), and `-- (AGENT)`
+marks agent-internal events. `WARN` adds provider fallback switches and timeouts; `ERROR` restricts
+output to startup failures, provider or TGS unavailability, and crashes; `DEBUG` additionally emits
+raw JSON request/response bodies. API keys and secret-looking fields are sanitized as `[REDACTED]`,
+but `DEBUG` can still contain player text. Recreate the container after changing `.env`.
 
 Set `LLM_TRAFFIC_REPORT=on` to additionally print a readable, single-line report for each validated
-tick. It works independently of `LLM_DIAGNOSTICS`, including when diagnostics are off:
+tick. It works independently of `LOG_LEVEL`, including at `ERROR`:
 
 ```text
 2026-12-06T01:23:45.678Z INFO traffic.report request_id="abc" round_id="round-a" tick_id=145 result="proposed" http_status=200 agent_processing_ms=1200 inputs=1 actions=1 prior_results=0 input[0]{type="radio" source="Crew" channel="Common" text="AI, report."} proposed[0]{type="say_radio" message="All clear." channel="Common"}

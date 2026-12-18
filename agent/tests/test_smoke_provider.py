@@ -41,7 +41,7 @@ def smoke_provider():
 
 def test_synthetic_radio_and_action_results_through_real_provider_http(monkeypatch, smoke_provider):
     monkeypatch.setenv("AGENT_TOKEN", "smoke-test-token")
-    monkeypatch.setenv("LLM_DIAGNOSTICS", "off")
+    monkeypatch.setenv("LOG_LEVEL", "ERROR")
     provider = OpenAICompatibleProvider(base_url=f"{smoke_provider}/v1", model="smoke")
     service = AgentService(provider)
     monkeypatch.setattr("app.main.create_service", lambda: service)
