@@ -120,6 +120,21 @@
           "title": "Message",
           "type": "string"
         },
+        "photo_ref": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Ref from the latest photos list; the game validates it and rejects unknown refs. Never guess or reuse stale photo refs.",
+          "title": "Photo Ref"
+        },
         "target_ref": {
           "maxLength": 64,
           "minLength": 1,
@@ -206,6 +221,29 @@
         "type"
       ],
       "title": "StateLaws",
+      "type": "object"
+    },
+    "TakePicture": {
+      "additionalProperties": false,
+      "properties": {
+        "target_ref": {
+          "description": "Entity ref from the latest snapshot.entities",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Target Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "take_picture",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "target_ref"
+      ],
+      "title": "TakePicture",
       "type": "object"
     },
     "ToggleCameraLight": {
@@ -322,6 +360,7 @@
             "say_radio": "#/$defs/SayRadio",
             "set_door_electrified": "#/$defs/SetDoorElectrified",
             "state_laws": "#/$defs/StateLaws",
+            "take_picture": "#/$defs/TakePicture",
             "toggle_camera_light": "#/$defs/ToggleCameraLight",
             "toggle_door_bolt": "#/$defs/ToggleDoorBolt",
             "toggle_door_open": "#/$defs/ToggleDoorOpen",
@@ -360,6 +399,9 @@
           },
           {
             "$ref": "#/$defs/Examine"
+          },
+          {
+            "$ref": "#/$defs/TakePicture"
           },
           {
             "$ref": "#/$defs/ToggleDoorOpen"

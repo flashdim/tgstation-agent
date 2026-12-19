@@ -17,11 +17,13 @@ from app.protocol import (
     MAX_EVENTS,
     MAX_EXAMINE_TEXT,
     MAX_PAYLOAD_BYTES,
+    MAX_PHOTO_SUMMARY,
     ActionResult,
     Camera,
     CameraDestination,
     Event,
     Examine,
+    TakePicture,
     TickRequest,
     TickResponse,
 )
@@ -40,6 +42,7 @@ MAX_ROUND_SESSIONS = 64
 GENERATION_DEADLINE_SECONDS = 10.0
 CREW_EVENT_TYPES = {"radio": "crew_radio", "speech": "crew_speech", "pda": "crew_pda"}
 MAX_EXAMINE_PROMPT_TEXT = MAX_EXAMINE_TEXT // 2
+MAX_PHOTO_SUMMARY_PROMPT_TEXT = MAX_PHOTO_SUMMARY // 2
 
 
 class TickConflictError(Exception):
@@ -80,6 +83,8 @@ class RoundSession:
     action_communication_sources: OrderedDict[tuple[int, int], list[dict]] = field(
         default_factory=OrderedDict
     )
+    # Tick at which each photo ref was first observed; agent-side annotation only, never sent to the game.
+    photo_first_seen_ticks: dict[str, int] = field(default_factory=dict)
     camera_destinations: list[CameraDestination] | None = None
     camera_destinations_truncated: bool = False
     summary: str = ""
@@ -251,6 +256,8 @@ class AgentService:
                     )
 
                 self._update_camera_destinations(session, payload.camera)
+                for photo in payload.photos or ():
+                    session.photo_first_seen_ticks.setdefault(photo.ref, payload.tick_id)
 
                 if cached is None or session.ledger.last_tick != payload.tick_id:
                     session.ledger.begin(payload)
@@ -313,7 +320,7 @@ class AgentService:
                 user_message = self._user_message(
                     payload, communications, pending_events,
                     session.camera_destinations, session.camera_destinations_truncated,
-                    pending_action_results, session.action_communication_sources,
+                    pending_action_results, session.action_communication_sources, session.photo_first_seen_ticks,
                 )
                 messages = [{"role": "system", "content": system_message}, *session.messages]
                 messages.append({"role": "user", "content": user_message})
@@ -361,7 +368,7 @@ class AgentService:
                                 payload, communications, pending_events,
                                 session.camera_destinations,
                                 session.camera_destinations_truncated,
-                                pending_action_results, session.action_communication_sources,
+                                pending_action_results, session.action_communication_sources, session.photo_first_seen_ticks,
                             )
                         dropped = 0
                         dropped_ticks = []
@@ -373,7 +380,7 @@ class AgentService:
                                 payload, communications, pending_events,
                                 session.camera_destinations,
                                 session.camera_destinations_truncated,
-                                pending_action_results, session.action_communication_sources,
+                                pending_action_results, session.action_communication_sources, session.photo_first_seen_ticks,
                             )
                         dropped_result_ticks = []
                         dropped_results = 0
@@ -385,7 +392,7 @@ class AgentService:
                                 payload, communications, pending_events,
                                 session.camera_destinations,
                                 session.camera_destinations_truncated,
-                                pending_action_results, session.action_communication_sources,
+                                pending_action_results, session.action_communication_sources, session.photo_first_seen_ticks,
                             )
                         if not fits(messages):
                             raise ContextBudgetError("current request exceeds context budget")
@@ -447,7 +454,8 @@ class AgentService:
                 actions = [
                     action
                     for action in actions
-                    if not isinstance(action, Examine) or action.target_ref in snapshot_refs
+                    if not isinstance(action, (Examine, TakePicture))
+                    or action.target_ref in snapshot_refs
                 ]
                 if any(action.type == "jump_to_camera" for action in actions):
                     destinations = {
@@ -742,8 +750,14 @@ class AgentService:
         camera_destinations_truncated: bool | None = None,
         pending_action_results: dict[int, list[ActionResult]] | None = None,
         action_communication_sources: dict[tuple[int, int], list[dict]] | None = None,
+        photo_first_seen_ticks: dict[str, int] | None = None,
     ) -> str:
         observations = payload.model_dump(exclude={"laws", "personality_presets"})
+        if photo_first_seen_ticks and observations["photos"] is not None:
+            for entry in observations["photos"]:
+                first_seen = photo_first_seen_ticks.get(entry["ref"])
+                if first_seen is not None:
+                    entry["first_seen_tick"] = first_seen
         if communications is not None:
             observations["recent_outgoing_communications"] = communications
         camera = observations["camera"]
@@ -777,6 +791,11 @@ class AgentService:
                 result["examine_text"] = examine_text[:MAX_EXAMINE_PROMPT_TEXT]
                 if len(examine_text) > MAX_EXAMINE_PROMPT_TEXT:
                     result["examine_text"] += "[truncated]"
+            photo_summary = result.pop("photo_summary")
+            if photo_summary is not None:
+                result["photo_summary"] = photo_summary[:MAX_PHOTO_SUMMARY_PROMPT_TEXT]
+                if len(photo_summary) > MAX_PHOTO_SUMMARY_PROMPT_TEXT:
+                    result["photo_summary"] += "[truncated]"
             crew_manifest = result.pop("crew_manifest")
             if crew_manifest is not None:
                 result["crew_manifest"] = crew_manifest

@@ -289,7 +289,7 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/tick", response_model=TickResponse, dependencies=[Depends(require_agent_token)])
+@app.post("/tick", response_model=TickResponse, response_model_exclude_none=True, dependencies=[Depends(require_agent_token)])
 async def tick(payload: TickRequest, request: Request) -> TickResponse:
     if traffic_report.enabled():
         request.state.traffic_payload = payload

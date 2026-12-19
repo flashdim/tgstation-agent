@@ -9,9 +9,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 PROTOCOL_VERSION = 1
 MAX_EVENTS = 50
 MAX_ENTITIES = 60
+MAX_STORED_PHOTOS = 32
 MAX_ACTIONS = 3
 MAX_TEXT = 500
 MAX_EXAMINE_TEXT = 2_000
+MAX_PHOTO_SUMMARY = 2_000
 MAX_STATION_NAME = 80
 MAX_EVENT_ID = 64
 MAX_PERSONALITY_PRESETS = 16
@@ -23,6 +25,7 @@ MAX_PAYLOAD_BYTES = 64 * 1024
 
 Text = Annotated[str, Field(max_length=MAX_TEXT)]
 ExamineText = Annotated[str, Field(max_length=MAX_EXAMINE_TEXT)]
+PhotoSummary = Annotated[str, Field(max_length=MAX_PHOTO_SUMMARY)]
 Ref = Annotated[str, Field(min_length=1, max_length=64)]
 EventId = Annotated[
     str, Field(min_length=1, max_length=MAX_EVENT_ID, pattern=r"^[A-Za-z0-9_-]+$")
@@ -212,6 +215,15 @@ class ActionResult(_Model):
                 },
                 {
                     "if": {
+                        "properties": {"photo_summary": {"type": "string"}},
+                        "required": ["photo_summary"],
+                    },
+                    "then": {
+                        "properties": {"type": {"const": "take_picture"}, "ok": {"const": True}}
+                    },
+                },
+                {
+                    "if": {
                         "properties": {"alert_list": {"type": "object"}},
                         "required": ["alert_list"],
                     },
@@ -236,6 +248,9 @@ class ActionResult(_Model):
     ok: bool
     examine_text: ExamineText | None = Field(
         default=None, description="Untrusted text returned by a successful examine action"
+    )
+    photo_summary: PhotoSummary | None = Field(
+        default=None, description="Bounded text summary of a successful take_picture capture"
     )
     crew_manifest: CrewManifestData | None = Field(
         default=None, description="Crew manifest UI data returned by a successful crew_manifest action"
@@ -274,6 +289,12 @@ class ActionResult(_Model):
     def validate_examine_text(self) -> Self:
         if self.examine_text is not None and (self.type != "examine" or not self.ok):
             raise ValueError("examine_text is only valid for successful examine results")
+        return self
+
+    @model_validator(mode="after")
+    def validate_photo_summary(self) -> Self:
+        if self.photo_summary is not None and (self.type != "take_picture" or not self.ok):
+            raise ValueError("photo_summary is only valid for successful take_picture results")
         return self
 
     @model_validator(mode="after")
@@ -393,6 +414,11 @@ class Snapshot(_Model):
     truncated: bool = False
 
 
+class StoredPhoto(_Model):
+    ref: Ref = Field(description="Opaque photo reference (e.g. [photo_1]); use it as pda_message.photo_ref")
+    name: Text = Field(description="Human-readable photo label supplied by the game")
+
+
 class PersonalityPreset(_Model):
     id: PersonalityPresetId
     tone: Tone
@@ -414,6 +440,12 @@ class TickRequest(_Model):
     laws: list[Law]
     status: Status
     camera: Camera
+    photos: list[StoredPhoto] | None = Field(
+        default=None,
+        max_length=MAX_STORED_PHOTOS,
+        description="Photos stored on the AI's silicon camera, newest-cap applied by the game; "
+                    "null when none are attached",
+    )
     events: list[Event] = Field(default_factory=list, max_length=MAX_EVENTS)
     dropped_events: int = Field(default=0, ge=0)
     action_results: list[ActionResult] = Field(
@@ -427,6 +459,10 @@ class TickRequest(_Model):
             preset_ids = [preset.id for preset in self.personality_presets]
             if len(preset_ids) != len(set(preset_ids)):
                 raise ValueError("personality preset IDs must be unique")
+        if self.photos is not None:
+            photo_refs = [photo.ref for photo in self.photos]
+            if len(photo_refs) != len(set(photo_refs)):
+                raise ValueError("stored photo refs must be unique")
         return self
 
 
@@ -464,6 +500,11 @@ class PdaMessage(_Model):
     type: Literal["pda_message"]
     target_ref: Ref
     message: Text
+    photo_ref: Ref | None = Field(
+        default=None,
+        description="Ref from the latest photos list; the game validates it and rejects unknown "
+                    "refs. Never guess or reuse stale photo refs.",
+    )
 
 
 class JumpToCamera(_Model):
@@ -480,6 +521,11 @@ class TrackMob(_Model):
 
 class Examine(_Model):
     type: Literal["examine"]
+    target_ref: Ref = Field(description="Entity ref from the latest snapshot.entities")
+
+
+class TakePicture(_Model):
+    type: Literal["take_picture"]
     target_ref: Ref = Field(description="Entity ref from the latest snapshot.entities")
 
 
@@ -518,6 +564,7 @@ Action = Annotated[
     | JumpToCamera
     | TrackMob
     | Examine
+    | TakePicture
     | ToggleDoorOpen
     | ToggleDoorBolt
     | SetDoorElectrified

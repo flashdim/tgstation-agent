@@ -53,6 +53,14 @@ class TickDiff:
                 "entities": entities,
                 "truncated": tick.snapshot.truncated if tick.snapshot is not None else False,
             },
+            "photos": (
+                [
+                    {"ref": photo.ref, "name": photo.name}
+                    for photo in sorted(tick.photos or (), key=lambda item: item.ref)
+                ]
+                if tick.photos is not None
+                else None
+            ),
         }
         encoded = json.dumps(context, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
         return hashlib.sha256(encoded.encode("utf-8")).digest()

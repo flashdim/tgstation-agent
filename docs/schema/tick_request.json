@@ -28,6 +28,28 @@
         {
           "if": {
             "properties": {
+              "photo_summary": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "photo_summary"
+            ]
+          },
+          "then": {
+            "properties": {
+              "ok": {
+                "const": true
+              },
+              "type": {
+                "const": "take_picture"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
               "alert_list": {
                 "type": "object"
               }
@@ -128,6 +150,20 @@
         "ok": {
           "title": "Ok",
           "type": "boolean"
+        },
+        "photo_summary": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Bounded text summary of a successful take_picture capture",
+          "title": "Photo Summary"
         },
         "reason": {
           "anyOf": [
@@ -1184,6 +1220,30 @@
       ],
       "title": "Status",
       "type": "object"
+    },
+    "StoredPhoto": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "Human-readable photo label supplied by the game",
+          "maxLength": 500,
+          "title": "Name",
+          "type": "string"
+        },
+        "ref": {
+          "description": "Opaque photo reference (e.g. [photo_1]); use it as pda_message.photo_ref",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Ref",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "name"
+      ],
+      "title": "StoredPhoto",
+      "type": "object"
     }
   },
   "additionalProperties": false,
@@ -1235,6 +1295,23 @@
       ],
       "default": null,
       "title": "Personality Presets"
+    },
+    "photos": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/StoredPhoto"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Photos stored on the AI's silicon camera, newest-cap applied by the game; null when none are attached",
+      "title": "Photos"
     },
     "round_id": {
       "anyOf": [
