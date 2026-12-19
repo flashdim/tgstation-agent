@@ -86,6 +86,39 @@ def test_photos_reach_the_model_observation_as_null_or_list():
     assert with_photos["photos"] == [{"ref": "[photo_1]", "name": "Image 1"}]
 
 
+def test_photos_carry_the_first_seen_tick_into_model_observations():
+    async def exercise():
+        observed = []
+
+        class CapturingProvider:
+            def __init__(self, outputs):
+                self.outputs = iter(outputs)
+
+            async def generate(self, messages):
+                observed.append(json.loads(messages[-1]["content"]))
+                return [ADAPTER.validate_python(action) for action in next(self.outputs)]
+
+        service, sessions = AgentService(CapturingProvider([[], []])), SessionStore()
+        await service.process_tick(tick(5, photos=[
+            {"ref": "[photo_1]", "name": "Image 1"},
+        ]), sessions)
+        await service.process_tick(tick(6, photos=[
+            {"ref": "[photo_1]", "name": "Image 1"},
+            {"ref": "[photo_2]", "name": "Image 2"},
+        ]), sessions)
+
+        # The stamp is the tick at which the service first saw each ref, and it stays put.
+        assert observed[0]["photos"] == [
+            {"ref": "[photo_1]", "name": "Image 1", "first_seen_tick": 5},
+        ]
+        assert observed[1]["photos"] == [
+            {"ref": "[photo_1]", "name": "Image 1", "first_seen_tick": 5},
+            {"ref": "[photo_2]", "name": "Image 2", "first_seen_tick": 6},
+        ]
+
+    asyncio.run(exercise())
+
+
 def test_pda_message_photo_ref_passes_through_service_unfiltered():
     async def exercise():
         provider = Provider([[
