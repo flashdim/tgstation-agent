@@ -83,6 +83,8 @@ class RoundSession:
     action_communication_sources: OrderedDict[tuple[int, int], list[dict]] = field(
         default_factory=OrderedDict
     )
+    # Tick at which each photo ref was first observed; agent-side annotation only, never sent to the game.
+    photo_first_seen_ticks: dict[str, int] = field(default_factory=dict)
     camera_destinations: list[CameraDestination] | None = None
     camera_destinations_truncated: bool = False
     summary: str = ""
@@ -254,6 +256,8 @@ class AgentService:
                     )
 
                 self._update_camera_destinations(session, payload.camera)
+                for photo in payload.photos or ():
+                    session.photo_first_seen_ticks.setdefault(photo.ref, payload.tick_id)
 
                 if cached is None or session.ledger.last_tick != payload.tick_id:
                     session.ledger.begin(payload)
@@ -316,7 +320,7 @@ class AgentService:
                 user_message = self._user_message(
                     payload, communications, pending_events,
                     session.camera_destinations, session.camera_destinations_truncated,
-                    pending_action_results, session.action_communication_sources,
+                    pending_action_results, session.action_communication_sources, session.photo_first_seen_ticks,
                 )
                 messages = [{"role": "system", "content": system_message}, *session.messages]
                 messages.append({"role": "user", "content": user_message})
@@ -364,7 +368,7 @@ class AgentService:
                                 payload, communications, pending_events,
                                 session.camera_destinations,
                                 session.camera_destinations_truncated,
-                                pending_action_results, session.action_communication_sources,
+                                pending_action_results, session.action_communication_sources, session.photo_first_seen_ticks,
                             )
                         dropped = 0
                         dropped_ticks = []
@@ -376,7 +380,7 @@ class AgentService:
                                 payload, communications, pending_events,
                                 session.camera_destinations,
                                 session.camera_destinations_truncated,
-                                pending_action_results, session.action_communication_sources,
+                                pending_action_results, session.action_communication_sources, session.photo_first_seen_ticks,
                             )
                         dropped_result_ticks = []
                         dropped_results = 0
@@ -388,7 +392,7 @@ class AgentService:
                                 payload, communications, pending_events,
                                 session.camera_destinations,
                                 session.camera_destinations_truncated,
-                                pending_action_results, session.action_communication_sources,
+                                pending_action_results, session.action_communication_sources, session.photo_first_seen_ticks,
                             )
                         if not fits(messages):
                             raise ContextBudgetError("current request exceeds context budget")
@@ -746,8 +750,14 @@ class AgentService:
         camera_destinations_truncated: bool | None = None,
         pending_action_results: dict[int, list[ActionResult]] | None = None,
         action_communication_sources: dict[tuple[int, int], list[dict]] | None = None,
+        photo_first_seen_ticks: dict[str, int] | None = None,
     ) -> str:
         observations = payload.model_dump(exclude={"laws", "personality_presets"})
+        if photo_first_seen_ticks and observations["photos"] is not None:
+            for entry in observations["photos"]:
+                first_seen = photo_first_seen_ticks.get(entry["ref"])
+                if first_seen is not None:
+                    entry["first_seen_tick"] = first_seen
         if communications is not None:
             observations["recent_outgoing_communications"] = communications
         camera = observations["camera"]

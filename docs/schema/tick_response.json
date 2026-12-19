@@ -120,6 +120,21 @@
           "title": "Message",
           "type": "string"
         },
+        "photo_ref": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Ref from the latest photos list; the game validates it and rejects unknown refs. Never guess or reuse stale photo refs.",
+          "title": "Photo Ref"
+        },
         "target_ref": {
           "maxLength": 64,
           "minLength": 1,
