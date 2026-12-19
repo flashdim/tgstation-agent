@@ -7,6 +7,7 @@ from app.protocol import (
     MAX_EXAMINE_TEXT,
     MAX_PERSONALITY_PRESET_ID,
     MAX_PERSONALITY_PRESETS,
+    MAX_PHOTO_SUMMARY,
     MAX_STATION_NAME,
     Action,
     TickRequest,
@@ -429,6 +430,40 @@ def test_examine_result_is_optional_bounded_and_examine_only():
         )
 
 
+def test_take_picture_result_is_optional_bounded_and_take_picture_only():
+    result = {"action_index": 0, "type": "take_picture", "ok": True}
+    assert TickRequest.model_validate({**REQ, "action_results": [result]}).action_results[
+        0
+    ].photo_summary is None
+    text = "x" * MAX_PHOTO_SUMMARY
+    parsed = TickRequest.model_validate(
+        {**REQ, "action_results": [{**result, "photo_summary": text}]}
+    )
+    assert parsed.action_results[0].photo_summary == text
+    with pytest.raises(ValidationError):
+        TickRequest.model_validate(
+            {**REQ, "action_results": [{**result, "photo_summary": text + "x"}]}
+        )
+    with pytest.raises(ValidationError):
+        TickRequest.model_validate(
+            {
+                **REQ,
+                "action_results": [
+                    {"action_index": 0, "type": "track_mob", "ok": True, "photo_summary": "text"}
+                ],
+            }
+        )
+    with pytest.raises(ValidationError):
+        TickRequest.model_validate(
+            {
+                **REQ,
+                "action_results": [
+                    {"action_index": 0, "type": "take_picture", "ok": False, "photo_summary": "text"}
+                ],
+            }
+        )
+
+
 def test_examine_result_constraints_are_exported_in_schema():
     schema = TickRequest.model_json_schema()["$defs"]["ActionResult"]
     condition = schema["allOf"][0]
@@ -437,6 +472,16 @@ def test_examine_result_constraints_are_exported_in_schema():
     assert condition["then"]["properties"]["type"] == {"const": "examine"}
     assert condition["then"]["properties"]["ok"] == {"const": True}
     assert schema["properties"]["examine_text"]["anyOf"][0]["maxLength"] == MAX_EXAMINE_TEXT
+
+
+def test_photo_summary_constraints_are_exported_in_schema():
+    schema = TickRequest.model_json_schema()["$defs"]["ActionResult"]
+    condition = schema["allOf"][1]
+
+    assert condition["if"]["required"] == ["photo_summary"]
+    assert condition["then"]["properties"]["type"] == {"const": "take_picture"}
+    assert condition["then"]["properties"]["ok"] == {"const": True}
+    assert schema["properties"]["photo_summary"]["anyOf"][0]["maxLength"] == MAX_PHOTO_SUMMARY
 
 
 def test_action_result_response_tick_id_is_optional_and_positive():

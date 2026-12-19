@@ -170,6 +170,14 @@ def _function_tools() -> list[dict[str, object]]:
                 "Never guess or reuse an old ref, and respect the game's examine cooldown; avoid "
                 "repeating an examine unless new information is needed."
             )
+        elif action_type == "take_picture":
+            description = (
+                "Take a picture of a visible entity using its ref from the latest "
+                "snapshot.entities only. The game stores the photo on your silicon camera; "
+                "you receive a short text confirmation, never the image itself. Capture can "
+                "fail while the camera is recharging or the target leaves camera view; never "
+                "guess or reuse an old ref, and avoid taking pictures needlessly."
+            )
         elif action_type == "say_radio":
             description = (
                 "Speak to crew over an available, authorized radio channel, including ordinary "
