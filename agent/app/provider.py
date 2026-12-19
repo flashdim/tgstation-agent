@@ -134,6 +134,7 @@ def _function_tools() -> list[dict[str, object]]:
         for prop in parameters.get("properties", {}).values():
             if "const" in prop:
                 prop["enum"] = [prop.pop("const")]
+            _flatten_nullable(prop)
         action_type = parameters["properties"]["type"]["enum"][0]
         description = f"Perform the {action_type} action."
         if action_type == "state_laws":
@@ -192,7 +193,9 @@ def _function_tools() -> list[dict[str, object]]:
         elif action_type == "pda_message":
             description = (
                 "Message a current messenger-network target_ref; never guess or reuse refs. Use "
-                "pda_message for private communications to a supplied current target_ref."
+                "pda_message for private communications to a supplied current target_ref. "
+                "Optionally attach one of your stored photos by setting photo_ref to a ref from "
+                "the latest photos list; the game rejects unknown or stale photo refs."
             )
         elif action_type == "track_mob":
             description = (
@@ -233,6 +236,23 @@ def _function_tools() -> list[dict[str, object]]:
             }
         )
     return tools
+
+
+def _flatten_nullable(prop: dict) -> None:
+    """Fold Pydantic's ``anyOf: [<type>, {type: null}]`` into a flat ``nullable`` schema.
+
+    Live function declarations only accept the flat OpenAPI-style subset; optional action
+    fields like ``PdaMessage.photo_ref`` must not reach them as ``anyOf``.
+    """
+    branches = prop.pop("anyOf", None)
+    if not branches:
+        return
+    non_null = [branch for branch in branches if branch.get("type") != "null"]
+    if len(non_null) != 1 or len(non_null) == len(branches):
+        prop["anyOf"] = branches  # Not a simple optional; leave unions intact for other consumers.
+        return
+    prop.update({key: value for key, value in non_null[0].items() if key not in prop})
+    prop["nullable"] = True
 
 
 _LIVE_SCHEMA_KEYS = {

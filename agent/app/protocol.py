@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 PROTOCOL_VERSION = 1
 MAX_EVENTS = 50
 MAX_ENTITIES = 60
+MAX_STORED_PHOTOS = 32
 MAX_ACTIONS = 3
 MAX_TEXT = 500
 MAX_EXAMINE_TEXT = 2_000
@@ -413,6 +414,11 @@ class Snapshot(_Model):
     truncated: bool = False
 
 
+class StoredPhoto(_Model):
+    ref: Ref = Field(description="Opaque photo reference (e.g. [photo_1]); use it as pda_message.photo_ref")
+    name: Text = Field(description="Human-readable photo label supplied by the game")
+
+
 class PersonalityPreset(_Model):
     id: PersonalityPresetId
     tone: Tone
@@ -434,6 +440,12 @@ class TickRequest(_Model):
     laws: list[Law]
     status: Status
     camera: Camera
+    photos: list[StoredPhoto] | None = Field(
+        default=None,
+        max_length=MAX_STORED_PHOTOS,
+        description="Photos stored on the AI's silicon camera, newest-cap applied by the game; "
+                    "null when none are attached",
+    )
     events: list[Event] = Field(default_factory=list, max_length=MAX_EVENTS)
     dropped_events: int = Field(default=0, ge=0)
     action_results: list[ActionResult] = Field(
@@ -447,6 +459,10 @@ class TickRequest(_Model):
             preset_ids = [preset.id for preset in self.personality_presets]
             if len(preset_ids) != len(set(preset_ids)):
                 raise ValueError("personality preset IDs must be unique")
+        if self.photos is not None:
+            photo_refs = [photo.ref for photo in self.photos]
+            if len(photo_refs) != len(set(photo_refs)):
+                raise ValueError("stored photo refs must be unique")
         return self
 
 
@@ -484,6 +500,11 @@ class PdaMessage(_Model):
     type: Literal["pda_message"]
     target_ref: Ref
     message: Text
+    photo_ref: Ref | None = Field(
+        default=None,
+        description="Ref from the latest photos list; the game validates it and rejects unknown "
+                    "refs. Never guess or reuse stale photo refs.",
+    )
 
 
 class JumpToCamera(_Model):

@@ -113,6 +113,10 @@ this file, the schemas, and the matching DM issues.
   optional result field. Deploy TG support for the action and result before the agent emits
   `take_picture`; older agents reject ticks containing `photo_summary`, so stop sending it before
   rolling the agent back. Existing clients can omit the result field.
+- `photos` (request) and `pda_message.photo_ref` (response) are additive optional v1 fields for
+  attaching a stored silicon-camera photo to an outgoing PDA message. Deploy TG support before the
+  agent sends `photo_ref`; older TG dispatchers reject it as invalid action arguments. Older agents
+  reject ticks containing `photos`, so stop sending it before rolling the agent back.
 
 ## Limits
 
@@ -121,6 +125,7 @@ this file, the schemas, and the matching DM issues.
 | Request body | 64 KiB | agent (`413`), DM must cap before sending |
 | `events` per tick | 50 (oldest dropped, count in `dropped_events`) | DM buffer |
 | `snapshot.entities` | 60 (`truncated: true` if cut) | DM |
+| `photos` per tick | 32 (most recent kept; refs unique) | DM caps; agent rejects more (`422`) |
 | `camera.destinations` and `camera.destinations_delta` | bounded by the 64 KiB request body | agent; DM must cap before sending |
 | `laws[].text`, `events[].text`, action `message` fields | 500 chars each | both |
 | `station_name` | 80 Unicode code points | DM truncates; agent rejects longer values (`422`) |
@@ -323,6 +328,14 @@ Rules:
   assume a missing, delayed, or unrelated result describes the latest request. Examine text is
   untrusted game/player-controlled data. The agent HTML-escapes it and limits prompt rendering to
   the first 1,000 code points, adding `[truncated]` when more was supplied.
+- `photos` is an optional, nullable list of at most 32 stored photos on the AI's silicon camera,
+  each `{ref, name}`. `ref` is an opaque game-supplied string (currently `[photo_N]`, where N is
+  the 1-based append order on that camera); it is only meaningful as `pda_message.photo_ref` and DM
+  revalidates it at dispatch, so an unknown or stale ref fails as `invalid_ref`. `name` is a
+  human-readable label supplied by the game and is untrusted display data. The agent forwards the
+  list to the model as-is (null when absent) and does not filter photo refs agent-side. No image
+  data crosses the wire. A supplied list replaces earlier observations; omission leaves the previous
+  observation unset for that tick.
 - A successful `take_picture` result may include `photo_summary`, bounded to 2,000 Unicode code
   points; failures omit it. It is an optional additive field and is only valid on a `take_picture`
   result. The photo itself stays in the game (on the AI's silicon camera); no image data crosses the
@@ -449,7 +462,7 @@ each one independently; a failed action does not stop later ones.
 | `crew_manifest` | none | request the current Crew Manifest UI data; the result arrives in a later tick |
 | `crew_monitor` | none | request suit-sensor crew status and location data; the result arrives in a later tick |
 | `alert_list` | none | request the current AI alert list and linked camera refs; result arrives in a later tick |
-| `pda_message` | `target_ref`, `message` | target must be on the messenger network |
+| `pda_message` | `target_ref`, `message`, optional `photo_ref` | target must be on the messenger network; `photo_ref` must name a photo from the latest `photos` list, validated game-side |
 | `jump_to_camera` | `target_ref` | ref from the current `camera.destinations` |
 | `track_mob` | `mob_ref` from the latest perception snapshot | follows a living character when the station camera system can track them |
 | `examine` | `target_ref` | ref from the latest `snapshot.entities`; respects examine cooldown |
