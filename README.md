@@ -42,12 +42,13 @@ The game server initiates requests to the agent. It does not need an inbound por
 
 ## What the agent can do
 
-The available actions depend on the deployed game integration, current game state, permissions, and cooldowns. Action execution has a separate game-side **AI Agent Actions** switch; examining entities is also disabled by default. The agent proposes actions; tgstation checks targets and conditions again before execution. A proposal can be rejected or fail.
+The available actions depend on the deployed game integration, current game state, permissions, and cooldowns. Action execution has a separate game-side **AI Agent Actions** switch. The agent proposes actions; tgstation checks targets and conditions again before execution. A proposal can be rejected or fail.
 
 - **Communicate:** reply on radio, send an AI announcement, or privately reply to an incoming PDA message.
 - **Respond to laws:** use the game's State Laws action when allowed.
 - **Move its view:** jump to a supplied camera or area, or track a visible crew member.
-- **Inspect:** examine a visible entity when the game-side examine option is enabled.
+- **Inspect:** examine a visible entity.
+- **Photograph:** capture a photo of a visible entity on the AI's silicon camera; the agent receives a short text confirmation, never the image itself.
 - **Operate doors:** open or close a door, bolt or unbolt it, and set or clear its electrification.
 
 The agent can only use targets supplied by the game. The game validates actions against visibility, access, status, and other game rules. The agent receives action outcomes on later ticks so it can adjust its response.
