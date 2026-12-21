@@ -94,6 +94,9 @@ def test_correlated_tick_and_reset_records_are_redacted(monkeypatch, capsys, bas
     monkeypatch.setenv("AGENT_TOKEN", TOKEN)
     monkeypatch.setenv("LLM_API_KEY", KEY)
     monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    # Keep the full dispatch payload on one raw line so its messages/tools can be
+    # inspected below; truncation behaviour is covered by a dedicated test.
+    monkeypatch.setattr("app.diagnostics.MAX_LINE_CHARS", 1_000_000)
     provider = OpenAICompatibleProvider(base_url=base_url, model="primary", api_key=KEY)
     provider.client.chat.completions.create = AsyncMock(return_value=completion())
     monkeypatch.setattr("app.main.create_service", lambda: AgentService(provider))

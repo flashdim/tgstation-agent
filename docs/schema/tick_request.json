@@ -179,6 +179,7 @@
                 "rate_limited",
                 "disabled",
                 "network_unavailable",
+                "not_available",
                 "failed"
               ],
               "type": "string"
@@ -701,7 +702,8 @@
             "airlock",
             "alarm",
             "apc",
-            "other"
+            "other",
+            "communications"
           ],
           "title": "Kind",
           "type": "string"
@@ -1157,6 +1159,66 @@
       "title": "PersonalityPreset",
       "type": "object"
     },
+    "ShuttleState": {
+      "additionalProperties": false,
+      "properties": {
+        "call_block_reason": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Game-supplied reason a shuttle call is blocked, when can_call is false",
+          "title": "Call Block Reason"
+        },
+        "can_call": {
+          "description": "Whether SSshuttle.canEvac() permits a call right now",
+          "title": "Can Call",
+          "type": "boolean"
+        },
+        "mode": {
+          "enum": [
+            "idle",
+            "igniting",
+            "recalled",
+            "called",
+            "docked",
+            "stranded",
+            "disabled",
+            "escape",
+            "endgame: game over",
+            "recharging",
+            "landing"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "time_left_ds": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Deciseconds remaining on the shuttle timer when mode is 'called'; null otherwise",
+          "title": "Time Left Ds"
+        }
+      },
+      "required": [
+        "mode",
+        "can_call"
+      ],
+      "title": "ShuttleState",
+      "type": "object"
+    },
     "Snapshot": {
       "additionalProperties": false,
       "properties": {
@@ -1175,6 +1237,56 @@
         }
       },
       "title": "Snapshot",
+      "type": "object"
+    },
+    "StationState": {
+      "additionalProperties": false,
+      "properties": {
+        "alert_level": {
+          "anyOf": [
+            {
+              "enum": [
+                "green",
+                "blue",
+                "red",
+                "delta"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Current station security level, as reported by the game",
+          "title": "Alert Level"
+        },
+        "emergency_access": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Whether emergency maintenance access is currently enabled station-wide",
+          "title": "Emergency Access"
+        },
+        "shuttle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShuttleState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "StationState",
       "type": "object"
     },
     "Status": {
@@ -1335,6 +1447,18 @@
         }
       ],
       "default": null
+    },
+    "station": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StationState"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Station state (shuttle, alert level, emergency access); null when the game cannot serialise it"
     },
     "station_name": {
       "anyOf": [

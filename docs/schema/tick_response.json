@@ -36,6 +36,28 @@
       "title": "AlertList",
       "type": "object"
     },
+    "CallEmergencyShuttle": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "description": "Nature of the emergency; at least 12 trimmed characters are required by the game, regardless of alert level",
+          "maxLength": 500,
+          "title": "Reason",
+          "type": "string"
+        },
+        "type": {
+          "const": "call_emergency_shuttle",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reason"
+      ],
+      "title": "CallEmergencyShuttle",
+      "type": "object"
+    },
     "CrewManifest": {
       "additionalProperties": false,
       "properties": {
@@ -208,6 +230,103 @@
       "title": "SetDoorElectrified",
       "type": "object"
     },
+    "SetSecurityLevel": {
+      "additionalProperties": false,
+      "properties": {
+        "console_ref": {
+          "description": "Communications console ref from the latest snapshot.entities with kind 'communications'",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Console Ref",
+          "type": "string"
+        },
+        "level": {
+          "description": "Only green and blue are permitted for silicon users; the game rejects red/delta and doomsday-locked levels",
+          "enum": [
+            "green",
+            "blue"
+          ],
+          "title": "Level",
+          "type": "string"
+        },
+        "type": {
+          "const": "set_security_level",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "console_ref",
+        "level"
+      ],
+      "title": "SetSecurityLevel",
+      "type": "object"
+    },
+    "SetStatusMessage": {
+      "additionalProperties": false,
+      "properties": {
+        "console_ref": {
+          "description": "Communications console ref from the latest snapshot.entities with kind 'communications'",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Console Ref",
+          "type": "string"
+        },
+        "lower_text": {
+          "maxLength": 40,
+          "title": "Lower Text",
+          "type": "string"
+        },
+        "type": {
+          "const": "set_status_message",
+          "title": "Type",
+          "type": "string"
+        },
+        "upper_text": {
+          "maxLength": 40,
+          "title": "Upper Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "console_ref",
+        "upper_text",
+        "lower_text"
+      ],
+      "title": "SetStatusMessage",
+      "type": "object"
+    },
+    "SetStatusPicture": {
+      "additionalProperties": false,
+      "properties": {
+        "console_ref": {
+          "description": "Communications console ref from the latest snapshot.entities with kind 'communications'",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Console Ref",
+          "type": "string"
+        },
+        "picture": {
+          "description": "Status display picture name approved by the game (for example 'blank', 'shuttle', 'biohazard', 'currentalert'); unknown names are rejected",
+          "title": "Picture",
+          "type": "string"
+        },
+        "type": {
+          "const": "set_status_picture",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "console_ref",
+        "picture"
+      ],
+      "title": "SetStatusPicture",
+      "type": "object"
+    },
     "StateLaws": {
       "additionalProperties": false,
       "properties": {
@@ -305,6 +424,29 @@
       "title": "ToggleDoorOpen",
       "type": "object"
     },
+    "ToggleEmergencyAccess": {
+      "additionalProperties": false,
+      "properties": {
+        "console_ref": {
+          "description": "Communications console ref from the latest snapshot.entities with kind 'communications'",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Console Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "toggle_emergency_access",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "console_ref"
+      ],
+      "title": "ToggleEmergencyAccess",
+      "type": "object"
+    },
     "ToggleSensors": {
       "additionalProperties": false,
       "properties": {
@@ -352,6 +494,7 @@
           "mapping": {
             "ai_announcement": "#/$defs/AiAnnouncement",
             "alert_list": "#/$defs/AlertList",
+            "call_emergency_shuttle": "#/$defs/CallEmergencyShuttle",
             "crew_manifest": "#/$defs/CrewManifest",
             "crew_monitor": "#/$defs/CrewMonitor",
             "examine": "#/$defs/Examine",
@@ -359,11 +502,15 @@
             "pda_message": "#/$defs/PdaMessage",
             "say_radio": "#/$defs/SayRadio",
             "set_door_electrified": "#/$defs/SetDoorElectrified",
+            "set_security_level": "#/$defs/SetSecurityLevel",
+            "set_status_message": "#/$defs/SetStatusMessage",
+            "set_status_picture": "#/$defs/SetStatusPicture",
             "state_laws": "#/$defs/StateLaws",
             "take_picture": "#/$defs/TakePicture",
             "toggle_camera_light": "#/$defs/ToggleCameraLight",
             "toggle_door_bolt": "#/$defs/ToggleDoorBolt",
             "toggle_door_open": "#/$defs/ToggleDoorOpen",
+            "toggle_emergency_access": "#/$defs/ToggleEmergencyAccess",
             "toggle_sensors": "#/$defs/ToggleSensors",
             "track_mob": "#/$defs/TrackMob"
           },
@@ -417,6 +564,21 @@
           },
           {
             "$ref": "#/$defs/ToggleSensors"
+          },
+          {
+            "$ref": "#/$defs/CallEmergencyShuttle"
+          },
+          {
+            "$ref": "#/$defs/SetSecurityLevel"
+          },
+          {
+            "$ref": "#/$defs/ToggleEmergencyAccess"
+          },
+          {
+            "$ref": "#/$defs/SetStatusMessage"
+          },
+          {
+            "$ref": "#/$defs/SetStatusPicture"
           }
         ]
       },

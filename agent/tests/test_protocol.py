@@ -528,6 +528,7 @@ def test_action_result_schema_lists_only_documented_reasons():
         "rate_limited",
         "disabled",
         "network_unavailable",
+        "not_available",
         "failed",
     ]
 

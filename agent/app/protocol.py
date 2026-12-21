@@ -22,8 +22,11 @@ MAX_CREW_MONITOR_ENTRIES = 100
 MAX_ALERTS = 100
 MAX_ALERT_CAMERAS = 20
 MAX_PAYLOAD_BYTES = 64 * 1024
+MAX_STATUS_LINE_LENGTH = 40
+CALL_SHUTTLE_REASON_MIN_LENGTH = 12
 
 Text = Annotated[str, Field(max_length=MAX_TEXT)]
+StatusLine = Annotated[str, Field(max_length=MAX_STATUS_LINE_LENGTH)]
 ExamineText = Annotated[str, Field(max_length=MAX_EXAMINE_TEXT)]
 PhotoSummary = Annotated[str, Field(max_length=MAX_PHOTO_SUMMARY)]
 Ref = Annotated[str, Field(min_length=1, max_length=64)]
@@ -280,6 +283,7 @@ class ActionResult(_Model):
             "rate_limited",
             "disabled",
             "network_unavailable",
+            "not_available",
             "failed",
         ]
         | None
@@ -383,7 +387,7 @@ class AlertListData(_Model):
 
 class Entity(_Model):
     ref: Ref
-    kind: Literal["crew", "airlock", "alarm", "apc", "other"]
+    kind: Literal["crew", "airlock", "alarm", "apc", "other", "communications"]
     name: str
     job: str | None = None
     x: int
@@ -428,6 +432,44 @@ class PersonalityPreset(_Model):
     quirk: Quirk
 
 
+class ShuttleState(_Model):
+    mode: Literal[
+        "idle",
+        "igniting",
+        "recalled",
+        "called",
+        "docked",
+        "stranded",
+        "disabled",
+        "escape",
+        "endgame: game over",
+        "recharging",
+        "landing",
+    ]
+    time_left_ds: int | None = Field(
+        default=None,
+        description="Deciseconds remaining on the shuttle timer when mode is 'called'; null otherwise",
+    )
+    can_call: bool = Field(description="Whether SSshuttle.canEvac() permits a call right now")
+    call_block_reason: str | None = Field(
+        default=None,
+        max_length=256,
+        description="Game-supplied reason a shuttle call is blocked, when can_call is false",
+    )
+
+
+class StationState(_Model):
+    shuttle: ShuttleState | None = None
+    alert_level: Literal["green", "blue", "red", "delta"] | None = Field(
+        default=None,
+        description="Current station security level, as reported by the game",
+    )
+    emergency_access: bool | None = Field(
+        default=None,
+        description="Whether emergency maintenance access is currently enabled station-wide",
+    )
+
+
 class TickRequest(_Model):
     model_config = ConfigDict(extra="forbid")
     version: Literal[1] = PROTOCOL_VERSION
@@ -452,6 +494,11 @@ class TickRequest(_Model):
         default_factory=list, description="Outcomes of the previous response's actions"
     )
     snapshot: Snapshot | None = None
+    station: StationState | None = Field(
+        default=None,
+        description="Station state (shuttle, alert level, emergency access); null when the "
+                    "game cannot serialise it",
+    )
 
     @model_validator(mode="after")
     def validate_tick(self) -> Self:
@@ -553,6 +600,56 @@ class ToggleSensors(_Model):
     type: Literal["toggle_sensors"]
 
 
+class CallEmergencyShuttle(_Model):
+    type: Literal["call_emergency_shuttle"]
+    reason: Text = Field(
+        description="Nature of the emergency; at least 12 trimmed characters are "
+                    "required by the game, regardless of alert level"
+    )
+
+
+class SetSecurityLevel(_Model):
+    type: Literal["set_security_level"]
+    console_ref: Ref = Field(
+        description="Communications console ref from the latest snapshot.entities with "
+                    "kind 'communications'"
+    )
+    level: Literal["green", "blue"] = Field(
+        description="Only green and blue are permitted for silicon users; the game "
+                    "rejects red/delta and doomsday-locked levels"
+    )
+
+
+class ToggleEmergencyAccess(_Model):
+    type: Literal["toggle_emergency_access"]
+    console_ref: Ref = Field(
+        description="Communications console ref from the latest snapshot.entities with "
+                    "kind 'communications'"
+    )
+
+
+class SetStatusMessage(_Model):
+    type: Literal["set_status_message"]
+    console_ref: Ref = Field(
+        description="Communications console ref from the latest snapshot.entities with "
+                    "kind 'communications'"
+    )
+    upper_text: StatusLine
+    lower_text: StatusLine
+
+
+class SetStatusPicture(_Model):
+    type: Literal["set_status_picture"]
+    console_ref: Ref = Field(
+        description="Communications console ref from the latest snapshot.entities with "
+                    "kind 'communications'"
+    )
+    picture: str = Field(
+        description="Status display picture name approved by the game (for example "
+                    "'blank', 'shuttle', 'biohazard', 'currentalert'); unknown names are rejected"
+    )
+
+
 Action = Annotated[
     SayRadio
     | AiAnnouncement
@@ -569,7 +666,12 @@ Action = Annotated[
     | ToggleDoorBolt
     | SetDoorElectrified
     | ToggleCameraLight
-    | ToggleSensors,
+    | ToggleSensors
+    | CallEmergencyShuttle
+    | SetSecurityLevel
+    | ToggleEmergencyAccess
+    | SetStatusMessage
+    | SetStatusPicture,
     Field(discriminator="type"),
 ]
 
