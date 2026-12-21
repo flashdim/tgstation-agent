@@ -224,6 +224,41 @@ def _function_tools() -> list[dict[str, object]]:
                 "Toggle the sensor augmentation overlay on or off; it adds the silicon HUDs "
                 "(medical, security, diagnostic, and bot-path sensors) to the current view."
             )
+        elif action_type == "call_emergency_shuttle":
+            description = (
+                "Call the emergency shuttle with a written reason of at least 12 trimmed "
+                "characters. Check station.shuttle.can_call first; the game rejects calls "
+                "while the shuttle is refuelling or already moving, and you cannot recall "
+                "the shuttle once called."
+            )
+        elif action_type == "set_security_level":
+            description = (
+                "Set the station security level to green or blue using a communications "
+                "console from the latest snapshot.entities with kind 'communications'. "
+                "Only green and blue are permitted; red, delta and doomsday-locked levels "
+                "are rejected. Never guess or reuse an old console ref."
+            )
+        elif action_type == "toggle_emergency_access":
+            description = (
+                "Toggle emergency maintenance access station-wide using a communications "
+                "console from the latest snapshot.entities with kind 'communications'. "
+                "The console enforces a cooldown after a few free uses. Never guess or "
+                "reuse an old console ref."
+            )
+        elif action_type == "set_status_message":
+            description = (
+                "Set the two-line station status display message using a communications "
+                "console from the latest snapshot.entities with kind 'communications'. "
+                "Each line is at most 40 characters. Never guess or reuse an old console ref."
+            )
+        elif action_type == "set_status_picture":
+            description = (
+                "Set the station status display picture using a communications console from "
+                "the latest snapshot.entities with kind 'communications'. Use only approved "
+                "picture names (for example blank, shuttle, biohazard, lockdown, "
+                "greenalert, bluealert, redalert, deltaalert, radiation, currentalert). "
+                "Never guess or reuse an old console ref."
+            )
         tools.append(
             {
                 "type": "function",

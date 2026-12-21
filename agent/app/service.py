@@ -23,9 +23,13 @@ from app.protocol import (
     CameraDestination,
     Event,
     Examine,
+    SetSecurityLevel,
+    SetStatusMessage,
+    SetStatusPicture,
     TakePicture,
     TickRequest,
     TickResponse,
+    ToggleEmergencyAccess,
 )
 from app.provider import (
     ActionProvider,
@@ -451,11 +455,25 @@ class AgentService:
                 snapshot_refs = {
                     entity.ref for entity in payload.snapshot.entities
                 } if payload.snapshot is not None else set()
+                console_refs = {
+                    entity.ref
+                    for entity in payload.snapshot.entities
+                    if entity.kind == "communications"
+                } if payload.snapshot is not None else set()
                 actions = [
                     action
                     for action in actions
-                    if not isinstance(action, (Examine, TakePicture))
-                    or action.target_ref in snapshot_refs
+                    if (
+                        (not isinstance(action, (Examine, TakePicture)))
+                        or action.target_ref in snapshot_refs
+                    )
+                    and (
+                        not isinstance(
+                            action,
+                            (SetSecurityLevel, ToggleEmergencyAccess, SetStatusMessage, SetStatusPicture),
+                        )
+                        or action.console_ref in console_refs
+                    )
                 ]
                 if any(action.type == "jump_to_camera" for action in actions):
                     destinations = {

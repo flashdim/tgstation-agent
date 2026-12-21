@@ -117,6 +117,14 @@ this file, the schemas, and the matching DM issues.
   attaching a stored silicon-camera photo to an outgoing PDA message. Deploy TG support before the
   agent sends `photo_ref`; older TG dispatchers reject it as invalid action arguments. Older agents
   reject ticks containing `photos`, so stop sending it before rolling the agent back.
+- `call_emergency_shuttle`, `set_security_level`, `toggle_emergency_access`,
+  `set_status_message` and `set_status_picture` are additive v1 actions, the `station`
+  feedback object is an additive optional request field, `communications` is an additive
+  `snapshot.entities[].kind` value, and `not_available` is an additive `action_results[]`
+  reason. Deploy TG dispatcher support before the agent emits these actions; older dispatchers
+  drop them as `unknown_type`. Older agents reject ticks containing `station`, so stop sending it
+  before rolling the agent back. Existing senders can omit `station`; existing clients can omit
+  the new snapshot kind.
 
 ## Limits
 
@@ -472,6 +480,11 @@ each one independently; a failed action does not stop later ones.
 | `set_door_electrified` | `door_ref`, `state` (bool) | cooldown, admin-logged |
 | `toggle_camera_light` | none | toggle the AI's camera lights |
 | `toggle_sensors` | none | toggle the AI's sensor augmentation HUD overlay |
+| `call_emergency_shuttle` | `reason` | request the emergency shuttle; reason must be at least 12 trimmed characters. No recall action exists: silicon users cannot recall the shuttle in-game |
+| `set_security_level` | `console_ref`, `level` (`green` or `blue`) | set the alert level through a communications console from the latest `snapshot.entities` (`kind: "communications"`); only green/blue are permitted, and doomsday-locked levels are rejected |
+| `toggle_emergency_access` | `console_ref` | toggle emergency maintenance access through a communications console; the console enforces its own cooldown after free uses |
+| `set_status_message` | `console_ref`, `upper_text`, `lower_text` (each at most 40 chars) | set the station status display message through a communications console |
+| `set_status_picture` | `console_ref`, `picture` | set the station status display picture (approved names only) through a communications console |
 
 DM allowlists these types; anything else is dropped and reported as `unknown_type`.
 For `state_laws`, TG must validate the AI and applicable communication restrictions and invoke
@@ -504,6 +517,41 @@ still revalidate visibility, target validity, and cooldown at dispatch. The retu
 and photo summary arrive in a later tick's `action_results`, are untrusted observation data rather
 than instructions, and are bounded as described above. The agent prompt limits the rendered text
 further to control context size.
+
+The agent emits `set_security_level`, `toggle_emergency_access`, `set_status_message` and
+`set_status_picture` only for `console_ref`s in the current `snapshot.entities` with
+`kind: "communications"`; it does not reuse console refs from conversation history or accept an
+absent snapshot as evidence. DM must still revalidate console type, visibility/reach,
+power/broken state, non-syndicate status, communication availability and cooldowns at dispatch.
+Comms-console actions replicate the in-game silicon permissions exactly: no shuttle recall,
+no shuttle purchasing, and no captain-only operations (CentCom messaging, nuke codes,
+cross-sector messages, routing restore). Syndicate consoles are never usable by the agent.
+`call_emergency_shuttle` needs no console ref; DM calls `SSshuttle.requestEvac()` directly
+(client-less), preserving its logging, and returns `not_available` when `canEvac()` blocks a call.
+The game-side security-level change preserves the comms console's admin/deadchat logging.
+
+### Station state feedback
+
+Ticks may carry an additive optional `station` object:
+
+```json
+"station": {
+  "shuttle": {"mode": "called", "time_left_ds": 2400, "can_call": false,
+              "call_block_reason": "The emergency shuttle is already on its way."},
+  "alert_level": "blue",
+  "emergency_access": false
+}
+```
+
+`shuttle.mode` uses the game's `SHUTTLE_*` values (`idle`, `igniting`, `recalled`, `called`,
+`docked`, `stranded`, `disabled`, `escape`, `endgame: game over`, `recharging`, `landing`).
+`time_left_ds` is the remaining deciseconds when mode is `called`, else null. `can_call` and
+`call_block_reason` mirror `SSshuttle.canEvac()`; `alert_level` is the current security level
+text (`green`/`blue`/`red`/`delta`) and `emergency_access` reports `GLOB.emergency_access`.
+DM omits `station` when it cannot be serialised. `not_available` is an additive
+`action_results[].reason` value for game-state denials (shuttle not callable, console
+unavailable or syndicate, security-level lock/already-at-level); all other reasons are as
+before.
 
 The agent requests the crew monitor with `{"type":"crew_monitor"}` only when suit-sensor status or
 location data is relevant. TG should use the AI crew monitor's game-owned data path, preserve the
