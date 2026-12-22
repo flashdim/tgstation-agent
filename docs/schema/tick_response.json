@@ -177,6 +177,52 @@
       "title": "PdaMessage",
       "type": "object"
     },
+    "ReadMedicalRecords": {
+      "additionalProperties": false,
+      "properties": {
+        "console_ref": {
+          "description": "Medical records console ref from the latest snapshot.entities with kind 'records_console'",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Console Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "read_medical_records",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "console_ref"
+      ],
+      "title": "ReadMedicalRecords",
+      "type": "object"
+    },
+    "ReadSecurityRecords": {
+      "additionalProperties": false,
+      "properties": {
+        "console_ref": {
+          "description": "Security records console ref from the latest snapshot.entities with kind 'records_console'",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Console Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "read_security_records",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "console_ref"
+      ],
+      "title": "ReadSecurityRecords",
+      "type": "object"
+    },
     "SayRadio": {
       "additionalProperties": false,
       "properties": {
@@ -500,6 +546,8 @@
             "examine": "#/$defs/Examine",
             "jump_to_camera": "#/$defs/JumpToCamera",
             "pda_message": "#/$defs/PdaMessage",
+            "read_medical_records": "#/$defs/ReadMedicalRecords",
+            "read_security_records": "#/$defs/ReadSecurityRecords",
             "say_radio": "#/$defs/SayRadio",
             "set_door_electrified": "#/$defs/SetDoorElectrified",
             "set_security_level": "#/$defs/SetSecurityLevel",
@@ -579,6 +627,12 @@
           },
           {
             "$ref": "#/$defs/SetStatusPicture"
+          },
+          {
+            "$ref": "#/$defs/ReadSecurityRecords"
+          },
+          {
+            "$ref": "#/$defs/ReadMedicalRecords"
           }
         ]
       },
