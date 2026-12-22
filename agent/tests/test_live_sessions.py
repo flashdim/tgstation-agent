@@ -726,8 +726,10 @@ def test_safe_rotation_does_not_claim_provider_compression_savings(install_sdk):
         # The serialized tool definitions are part of the request estimate as well.
         # This budget fits one request but not retained history plus a second one,
         # which is what forces the safe rotation this test exercises.
+        # Recalibrate whenever the tool schema grows: the window is
+        # estimate + trigger + output <= context < retained + estimate + output.
         session = GeminiLiveProvider(
-            api_key="test-key", budget=RequestBudget(26000, 1024),
+            api_key="test-key", budget=RequestBudget(27700, 1024),
             compression_trigger_tokens=5000, compression_target_tokens=2000,
         ).create_session()
         await session.generate(messages("x" * 7000))
