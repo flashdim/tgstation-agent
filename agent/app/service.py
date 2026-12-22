@@ -23,8 +23,6 @@ from app.protocol import (
     CameraDestination,
     Event,
     Examine,
-    ReadMedicalRecords,
-    ReadSecurityRecords,
     SetSecurityLevel,
     SetStatusMessage,
     SetStatusPicture,
@@ -462,11 +460,6 @@ class AgentService:
                     for entity in payload.snapshot.entities
                     if entity.kind == "communications"
                 } if payload.snapshot is not None else set()
-                records_console_refs = {
-                    entity.ref
-                    for entity in payload.snapshot.entities
-                    if entity.kind == "records_console"
-                } if payload.snapshot is not None else set()
                 actions = [
                     action
                     for action in actions
@@ -480,10 +473,6 @@ class AgentService:
                             (SetSecurityLevel, ToggleEmergencyAccess, SetStatusMessage, SetStatusPicture),
                         )
                         or action.console_ref in console_refs
-                    )
-                    and (
-                        not isinstance(action, (ReadSecurityRecords, ReadMedicalRecords))
-                        or action.console_ref in records_console_refs
                     )
                 ]
                 if any(action.type == "jump_to_camera" for action in actions):
@@ -835,12 +824,6 @@ class AgentService:
             if alert_list is not None:
                 self._escape_alert_list(alert_list)
                 result["alert_list"] = alert_list
-            security_records = result.pop("security_records")
-            if security_records is not None:
-                result["security_records"] = security_records
-            medical_records = result.pop("medical_records")
-            if medical_records is not None:
-                result["medical_records"] = medical_records
         observations["events"] = self._event_observations(payload.events)
         if pending_events:
             observations["pending_events"] = [
@@ -903,12 +886,6 @@ class AgentService:
         if alert_list is not None:
             cls._escape_alert_list(alert_list)
             observation["alert_list"] = alert_list
-        security_records = observation.pop("security_records")
-        if security_records is not None:
-            observation["security_records"] = security_records
-        medical_records = observation.pop("medical_records")
-        if medical_records is not None:
-            observation["medical_records"] = medical_records
         cls._add_communication_context(observation, action_communication_sources)
         return observation
 

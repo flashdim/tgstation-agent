@@ -224,25 +224,6 @@ def _function_tools() -> list[dict[str, object]]:
                 "Toggle the sensor augmentation overlay on or off; it adds the silicon HUDs "
                 "(medical, security, diagnostic, and bot-path sensors) to the current view."
             )
-        elif action_type == "read_security_records":
-            description = (
-                "Read the station security records database through a visible security "
-                "records console using its ref from the latest snapshot.entities with kind "
-                "'records_console'. Returns wanted status, security notes, crimes and "
-                "citations for the exposed crew records. The result arrives in a later "
-                "tick's action_results; do not claim record details until that result is "
-                "supplied. Never guess or reuse an old console ref."
-            )
-        elif action_type == "read_medical_records":
-            description = (
-                "Read the station medical records database through a visible medical "
-                "records console using its ref from the latest snapshot.entities with kind "
-                "'records_console'. Returns physical and mental status, disabilities, "
-                "blood type, notes and identity details for the exposed crew records. The "
-                "result arrives in a later tick's action_results; do not claim record "
-                "details until that result is supplied. Never guess or reuse an old "
-                "console ref."
-            )
         elif action_type == "call_emergency_shuttle":
             description = (
                 "Call the emergency shuttle with a written reason of at least 12 trimmed "

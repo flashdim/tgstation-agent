@@ -21,8 +21,6 @@ MAX_PERSONALITY_PRESET_ID = 32
 MAX_CREW_MONITOR_ENTRIES = 100
 MAX_ALERTS = 100
 MAX_ALERT_CAMERAS = 20
-MAX_RECORDS = 100
-MAX_RECORD_ITEMS = 10
 MAX_PAYLOAD_BYTES = 64 * 1024
 MAX_STATUS_LINE_LENGTH = 40
 CALL_SHUTTLE_REASON_MIN_LENGTH = 12
@@ -245,24 +243,6 @@ class ActionResult(_Model):
                         "properties": {"type": {"const": "crew_monitor"}, "ok": {"const": True}}
                     },
                 },
-                {
-                    "if": {
-                        "properties": {"security_records": {"type": "object"}},
-                        "required": ["security_records"],
-                    },
-                    "then": {
-                        "properties": {"type": {"const": "read_security_records"}, "ok": {"const": True}}
-                    },
-                },
-                {
-                    "if": {
-                        "properties": {"medical_records": {"type": "object"}},
-                        "required": ["medical_records"],
-                    },
-                    "then": {
-                        "properties": {"type": {"const": "read_medical_records"}, "ok": {"const": True}}
-                    },
-                },
             ]
         },
     )
@@ -285,14 +265,6 @@ class ActionResult(_Model):
     alert_list: AlertListData | None = Field(
         default=None,
         description="Current AI alert monitor data returned by a successful alert_list action",
-    )
-    security_records: SecurityRecordsData | None = Field(
-        default=None,
-        description="Security records data returned by a successful read_security_records action",
-    )
-    medical_records: MedicalRecordsData | None = Field(
-        default=None,
-        description="Medical records data returned by a successful read_medical_records action",
     )
     response_tick_id: int | None = Field(
         default=None,
@@ -347,26 +319,6 @@ class ActionResult(_Model):
             raise ValueError("alert_list data is only valid for successful alert_list results")
         return self
 
-    @model_validator(mode="after")
-    def validate_security_records(self) -> Self:
-        if self.security_records is not None and (
-            self.type != "read_security_records" or not self.ok
-        ):
-            raise ValueError(
-                "security_records data is only valid for successful read_security_records results"
-            )
-        return self
-
-    @model_validator(mode="after")
-    def validate_medical_records(self) -> Self:
-        if self.medical_records is not None and (
-            self.type != "read_medical_records" or not self.ok
-        ):
-            raise ValueError(
-                "medical_records data is only valid for successful read_medical_records results"
-            )
-        return self
-
 
 class CrewManifestData(_Model):
     """Crew names and displayed jobs from the in-game CrewManifest UI."""
@@ -397,118 +349,6 @@ class CrewMonitorData(_Model):
     """Bounded crew-monitor rows from the current suit-sensor snapshot."""
 
     crew: list[CrewMonitorEntry] = Field(max_length=MAX_CREW_MONITOR_ENTRIES)
-
-
-class SecurityRecordCrime(_Model):
-    """One crime entry on a crew member's security record."""
-
-    name: Text
-    details: Text
-    author: Text
-    time: Text
-    valid: bool
-
-
-class SecurityRecordCitation(_Model):
-    """One citation entry on a crew member's security record."""
-
-    name: Text
-    details: Text
-    author: Text
-    time: Text
-    valid: bool
-    fine: int = Field(ge=0)
-    paid: bool
-
-
-WantedStatus = Literal[
-    "none",
-    "suspected",
-    "arrest",
-    "incarcerated",
-    "parole",
-    "discharged",
-]
-
-
-class SecurityRecord(_Model):
-    """One crew member's security record as exposed by a records console."""
-
-    name: str
-    age: int | None = None
-    gender: str | None = None
-    species: str | None = None
-    rank: str | None = None
-    trim: str | None = None
-    blood_type: str | None = None
-    dna_string: str | None = None
-    fingerprint: str | None = None
-    voice: str | None = None
-    character_appearance: str | None = None
-    wanted_status: WantedStatus | None = None
-    security_note: Text | None = None
-    crimes: list[SecurityRecordCrime] = Field(
-        default_factory=list, max_length=MAX_RECORD_ITEMS
-    )
-    crimes_truncated: bool = False
-    citations: list[SecurityRecordCitation] = Field(
-        default_factory=list, max_length=MAX_RECORD_ITEMS
-    )
-    citations_truncated: bool = False
-
-
-class SecurityRecordsData(_Model):
-    """Bounded security-records rows from a successful read_security_records result."""
-
-    truncated: bool = False
-    records: list[SecurityRecord] = Field(
-        default_factory=list, max_length=MAX_RECORDS
-    )
-
-
-class MedicalNote(_Model):
-    """One medical note entry on a crew member's medical record."""
-
-    author: Text
-    content: Text
-    time: Text
-
-
-class MedicalRecord(_Model):
-    """One crew member's medical record as exposed by a records console."""
-
-    name: str
-    age: int | None = None
-    gender: str | None = None
-    species: str | None = None
-    rank: str | None = None
-    trim: str | None = None
-    blood_type: str | None = None
-    dna_string: str | None = None
-    fingerprint: str | None = None
-    voice: str | None = None
-    character_appearance: str | None = None
-    physical_status: Text | None = None
-    mental_status: Text | None = None
-    cause_of_death: Text | None = None
-    medical_notes: list[MedicalNote] = Field(
-        default_factory=list, max_length=MAX_RECORD_ITEMS
-    )
-    notes_truncated: bool = False
-    major_disabilities: Text | None = None
-    major_disabilities_desc: Text | None = None
-    minor_disabilities: Text | None = None
-    minor_disabilities_desc: Text | None = None
-    quirk_notes: Text | None = None
-
-
-class MedicalRecordsData(_Model):
-    """Bounded medical-records rows from a successful read_medical_records result."""
-
-    truncated: bool = False
-    records: list[MedicalRecord] = Field(
-        default_factory=list, max_length=MAX_RECORDS
-    )
 
 
 class AlertCamera(_Model):
@@ -547,9 +387,7 @@ class AlertListData(_Model):
 
 class Entity(_Model):
     ref: Ref
-    kind: Literal[
-        "crew", "airlock", "alarm", "apc", "other", "communications", "records_console"
-    ]
+    kind: Literal["crew", "airlock", "alarm", "apc", "other", "communications"]
     name: str
     job: str | None = None
     x: int
@@ -812,22 +650,6 @@ class SetStatusPicture(_Model):
     )
 
 
-class ReadSecurityRecords(_Model):
-    type: Literal["read_security_records"]
-    console_ref: Ref = Field(
-        description="Security records console ref from the latest snapshot.entities with "
-                    "kind 'records_console'"
-    )
-
-
-class ReadMedicalRecords(_Model):
-    type: Literal["read_medical_records"]
-    console_ref: Ref = Field(
-        description="Medical records console ref from the latest snapshot.entities with "
-                    "kind 'records_console'"
-    )
-
-
 Action = Annotated[
     SayRadio
     | AiAnnouncement
@@ -849,9 +671,7 @@ Action = Annotated[
     | SetSecurityLevel
     | ToggleEmergencyAccess
     | SetStatusMessage
-    | SetStatusPicture
-    | ReadSecurityRecords
-    | ReadMedicalRecords,
+    | SetStatusPicture,
     Field(discriminator="type"),
 ]
 

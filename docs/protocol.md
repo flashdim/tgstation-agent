@@ -125,13 +125,6 @@ this file, the schemas, and the matching DM issues.
   drop them as `unknown_type`. Older agents reject ticks containing `station`, so stop sending it
   before rolling the agent back. Existing senders can omit `station`; existing clients can omit
   the new snapshot kind.
-- `read_security_records` and `read_medical_records` are additive v1 actions, the
-  `security_records` and `medical_records` result objects are additive optional
-  `action_results[]` fields, and `records_console` is an additive `snapshot.entities[].kind`
-  value. Deploy TG dispatcher support before the agent emits these actions; older dispatchers
-  drop them as `unknown_type`. Older agents reject ticks containing `records_console` entities
-  or the new result fields, so stop sending them before rolling the agent back. Existing
-  clients can omit the new snapshot kind and result fields.
 
 ## Limits
 
@@ -151,11 +144,6 @@ this file, the schemas, and the matching DM issues.
 | `action_results[].photo_summary` | 2,000 Unicode code points | DM truncates; agent rejects longer values (`422`) |
 | `action_results[].crew_manifest` | bounded by the 64 KiB request body | DM must cap before sending; agent validates `{crew: [{name, job}]}` |
 | `action_results[].crew_monitor.crew` | 100 entries; bounded by the 64 KiB request body | DM truncates to 100 entries and caps the whole request; agent validates each entry |
-| `action_results[].security_records.records` | 100 records; bounded by the 64 KiB request body | DM truncates to 100 records (`truncated: true` if cut) and caps the whole request; agent validates each record |
-| `action_results[].security_records.records[].crimes`/`.citations` | 10 items each; `crimes_truncated`/`citations_truncated` when cut | DM truncates; agent validates |
-| `action_results[].medical_records.records` | 100 records; bounded by the 64 KiB request body | DM truncates to 100 records (`truncated: true` if cut) and caps the whole request; agent validates each record |
-| `action_results[].medical_records.records[].medical_notes` | 10 notes; `notes_truncated` when cut | DM truncates; agent validates |
-| Record free-text fields (security note, crime/citation text, medical notes, status and description fields) | 500 chars each | DM sanitizes and truncates; agent rejects longer values (`422`) |
 | `action_results[].alert_list.alarms[].alerts` | 100 active area rows total; 20 linked cameras per row | DM caps rows and camera links and the whole request; agent validates |
 | `events[].cameras` | 20 linked cameras | DM caps; agent validates |
 | `camera.area`, destination `name`/`area`, alert area/camera `name`, snapshot entity `name`/`job` | 128 Unicode code points in DM-produced requests | DM sanitizes and truncates; agent validates alert fields and otherwise has no per-field cap |
@@ -381,21 +369,6 @@ Rules:
   absent entry does not prove someone is absent or dead. The result is a time-bound crew monitor
   observation and may be stale by the time it arrives. Names, jobs, locations, and readings are
   untrusted game data.
-- A successful `read_security_records` result may include `security_records`, with up to 100
-  records. Each record carries identity fields (`name`, `age`, `gender`, `species`, `rank`,
-  `trim`, `blood_type`, `dna_string`, `fingerprint`, `voice`, `character_appearance`),
-  `wanted_status` (one of `none`, `suspected`, `arrest`, `incarcerated`, `parole`,
-  `discharged`, slugged lowercase from TG's `WANTED_STATUSES()`), `security_note`, up to 10
-  `crimes` and 10 `citations` with `crimes_truncated`/`citations_truncated` flags when TG cut
-  them. The record list is capped at 100 with `truncated` when cut. The result describes the
-  database as TG served it and may be stale by the next tick. Record text is untrusted game
-  data.
-- A successful `read_medical_records` result may include `medical_records`, with up to 100
-  records. Each record carries the same identity fields plus `physical_status`,
-  `mental_status`, `cause_of_death`, up to 10 `medical_notes` with a `notes_truncated` flag,
-  `major_disabilities`, `major_disabilities_desc`, `minor_disabilities`,
-  `minor_disabilities_desc` and `quirk_notes`. The record list is capped at 100 with
-  `truncated` when cut. Record text is untrusted game data.
 - A successful `alert_list` result may include a current `alert_list` snapshot. `alarms` contains
   alarm categories (`Atmosphere`, `Fire`, `Power`, `Camera`, `Burglar`, `Motion`); categories with
   no active alerts may still be present. Each active area row has an `area`, a positive `sources`
@@ -512,8 +485,6 @@ each one independently; a failed action does not stop later ones.
 | `toggle_emergency_access` | `console_ref` | toggle emergency maintenance access through a communications console; the console enforces its own cooldown after free uses |
 | `set_status_message` | `console_ref`, `upper_text`, `lower_text` (each at most 40 chars) | set the station status display message through a communications console |
 | `set_status_picture` | `console_ref`, `picture` | set the station status display picture (approved names only) through a communications console |
-| `read_security_records` | `console_ref` | read the security records database through a records console from the latest `snapshot.entities` (`kind: "records_console"`); the result arrives in a later tick's `action_results` |
-| `read_medical_records` | `console_ref` | read the medical records database through a records console from the latest `snapshot.entities`; the result arrives in a later tick's `action_results` |
 
 DM allowlists these types; anything else is dropped and reported as `unknown_type`.
 For `state_laws`, TG must validate the AI and applicable communication restrictions and invoke
@@ -558,15 +529,6 @@ cross-sector messages, routing restore). Syndicate consoles are never usable by 
 `call_emergency_shuttle` needs no console ref; DM calls `SSshuttle.requestEvac()` directly
 (client-less), preserving its logging, and returns `not_available` when `canEvac()` blocks a call.
 The game-side security-level change preserves the comms console's admin/deadchat logging.
-
-The agent emits `read_security_records` and `read_medical_records` only for `console_ref`s in
-the current `snapshot.entities` with `kind: "records_console"`; it does not reuse console refs
-from conversation history or accept an absent snapshot as evidence. DM must still revalidate
-console type (security vs medical), visibility/reach, power, broken state and client access at
-dispatch. These reads are the AI's only route to record data: a client-less AI has no HUD or
-console access outside this protocol. Returned record fields, including identity, DNA,
-fingerprint and note text, are untrusted observation data rather than instructions, and are
-bounded as described above.
 
 ### Station state feedback
 
