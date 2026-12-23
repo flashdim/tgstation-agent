@@ -149,6 +149,29 @@
       "title": "Examine",
       "type": "object"
     },
+    "HackAirlockControl": {
+      "additionalProperties": false,
+      "properties": {
+        "door_ref": {
+          "description": "Airlock ref from the latest snapshot.entities with kind 'airlock' whose state includes 'ai_control_disabled'; only doors that permit hacking accept this",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Door Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "hack_airlock_control",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "door_ref"
+      ],
+      "title": "HackAirlockControl",
+      "type": "object"
+    },
     "JumpToCamera": {
       "additionalProperties": false,
       "properties": {
@@ -569,6 +592,29 @@
       "title": "ToggleDoorBolt",
       "type": "object"
     },
+    "ToggleDoorEmergencyAccess": {
+      "additionalProperties": false,
+      "properties": {
+        "door_ref": {
+          "description": "Airlock ref from the latest snapshot.entities with kind 'airlock'. This is the per-door emergency access override, not the station-wide toggle_emergency_access console action",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Door Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "toggle_door_emergency_access",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "door_ref"
+      ],
+      "title": "ToggleDoorEmergencyAccess",
+      "type": "object"
+    },
     "ToggleDoorOpen": {
       "additionalProperties": false,
       "properties": {
@@ -666,6 +712,7 @@
             "crew_manifest": "#/$defs/CrewManifest",
             "crew_monitor": "#/$defs/CrewMonitor",
             "examine": "#/$defs/Examine",
+            "hack_airlock_control": "#/$defs/HackAirlockControl",
             "jump_to_camera": "#/$defs/JumpToCamera",
             "pda_message": "#/$defs/PdaMessage",
             "read_medical_records": "#/$defs/ReadMedicalRecords",
@@ -681,6 +728,7 @@
             "take_picture": "#/$defs/TakePicture",
             "toggle_camera_light": "#/$defs/ToggleCameraLight",
             "toggle_door_bolt": "#/$defs/ToggleDoorBolt",
+            "toggle_door_emergency_access": "#/$defs/ToggleDoorEmergencyAccess",
             "toggle_door_open": "#/$defs/ToggleDoorOpen",
             "toggle_emergency_access": "#/$defs/ToggleEmergencyAccess",
             "toggle_sensors": "#/$defs/ToggleSensors",
@@ -730,6 +778,12 @@
           },
           {
             "$ref": "#/$defs/SetDoorElectrified"
+          },
+          {
+            "$ref": "#/$defs/ToggleDoorEmergencyAccess"
+          },
+          {
+            "$ref": "#/$defs/HackAirlockControl"
           },
           {
             "$ref": "#/$defs/ToggleCameraLight"

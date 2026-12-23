@@ -820,7 +820,7 @@
           "title": "Sensors On"
         },
         "state": {
-          "description": "e.g. open, closed, bolted, electrified, fire, atmos, power, dead, crit",
+          "description": "e.g. open, closed, bolted, electrified, fire, atmos, power, dead, crit; airlocks may additionally report welded, emergency_access, no_power, ai_control_disabled, ai_control_hacked and hacking_in_progress",
           "items": {
             "type": "string"
           },

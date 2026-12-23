@@ -215,6 +215,22 @@ def _function_tools() -> list[dict[str, object]]:
                 "Set electrification: true to electrify, false to de-electrify; cooldown applies; "
                 "admin-logged."
             )
+        elif action_type == "toggle_door_emergency_access":
+            description = (
+                "Set or clear a single airlock's emergency access override by door_ref, which "
+                "blocks it against normal access rules until toggled again; the change is logged. "
+                "Unrelated to toggle_emergency_access, which switches station-wide maintenance "
+                "access through a communications console. Fails while the airlock is welded shut, "
+                "unpowered, emagged or has AI control cut"
+            )
+        elif action_type == "hack_airlock_control":
+            description = (
+                "Start repairing an airlock whose AI control wire was cut, using door_ref from a "
+                "snapshot entity with state 'ai_control_disabled'. It takes about 50 seconds, can "
+                "be interrupted or fail, and the result reports acceptance only -- watch for the "
+                "state changing to 'ai_control_hacked' before relying on it. Firewall-protected "
+                "airlocks (cult doors) reject this"
+            )
         elif action_type == "toggle_camera_light":
             description = (
                 "Toggle the camera lights on or off."

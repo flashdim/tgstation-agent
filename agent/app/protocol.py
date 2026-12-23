@@ -574,7 +574,9 @@ class Entity(_Model):
     y: int
     state: list[str] = Field(
         default_factory=list,
-        description="e.g. open, closed, bolted, electrified, fire, atmos, power, dead, crit",
+        description="e.g. open, closed, bolted, electrified, fire, atmos, power, dead, crit; "
+                    "airlocks may additionally report welded, emergency_access, no_power, "
+                    "ai_control_disabled, ai_control_hacked and hacking_in_progress",
     )
     health: float | None = Field(
         default=None,
@@ -772,6 +774,23 @@ class SetDoorElectrified(_Model):
     state: bool
 
 
+class ToggleDoorEmergencyAccess(_Model):
+    type: Literal["toggle_door_emergency_access"]
+    door_ref: Ref = Field(
+        description="Airlock ref from the latest snapshot.entities with kind 'airlock'. This is "
+                    "the per-door emergency access override, not the station-wide "
+                    "toggle_emergency_access console action"
+    )
+
+
+class HackAirlockControl(_Model):
+    type: Literal["hack_airlock_control"]
+    door_ref: Ref = Field(
+        description="Airlock ref from the latest snapshot.entities with kind 'airlock' whose state "
+                    "includes 'ai_control_disabled'; only doors that permit hacking accept this"
+    )
+
+
 class ToggleCameraLight(_Model):
     type: Literal["toggle_camera_light"]
 
@@ -914,6 +933,8 @@ Action = Annotated[
     | ToggleDoorOpen
     | ToggleDoorBolt
     | SetDoorElectrified
+    | ToggleDoorEmergencyAccess
+    | HackAirlockControl
     | ToggleCameraLight
     | ToggleSensors
     | CallEmergencyShuttle
