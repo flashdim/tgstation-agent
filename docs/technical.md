@@ -204,7 +204,10 @@ The `LOG_LEVEL` environment variable controls application logging (default `INFO
 indirection toward or from the game server (`TGS`) or the LLM provider (`LLM`), and `-- (AGENT)`
 marks agent-internal events. `WARN` adds provider fallback switches and timeouts; `ERROR` restricts
 output to startup failures, provider or TGS unavailability, and crashes; `DEBUG` additionally emits
-raw JSON request/response bodies. API keys and secret-looking fields are sanitized as `[REDACTED]`,
+raw JSON request/response bodies. On successful startup, an `agent.boot` line records the provider,
+model and endpoint, followed by an `agent.tools` line that lists every exposed tool name (sorted, as
+indexed `tool_NN` fields) plus the count and serialized schema size — a capability check that needs no
+tick traffic or DEBUG output. API keys and secret-looking fields are sanitized as `[REDACTED]`,
 but `DEBUG` can still contain player text. Recreate the container after changing `.env`.
 
 Set `LLM_TRAFFIC_REPORT=on` to additionally print a readable, single-line report for each validated

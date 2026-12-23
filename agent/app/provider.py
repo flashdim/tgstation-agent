@@ -327,6 +327,20 @@ def _function_tools() -> list[dict[str, object]]:
     return tools
 
 
+def tool_names() -> list[str]:
+    """Sorted names of every action exposed to providers.
+
+    Both transports expose this same set (parity is test-enforced), so it is a
+    stable capability surface for boot-time logging (#213).
+    """
+    return sorted(str(tool["function"]["name"]) for tool in _function_tools())
+
+
+def tool_schema_bytes() -> int:
+    """Serialized size of the OpenAI-compatible tool schemas sent to providers."""
+    return len(json.dumps(_function_tools(), ensure_ascii=True))
+
+
 def _flatten_nullable(prop: dict) -> None:
     """Fold Pydantic's ``anyOf: [<type>, {type: null}]`` into a flat ``nullable`` schema.
 
