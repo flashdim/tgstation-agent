@@ -729,7 +729,10 @@ def test_safe_rotation_does_not_claim_provider_compression_savings(install_sdk):
         # Recalibrate whenever the tool schema grows: the window is
         # estimate + trigger + output <= context < retained + estimate + output.
         session = GeminiLiveProvider(
-            api_key="test-key", budget=RequestBudget(27700, 1024),
+            # Recalibrated for agent#206 (record-write actions grew the schema):
+            # window is estimate + trigger + output <= context < retained +
+            # estimate + output; keep in sync with test_context_budget.py.
+            api_key="test-key", budget=RequestBudget(32000, 1024),
             compression_trigger_tokens=5000, compression_target_tokens=2000,
         ).create_session()
         await session.generate(messages("x" * 7000))

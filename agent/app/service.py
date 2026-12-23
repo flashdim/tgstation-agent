@@ -19,6 +19,7 @@ from app.protocol import (
     MAX_PAYLOAD_BYTES,
     MAX_PHOTO_SUMMARY,
     ActionResult,
+    AddMedicalNote,
     Camera,
     CameraDestination,
     Event,
@@ -26,8 +27,10 @@ from app.protocol import (
     ReadMedicalRecords,
     ReadSecurityRecords,
     SetSecurityLevel,
+    SetSecurityNote,
     SetStatusMessage,
     SetStatusPicture,
+    SetWantedStatus,
     TakePicture,
     TickRequest,
     TickResponse,
@@ -467,6 +470,18 @@ class AgentService:
                     for entity in payload.snapshot.entities
                     if entity.kind == "records_console"
                 } if payload.snapshot is not None else set()
+                # TG tags records consoles with a 'security'/'medical' state flag; writes
+                # are filtered by console type so the agent never proposes a mismatch.
+                security_records_console_refs = {
+                    entity.ref
+                    for entity in payload.snapshot.entities
+                    if entity.kind == "records_console" and "security" in entity.state
+                } if payload.snapshot is not None else set()
+                medical_records_console_refs = {
+                    entity.ref
+                    for entity in payload.snapshot.entities
+                    if entity.kind == "records_console" and "medical" in entity.state
+                } if payload.snapshot is not None else set()
                 actions = [
                     action
                     for action in actions
@@ -484,6 +499,14 @@ class AgentService:
                     and (
                         not isinstance(action, (ReadSecurityRecords, ReadMedicalRecords))
                         or action.console_ref in records_console_refs
+                    )
+                    and (
+                        not isinstance(action, (SetWantedStatus, SetSecurityNote))
+                        or action.console_ref in security_records_console_refs
+                    )
+                    and (
+                        not isinstance(action, AddMedicalNote)
+                        or action.console_ref in medical_records_console_refs
                     )
                 ]
                 if any(action.type == "jump_to_camera" for action in actions):

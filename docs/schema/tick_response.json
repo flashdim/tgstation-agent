@@ -1,5 +1,43 @@
 {
   "$defs": {
+    "AddMedicalNote": {
+      "additionalProperties": false,
+      "properties": {
+        "console_ref": {
+          "description": "Ref of a medical records console from the latest snapshot.entities (kind 'records_console', state includes 'medical')",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Console Ref",
+          "type": "string"
+        },
+        "note": {
+          "description": "New medical note content, at most 500 characters. The game applies strict name-style sanitization and rejects unusable text; each record keeps only its three most recent notes",
+          "maxLength": 500,
+          "title": "Note",
+          "type": "string"
+        },
+        "record_ref": {
+          "description": "The 'record_ref' of a crew member from a recent successful read_medical_records result; refs from older reads may no longer resolve and are rejected game-side",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Record Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "add_medical_note",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "console_ref",
+        "record_ref",
+        "note"
+      ],
+      "title": "AddMedicalNote",
+      "type": "object"
+    },
     "AiAnnouncement": {
       "additionalProperties": false,
       "properties": {
@@ -309,6 +347,44 @@
       "title": "SetSecurityLevel",
       "type": "object"
     },
+    "SetSecurityNote": {
+      "additionalProperties": false,
+      "properties": {
+        "console_ref": {
+          "description": "Ref of a security records console from the latest snapshot.entities (kind 'records_console', state includes 'security')",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Console Ref",
+          "type": "string"
+        },
+        "note": {
+          "description": "Replacement security note text, at most 500 characters. The game sanitizes and truncates the stored value; an empty or unusable note clears the record's existing security note",
+          "maxLength": 500,
+          "title": "Note",
+          "type": "string"
+        },
+        "record_ref": {
+          "description": "The 'record_ref' of a crew member from a recent successful read_security_records result; refs from older reads may no longer resolve and are rejected game-side",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Record Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "set_security_note",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "console_ref",
+        "record_ref",
+        "note"
+      ],
+      "title": "SetSecurityNote",
+      "type": "object"
+    },
     "SetStatusMessage": {
       "additionalProperties": false,
       "properties": {
@@ -371,6 +447,51 @@
         "picture"
       ],
       "title": "SetStatusPicture",
+      "type": "object"
+    },
+    "SetWantedStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "console_ref": {
+          "description": "Ref of a security records console from the latest snapshot.entities (kind 'records_console', state includes 'security')",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Console Ref",
+          "type": "string"
+        },
+        "record_ref": {
+          "description": "The 'record_ref' of a crew member from a recent successful read_security_records result; refs from older reads may no longer resolve and are rejected game-side",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Record Ref",
+          "type": "string"
+        },
+        "status": {
+          "description": "New wanted status for the record. The game rejects 'arrest' unless the record has at least one crime on file",
+          "enum": [
+            "none",
+            "suspected",
+            "arrest",
+            "incarcerated",
+            "parole",
+            "discharged"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "type": {
+          "const": "set_wanted_status",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "console_ref",
+        "record_ref",
+        "status"
+      ],
+      "title": "SetWantedStatus",
       "type": "object"
     },
     "StateLaws": {
@@ -538,6 +659,7 @@
       "items": {
         "discriminator": {
           "mapping": {
+            "add_medical_note": "#/$defs/AddMedicalNote",
             "ai_announcement": "#/$defs/AiAnnouncement",
             "alert_list": "#/$defs/AlertList",
             "call_emergency_shuttle": "#/$defs/CallEmergencyShuttle",
@@ -551,8 +673,10 @@
             "say_radio": "#/$defs/SayRadio",
             "set_door_electrified": "#/$defs/SetDoorElectrified",
             "set_security_level": "#/$defs/SetSecurityLevel",
+            "set_security_note": "#/$defs/SetSecurityNote",
             "set_status_message": "#/$defs/SetStatusMessage",
             "set_status_picture": "#/$defs/SetStatusPicture",
+            "set_wanted_status": "#/$defs/SetWantedStatus",
             "state_laws": "#/$defs/StateLaws",
             "take_picture": "#/$defs/TakePicture",
             "toggle_camera_light": "#/$defs/ToggleCameraLight",
@@ -633,6 +757,15 @@
           },
           {
             "$ref": "#/$defs/ReadMedicalRecords"
+          },
+          {
+            "$ref": "#/$defs/SetWantedStatus"
+          },
+          {
+            "$ref": "#/$defs/SetSecurityNote"
+          },
+          {
+            "$ref": "#/$defs/AddMedicalNote"
           }
         ]
       },
