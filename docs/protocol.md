@@ -169,8 +169,8 @@ destination names and areas, and snapshot entity names and jobs to 128 Unicode c
 Non-null reference fields (`ref`, `camera_ref`, `target_ref`, `mob_ref`, `door_ref`) must contain
 1–64 characters.
 The request-body byte limit applies to the whole request independently of these field limits.
-The agent defaults to a 9 s provider timeout and a 10 s absolute generation deadline. Configure
-the DM timeout above 10 s with transport margin when using those defaults.
+The agent defaults to a 10 s provider timeout and an 11 s absolute generation deadline. Configure
+the DM timeout above 11 s with transport margin when using those defaults.
 The DM code default for `AI_AGENT_TICK_INTERVAL_DS` is 10 deciseconds (1 second) after processing a
 completed response. The sample `config/ai_agent.txt` sets it to 30 deciseconds (3 seconds); explicit
 overrides are retained. The next request also waits for

@@ -174,7 +174,7 @@ endpoint reachable from the container. When switching an existing `.env` to a cu
 clear or replace the Gemini fallback explicitly; a fallback must be supported by that endpoint.
 
 Keep **provider timeout < agent deadline < DM `AI_AGENT_TIMEOUT_SECONDS`**. With the agent defaults
-of 9s/10s, configure the game timeout to greater than 10s (its current default is 10s).
+of 10s/11s, configure the game timeout to greater than 11s (its current default is 10s).
 The coordinated game default for `AI_AGENT_TICK_INTERVAL_DS` is `10` (1 second), down from `30`.
 This is a delay **after processing a completed response**, not a 1-second generation deadline or
 start-to-start period. The single-in-flight lock and roughly 1-second subsystem polling granularity
@@ -402,7 +402,7 @@ you want to reclaim its disk space; `docker compose down` does not delete it.
 **CPU results are experimental, not real-time defaults.** In an earlier 4-vCPU GitHub runner sample,
 Gemini took 0.5–0.8s. These are tiny samples, not compliance or long-round benchmarks.
 The CPU probes explicitly use 180s request / 185s generation budgets, which are unsuitable for the
-game's default 10s HTTP timeout. For isolated CPU experiments, set those agent values explicitly;
+game's default 10 s HTTP timeout. For isolated CPU experiments, set those agent values explicitly;
 before any in-game use, measure realistic context and set a longer game timeout too.
 Do not increase production budgets just to make a smoke test pass.
 
@@ -439,7 +439,7 @@ cd agent
 TGAGENT_LIVE_LLM=1 TGAGENT_PROBE_PROVIDER=gemini-live pytest -q -s --log-cli-level=WARNING tests/test_live_llm.py
 ```
 
-The tests do not load `.env` automatically. With no timeout overrides they use production 9s/10s
+The tests do not load `.env` automatically. With no timeout overrides they use production 10s/11s
 budgets; slower isolated CPU runs must explicitly export their longer values.
 The **LLM integration probes** workflow validates cloud/CPU/GPU Compose configurations, downloads and
 cache failures. It starts CPU models through the actual Compose profile and separately probes the
