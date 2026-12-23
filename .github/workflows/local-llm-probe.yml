@@ -155,18 +155,18 @@ jobs:
       matrix:
         include:
           - probe: openai-default
-            timeout: "9"
-            deadline: "10"
+            timeout: "10"
+            deadline: "11"
             model: gemini-3.5-flash-lite
             provider: openai
           - probe: live-4
-            timeout: "9"
-            deadline: "10"
+            timeout: "10"
+            deadline: "11"
             model: gemini-4-live
             provider: gemini-live
           - probe: live-fallback-model
-            timeout: "9"
-            deadline: "10"
+            timeout: "10"
+            deadline: "11"
             model: gemini-3.8-live
             provider: gemini-live
           - probe: live-comparison
