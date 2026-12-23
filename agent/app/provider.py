@@ -243,6 +243,41 @@ def _function_tools() -> list[dict[str, object]]:
                 "details until that result is supplied. Never guess or reuse an old "
                 "console ref."
             )
+        elif action_type == "set_wanted_status":
+            description = (
+                "Change a crew member's wanted status in the station security records "
+                "database through a visible security records console using its ref from "
+                "the latest snapshot.entities with kind 'records_console'. Target the "
+                "record with the record_ref from a recent read_security_records result; "
+                "statuses are none, suspected, arrest, incarcerated, parole or discharged, "
+                "and the game rejects arrest for a record with no crimes on file. The "
+                "outcome arrives in a later tick's action_results; do not claim the change "
+                "took effect until that result is supplied. Never guess or reuse an old "
+                "console ref or record ref."
+            )
+        elif action_type == "set_security_note":
+            description = (
+                "Replace a crew member's security note in the station security records "
+                "database through a visible security records console using its ref from "
+                "the latest snapshot.entities with kind 'records_console'. Target the "
+                "record with the record_ref from a recent read_security_records result; "
+                "the note is at most 500 characters and is sanitized game-side. The "
+                "outcome arrives in a later tick's action_results; do not claim the note "
+                "was saved until that result is supplied. Never guess or reuse an old "
+                "console ref or record ref."
+            )
+        elif action_type == "add_medical_note":
+            description = (
+                "Append a medical note to a crew member's record in the station medical "
+                "records database through a visible medical records console using its ref "
+                "from the latest snapshot.entities with kind 'records_console'. Target the "
+                "record with the record_ref from a recent read_medical_records result; "
+                "the note is at most 500 characters, strictly sanitized game-side, and "
+                "each record keeps only its three most recent notes. The outcome arrives "
+                "in a later tick's action_results; do not claim the note was saved until "
+                "that result is supplied. Never guess or reuse an old console ref or "
+                "record ref."
+            )
         elif action_type == "call_emergency_shuttle":
             description = (
                 "Call the emergency shuttle with a written reason of at least 12 trimmed "

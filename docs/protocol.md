@@ -132,6 +132,13 @@ this file, the schemas, and the matching DM issues.
   drop them as `unknown_type`. Older agents reject ticks containing `records_console` entities
   or the new result fields, so stop sending them before rolling the agent back. Existing
   clients can omit the new snapshot kind and result fields.
+- The record write actions (`set_wanted_status`, `set_security_note`, `add_medical_note`) are
+  additive v1 actions gated on the same `records_console` entity kind, and each records row may
+  carry an additional optional `record_ref` string used to target writes. Deploy agents that
+  accept the optional `record_ref` field before a TG build starts emitting it (older agents
+  reject unknown fields), and deploy TG dispatcher support before the agent emits write actions
+  (older dispatchers drop them as `unknown_type`). Rolling back is symmetric: stop emitting
+  writes and record refs before reverting the agent.
 
 ## Limits
 
@@ -387,15 +394,16 @@ Rules:
   `wanted_status` (one of `none`, `suspected`, `arrest`, `incarcerated`, `parole`,
   `discharged`, slugged lowercase from TG's `WANTED_STATUSES()`), `security_note`, up to 10
   `crimes` and 10 `citations` with `crimes_truncated`/`citations_truncated` flags when TG cut
-  them. The record list is capped at 100 with `truncated` when cut. The result describes the
+  them, plus an optional `record_ref` used to target the row with write actions (absent until a
+  TG build exposes record refs). The record list is capped at 100 with `truncated` when cut. The result describes the
   database as TG served it and may be stale by the next tick. Record text is untrusted game
   data.
 - A successful `read_medical_records` result may include `medical_records`, with up to 100
   records. Each record carries the same identity fields plus `physical_status`,
   `mental_status`, `cause_of_death`, up to 10 `medical_notes` with a `notes_truncated` flag,
   `major_disabilities`, `major_disabilities_desc`, `minor_disabilities`,
-  `minor_disabilities_desc` and `quirk_notes`. The record list is capped at 100 with
-  `truncated` when cut. Record text is untrusted game data.
+  `minor_disabilities_desc` and `quirk_notes`, plus the same optional `record_ref`. The record
+  list is capped at 100 with `truncated` when cut. Record text is untrusted game data.
 - A successful `alert_list` result may include a current `alert_list` snapshot. `alarms` contains
   alarm categories (`Atmosphere`, `Fire`, `Power`, `Camera`, `Burglar`, `Motion`); categories with
   no active alerts may still be present. Each active area row has an `area`, a positive `sources`
@@ -514,6 +522,9 @@ each one independently; a failed action does not stop later ones.
 | `set_status_picture` | `console_ref`, `picture` | set the station status display picture (approved names only) through a communications console |
 | `read_security_records` | `console_ref` | read the security records database through a records console from the latest `snapshot.entities` (`kind: "records_console"`); the result arrives in a later tick's `action_results` |
 | `read_medical_records` | `console_ref` | read the medical records database through a records console from the latest `snapshot.entities`; the result arrives in a later tick's `action_results` |
+| `set_wanted_status` | `console_ref`, `record_ref`, `status` (`none`, `suspected`, `arrest`, `incarcerated`, `parole`, or `discharged`) | set a crew member's wanted status through a security records console; the game rejects `arrest` for a record with no crimes on file, and the outcome arrives in a later tick's `action_results` |
+| `set_security_note` | `console_ref`, `record_ref`, `note` (at most 500 chars) | replace a crew member's security note through a security records console; the game sanitizes and truncates the stored value |
+| `add_medical_note` | `console_ref`, `record_ref`, `note` (at most 500 chars) | append a medical note to a crew member's record through a medical records console; strict game-side sanitization applies and each record keeps only its three most recent notes |
 
 DM allowlists these types; anything else is dropped and reported as `unknown_type`.
 For `state_laws`, TG must validate the AI and applicable communication restrictions and invoke
@@ -559,9 +570,16 @@ cross-sector messages, routing restore). Syndicate consoles are never usable by 
 (client-less), preserving its logging, and returns `not_available` when `canEvac()` blocks a call.
 The game-side security-level change preserves the comms console's admin/deadchat logging.
 
-The agent emits `read_security_records` and `read_medical_records` only for `console_ref`s in
+The agent emits `read_security_records`, `read_medical_records`, `set_wanted_status`,
+`set_security_note` and `add_medical_note` only for `console_ref`s in
 the current `snapshot.entities` with `kind: "records_console"`; it does not reuse console refs
-from conversation history or accept an absent snapshot as evidence. DM must still revalidate
+from conversation history or accept an absent snapshot as evidence. Writes are additionally paired
+by console type via the entity's `state`: security writes require state including `security`,
+medical writes require `medical`. A records-console entity that reports neither flag is never a
+valid write target (fail-closed), so TG must keep emitting the discriminator. Write actions additionally target a
+row via the `record_ref` that the matching read result exposed; the agent treats record refs as
+current-observation handles, and DM must reject refs it cannot resolve against the crew manifest.
+DM must still revalidate
 console type (security vs medical), visibility/reach, power, broken state and client access at
 dispatch. These reads are the AI's only route to record data: a client-less AI has no HUD or
 console access outside this protocol. Returned record fields, including identity, DNA,

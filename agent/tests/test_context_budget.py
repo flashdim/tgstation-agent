@@ -161,13 +161,16 @@ def test_budgeted_concurrency_and_reset_isolate_rounds():
 
 def test_budget_configuration_validates_and_applies_to_fallback(monkeypatch):
     # The serialized tool definitions are part of the request estimate as well.
-    monkeypatch.setenv("LLM_CONTEXT_TOKENS", "30000")
+    # Recalibrated for agent#206: the record-write actions grew the serialized
+    # openai tool schema to ~30.8k bytes of estimated request with a 10k-char user
+    # message, so 30000 no longer fits a representative mid-size request.
+    monkeypatch.setenv("LLM_CONTEXT_TOKENS", "40000")
     monkeypatch.setenv("LLM_OUTPUT_TOKENS", "2000")
     monkeypatch.setenv("LLM_MODEL", "primary")
     monkeypatch.setenv("LLM_FALLBACK_MODEL", "fallback")
     monkeypatch.setenv("LLM_BASE_URL", "http://localhost/v1")
     provider = OpenAICompatibleProvider.from_environment()
-    assert (provider.budget.context_tokens, provider.budget.output_tokens) == (30000, 2000)
+    assert (provider.budget.context_tokens, provider.budget.output_tokens) == (40000, 2000)
     messages = [{"role": "system", "content": "laws"}, {"role": "user", "content": "x" * 10000}]
     assert provider.request_fits(messages)
     provider.budget.context_tokens = 5000
@@ -205,7 +208,10 @@ def test_output_limit_is_a_retryable_provider_failure():
 # agent#206 checklist step 6 asks for a RequestBudget recalibration once the schema
 # outgrows that window; this guard turns such drift into a failure here, with the
 # recalibration instructions, instead of a confusing rotation-test failure later.
-CALIBRATED_CONTEXT_TOKENS = 27700
+# Recalibrated for agent#206: with the record-write actions the live full-request
+# estimate is ~24.4k bytes, moving the safe-rotation window to roughly [30380,
+# 33662); 32000 sits inside it with headroom for both providers' schema growth.
+CALIBRATED_CONTEXT_TOKENS = 32000
 CALIBRATED_TRIGGER_TOKENS = 5000
 CALIBRATED_OUTPUT_TOKENS = 1024
 

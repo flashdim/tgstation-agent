@@ -434,6 +434,16 @@ WantedStatus = Literal[
 class SecurityRecord(_Model):
     """One crew member's security record as exposed by a records console."""
 
+    # Stable game-side reference for this exact record. Optional because older TG
+    # builds do not emit it yet; when absent the record cannot be targeted by the
+    # write actions.
+    record_ref: Ref | None = Field(
+        default=None,
+        description="Stable game-side ref identifying this record; pass it back as "
+                    "'record_ref' on a write action that targets this record. Absent "
+                    "when the game server does not expose record refs, in which case "
+                    "writes are unavailable.",
+    )
     name: str
     age: int | None = None
     gender: str | None = None
@@ -477,6 +487,14 @@ class MedicalNote(_Model):
 class MedicalRecord(_Model):
     """One crew member's medical record as exposed by a records console."""
 
+    # Same optional ref plumbing as SecurityRecord; see there.
+    record_ref: Ref | None = Field(
+        default=None,
+        description="Stable game-side ref identifying this record; pass it back as "
+                    "'record_ref' on a write action that targets this record. Absent "
+                    "when the game server does not expose record refs, in which case "
+                    "writes are unavailable.",
+    )
     name: str
     age: int | None = None
     gender: str | None = None
@@ -828,6 +846,59 @@ class ReadMedicalRecords(_Model):
     )
 
 
+class SetWantedStatus(_Model):
+    type: Literal["set_wanted_status"]
+    console_ref: Ref = Field(
+        description="Ref of a security records console from the latest snapshot.entities "
+                    "(kind 'records_console', state includes 'security')"
+    )
+    record_ref: Ref = Field(
+        description="The 'record_ref' of a crew member from a recent successful "
+                    "read_security_records result; refs from older reads may no longer "
+                    "resolve and are rejected game-side"
+    )
+    status: WantedStatus = Field(
+        description="New wanted status for the record. The game rejects 'arrest' unless "
+                    "the record has at least one crime on file"
+    )
+
+
+class SetSecurityNote(_Model):
+    type: Literal["set_security_note"]
+    console_ref: Ref = Field(
+        description="Ref of a security records console from the latest snapshot.entities "
+                    "(kind 'records_console', state includes 'security')"
+    )
+    record_ref: Ref = Field(
+        description="The 'record_ref' of a crew member from a recent successful "
+                    "read_security_records result; refs from older reads may no longer "
+                    "resolve and are rejected game-side"
+    )
+    note: Text = Field(
+        description="Replacement security note text, at most 500 characters. The game "
+                    "sanitizes and truncates the stored value; an empty or unusable note "
+                    "clears the record's existing security note"
+    )
+
+
+class AddMedicalNote(_Model):
+    type: Literal["add_medical_note"]
+    console_ref: Ref = Field(
+        description="Ref of a medical records console from the latest snapshot.entities "
+                    "(kind 'records_console', state includes 'medical')"
+    )
+    record_ref: Ref = Field(
+        description="The 'record_ref' of a crew member from a recent successful "
+                    "read_medical_records result; refs from older reads may no longer "
+                    "resolve and are rejected game-side"
+    )
+    note: Text = Field(
+        description="New medical note content, at most 500 characters. The game applies "
+                    "strict name-style sanitization and rejects unusable text; each "
+                    "record keeps only its three most recent notes"
+    )
+
+
 Action = Annotated[
     SayRadio
     | AiAnnouncement
@@ -851,7 +922,10 @@ Action = Annotated[
     | SetStatusMessage
     | SetStatusPicture
     | ReadSecurityRecords
-    | ReadMedicalRecords,
+    | ReadMedicalRecords
+    | SetWantedStatus
+    | SetSecurityNote
+    | AddMedicalNote,
     Field(discriminator="type"),
 ]
 

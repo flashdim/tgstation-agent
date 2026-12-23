@@ -1377,6 +1377,21 @@
           "default": null,
           "title": "Rank"
         },
+        "record_ref": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Stable game-side ref identifying this record; pass it back as 'record_ref' on a write action that targets this record. Absent when the game server does not expose record refs, in which case writes are unavailable.",
+          "title": "Record Ref"
+        },
         "species": {
           "anyOf": [
             {
@@ -1646,6 +1661,21 @@
           ],
           "default": null,
           "title": "Rank"
+        },
+        "record_ref": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Stable game-side ref identifying this record; pass it back as 'record_ref' on a write action that targets this record. Absent when the game server does not expose record refs, in which case writes are unavailable.",
+          "title": "Record Ref"
         },
         "security_note": {
           "anyOf": [
