@@ -21,6 +21,8 @@ from app.provider import (
     OpenAICompatibleProvider,
     ProviderConfigurationError,
     duration_from_environment,
+    tool_names,
+    tool_schema_bytes,
 )
 from app.service import (
     GENERATION_DEADLINE_SECONDS,
@@ -40,6 +42,14 @@ def _log_boot(provider: GeminiLiveProvider | OpenAICompatibleProvider) -> None:
         fallback_model=provider.fallback_model or "none",
         endpoint=provider.base_url,
         timeout_seconds=provider.timeout_seconds,
+    )
+    names = tool_names()
+    diagnostics.record(
+        "INFO", diagnostics.LOCAL, diagnostics.AGENT,
+        tool_call="agent.tools", message="LLM tool definitions ready",
+        tools=len(names),
+        definitions_bytes=tool_schema_bytes(),
+        **{f"tool_{index:02d}": name for index, name in enumerate(names)},
     )
 
 
