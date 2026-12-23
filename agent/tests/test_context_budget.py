@@ -13,6 +13,8 @@ from app.provider import (
     ProviderConfigurationError,
     ProviderError,
     RequestBudget,
+    _function_tools,
+    _live_function_declarations,
 )
 from app.service import AgentService, SessionStore
 
@@ -194,3 +196,30 @@ def test_output_limit_is_a_retryable_provider_failure():
         assert provider.client.chat.completions.create.await_count == 3
 
     asyncio.run(exercise())
+
+
+# Calibration window of test_safe_rotation_does_not_claim_provider_compression_savings
+# in tests/test_live_sessions.py: the provider fits one request when
+# estimate + trigger + output <= context, so the serialized tool definitions -- the part
+# that grows with every new action -- must stay under context - trigger - output.
+# agent#206 checklist step 6 asks for a RequestBudget recalibration once the schema
+# outgrows that window; this guard turns such drift into a failure here, with the
+# recalibration instructions, instead of a confusing rotation-test failure later.
+CALIBRATED_CONTEXT_TOKENS = 27700
+CALIBRATED_TRIGGER_TOKENS = 5000
+CALIBRATED_OUTPUT_TOKENS = 1024
+
+
+@pytest.mark.parametrize("kind", ["live", "openai"])
+def test_tool_schema_footprint_stays_within_calibrated_window(kind):
+    declarations = _live_function_declarations() if kind == "live" else _function_tools()
+    budget = RequestBudget(CALIBRATED_CONTEXT_TOKENS, CALIBRATED_OUTPUT_TOKENS)
+    estimate = budget.estimate({"tools": declarations}, 0)
+    ceiling = CALIBRATED_CONTEXT_TOKENS - CALIBRATED_TRIGGER_TOKENS - CALIBRATED_OUTPUT_TOKENS
+    assert estimate <= ceiling, (
+        f"the {kind} tool schema estimates at {estimate} tokens, past the calibrated "
+        f"window ceiling of {ceiling} ({CALIBRATED_CONTEXT_TOKENS} context minus "
+        f"{CALIBRATED_TRIGGER_TOKENS} trigger minus {CALIBRATED_OUTPUT_TOKENS} output); "
+        "recalibrate the RequestBudget in tests/test_live_sessions.py per agent#206 "
+        "checklist step 6"
+    )
