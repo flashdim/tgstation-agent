@@ -80,9 +80,9 @@ def test_compaction_keep_parses_knob(monkeypatch, value):
     assert AgentService._compaction_keep() == expected
 
 
-def test_compaction_keep_defaults_to_one_turn(monkeypatch):
+def test_compaction_keep_defaults_to_four_turns(monkeypatch):
     monkeypatch.delenv("LLM_COMPACT_KEEP_TURNS", raising=False)
-    assert AgentService._compaction_keep() == 1
+    assert AgentService._compaction_keep() == 4
 
 
 def test_proactive_compaction_folds_older_turns_into_summary(monkeypatch):
@@ -111,18 +111,25 @@ def test_proactive_compaction_folds_older_turns_into_summary(monkeypatch):
     asyncio.run(exercise())
 
 
-def test_default_keeps_one_turn_and_compacts(monkeypatch):
-    # No knob configured: compaction is on by default and keeps a single raw turn.
+def test_default_retains_four_raw_turns_and_folds_older(monkeypatch):
+    # No knob configured: compaction is on by default and keeps four raw turns per round.
     monkeypatch.delenv("LLM_COMPACT_KEEP_TURNS", raising=False)
 
     async def exercise():
         provider = silent_provider()
         service = AgentService(provider, personality_seed=b"seed")
         sessions = SessionStore()
-        for number in (1, 2, 3):
+        for number in (1, 2, 3, 4):
+            # Four ticks fit inside the default retained window untouched.
             await service.process_tick(tick(number), sessions)
         session = sessions.get("a")
-        assert len(session.messages) == 2
+        assert len(session.messages) == 8
+        assert session.summary == ""
+        for number in (5, 6):
+            # Older pairs fold into the bounded summary once the window is exceeded.
+            await service.process_tick(tick(number), sessions)
+        session = sessions.get("a")
+        assert len(session.messages) == 8
         records = json.loads(html.unescape(session.summary))
         assert [record["tick"] for record in records] == [1, 2]
 

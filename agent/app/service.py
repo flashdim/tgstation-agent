@@ -677,9 +677,9 @@ class AgentService:
 
     @staticmethod
     def _compaction_keep() -> int:
-        """Recent observation turns kept raw per round (default 1); 0 or invalid disables it."""
+        """Recent observation turns kept raw per round (default 4); 0 or invalid disables it."""
         try:
-            return max(int(os.getenv("LLM_COMPACT_KEEP_TURNS", "1").strip()), 0)
+            return max(int(os.getenv("LLM_COMPACT_KEEP_TURNS", "4").strip()), 0)
         except ValueError:
             return 0
 

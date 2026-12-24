@@ -75,7 +75,7 @@ summary content. For safe inspection, use those diagnostics at the default `LOG_
 redaction, so restrict access and retention and do not share them. No summary-inspection endpoint or
 durable storage is provided.
 
-**Proactive compaction** (`LLM_COMPACT_KEEP_TURNS`, default `1`; set to `0` or an invalid value
+**Proactive compaction** (`LLM_COMPACT_KEEP_TURNS`, default `4`; set to `0` or an invalid value
 to disable) keeps only that many recent
 observation turns raw per round and folds older complete pairs into the same bounded summary at
 retention time, synchronously and deterministically instead of waiting for budget eviction. That
