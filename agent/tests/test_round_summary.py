@@ -44,6 +44,19 @@ async def finish_summary(session):
         await session.summary_task
 
 
+@pytest.fixture(autouse=True)
+def _keep_proactive_compaction_off(monkeypatch):
+    """Pin legacy behavior: these tests exercise the async budget-eviction summarizer.
+
+    Proactive compaction (LLM_COMPACT_KEEP_TURNS, default on since #217) folds older pairs
+    synchronously before eviction can schedule reactive summary jobs. Its own coverage lives
+    in tests/test_round_compaction.py.
+    """
+    monkeypatch.setenv("LLM_COMPACT_KEEP_TURNS", "0")
+
+
+
+
 def test_extractive_merge_bounds_and_privacy():
     async def exercise():
         service = AgentService(Provider())
