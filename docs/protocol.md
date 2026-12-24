@@ -148,6 +148,13 @@ this file, the schemas, and the matching DM issues.
   reject unknown fields), and deploy TG dispatcher support before the agent emits write actions
   (older dispatchers drop them as `unknown_type`). Rolling back is symmetric: stop emitting
   writes and record refs before reverting the agent.
+- `TickResponse.error` is an additive optional **response** field carrying a closed set of degraded
+  generation kinds (`context_budget_exceeded`, `generation_deadline`, `provider_timeout`,
+  `provider_error`). It appears only when the agent accepted the tick but could not generate, and is
+  omitted on every successful response (including deliberate quiet ticks), so healthy responses are
+  unchanged. It is observability-only: DM dispatch, retry, and lock behavior must not depend on it.
+  Older DM ignores the unknown key, and a newer DM talking to an older agent simply never sees it, so
+  no special deploy ordering is required beyond ordinary rolling upgrades.
 
 ## Limits
 
@@ -502,9 +509,18 @@ compliance with a suggested association.
 ]}
 ```
 
-`actions` may be empty. Provider, deadline, and context-budget failures return `200` with an empty list;
-unexpected agent errors can return a non-2xx status. DM executes returned actions in order, validating
-each one independently; a failed action does not stop later ones.
+`actions` may be empty. Provider, deadline, and context-budget failures return `200` with an empty list
+plus an optional additive `error` object so DM can tell a degraded tick from deliberate silence;
+unexpected agent errors can return a non-2xx status:
+
+```json
+{"version": 1, "tick_id": 43, "actions": [], "error": {"kind": "provider_error"}}
+```
+
+`error.kind` is one of `context_budget_exceeded`, `generation_deadline`, `provider_timeout`, or
+`provider_error` — the same vocabulary as the agent's diagnostics log. Failure detail beyond `kind`
+(provider status, timings) stays in agent diagnostics rather than on the wire. DM executes returned
+actions in order, validating each one independently; a failed action does not stop later ones.
 
 | `type` | Arguments | Notes |
 |---|---|---|
@@ -680,6 +696,6 @@ is a convenience, not a security boundary.
 
 Invalid or non-2xx responses do not dispatch actions. The DM restores those events/results and gives
 the next request a new tick ID. LLM generation failures inside the agent return `200` with an empty
-`actions` list, so that response acknowledges the batch and releases the DM lock without retrying the
-same events at the transport layer. The agent retains bounded crew observations after generation
+`actions` list and an additive `error.kind` naming the degradation, so that response acknowledges the
+batch and releases the DM lock without retrying the same events at the transport layer. The agent retains bounded crew observations after generation
 failures as described above.

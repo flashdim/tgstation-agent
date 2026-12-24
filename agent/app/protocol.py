@@ -951,10 +951,27 @@ Action = Annotated[
 ]
 
 
+class TickError(_Model):
+    """Why an accepted tick produced no generated actions (#223).
+
+    Present only on degraded generations; its absence (or a successful
+    response) means the agent simply had nothing to say. Observability only:
+    DM dispatch and retry behavior must not depend on it.
+    """
+
+    kind: Literal[
+        "context_budget_exceeded",
+        "generation_deadline",
+        "provider_timeout",
+        "provider_error",
+    ]
+
+
 class TickResponse(_Model):
     version: Literal[1] = PROTOCOL_VERSION
     tick_id: int
     actions: list[Action] = Field(default_factory=list, max_length=MAX_ACTIONS)
+    error: TickError | None = None
 
 
 class ResetRequest(_Model):

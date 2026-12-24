@@ -16,7 +16,7 @@ from app.protocol import (
     ToggleCameraLight,
     ToggleSensors,
 )
-from app.provider import ProviderError
+from app.provider import ProviderError, ProviderTimeoutError
 from app.service import AgentService, SessionStore
 
 TOKEN = "test-agent-token"
@@ -49,6 +49,8 @@ def client(monkeypatch):
     app.state.sessions = SessionStore()
     with TestClient(app) as test_client:
         yield test_client, provider
+    # (test_tick_response_reports_failure_kind_on_the_wire replaces create_service itself;
+    #  monkeypatch restores the module attribute automatically after each test.)
 
 
 @pytest.fixture(autouse=True)
@@ -877,11 +879,46 @@ def test_generation_deadline_returns_empty_actions_and_releases_session(capsys):
         response = await service.process_tick(TickRequest.model_validate(TICK), sessions)
 
         assert response.actions == []
+        assert response.error is not None and response.error.kind == "generation_deadline"
         output = capsys.readouterr().out
         assert "generation_deadline" in output
         assert not sessions.get("round-a").lock.locked()
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    "exc,kind",
+    [(ProviderError("synthetic"), "provider_error"),
+     (ProviderTimeoutError("synthetic"), "provider_timeout")],
+)
+def test_tick_response_reports_failure_kind_on_the_wire(exc, kind, monkeypatch):
+    class FailingProvider:
+        async def generate(self, messages):
+            raise exc
+
+    monkeypatch.setenv("AGENT_TOKEN", TOKEN)
+    monkeypatch.setenv("LLM_MODEL", "test-model")
+    monkeypatch.setattr("app.main.create_service", lambda: AgentService(FailingProvider()))
+    app.state.sessions = SessionStore()
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    with TestClient(app) as test_client:
+        failed = test_client.post("/tick", json={**TICK, "events": []}, headers=headers)
+        assert failed.status_code == 200
+        body = failed.json()
+        assert body["actions"] == []
+        assert body["error"] == {"kind": kind}
+        # Failed responses are not cached: a retry re-generates and reports fresh.
+        again = test_client.post("/tick", json={**TICK, "events": []}, headers=headers)
+        assert again.json().get("error") == {"kind": kind}
+
+    # A healthy agent stays byte-identical: quiet success omits `error` entirely.
+    monkeypatch.setattr("app.main.create_service", lambda: AgentService(FakeProvider()))
+    app.state.sessions = SessionStore()
+    with TestClient(app) as test_client:
+        quiet = test_client.post("/tick", json={**TICK, "events": []}, headers=headers)
+        assert quiet.status_code == 200
+        assert quiet.json() == {"version": 1, "tick_id": 1, "actions": []}
 
 
 def test_tick_rejects_invalid_protocol_payload(client):
@@ -923,7 +960,11 @@ def test_tick_returns_no_actions_and_logs_provider_errors(client, monkeypatch):
     )
 
     assert response.status_code == 200
-    assert response.json() == {"version": 1, "tick_id": 1, "actions": []}
+    # Degraded ticks now say why on the wire (#223) instead of looking like quiet silence.
+    assert response.json() == {
+        "version": 1, "tick_id": 1, "actions": [],
+        "error": {"kind": "provider_error"},
+    }
 
 
 @pytest.mark.parametrize("name", ["LLM_TIMEOUT_SECONDS", "LLM_DEADLINE_SECONDS"])

@@ -555,6 +555,27 @@
       "title": "TakePicture",
       "type": "object"
     },
+    "TickError": {
+      "additionalProperties": false,
+      "description": "Why an accepted tick produced no generated actions (#223).\n\nPresent only on degraded generations; its absence (or a successful\nresponse) means the agent simply had nothing to say. Observability only:\nDM dispatch and retry behavior must not depend on it.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "context_budget_exceeded",
+            "generation_deadline",
+            "provider_timeout",
+            "provider_error"
+          ],
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "TickError",
+      "type": "object"
+    },
     "ToggleCameraLight": {
       "additionalProperties": false,
       "properties": {
@@ -826,6 +847,17 @@
       "maxItems": 3,
       "title": "Actions",
       "type": "array"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TickError"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "tick_id": {
       "title": "Tick Id",

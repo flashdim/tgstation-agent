@@ -139,6 +139,7 @@ def test_oversize_fails_closed_without_history_or_law_truncation(capsys):
         provider.budget = RequestBudget(1500, 1000)
         result = await service.process_tick(tick(2, law="🛡" * 500), sessions)
         assert result.actions == []
+        assert result.error is not None and result.error.kind == "context_budget_exceeded"
         assert provider.client.chat.completions.create.await_count == 1
         assert sessions.get("a").messages == previous
         provider.budget = RequestBudget(32768, 1024)
