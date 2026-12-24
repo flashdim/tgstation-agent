@@ -32,6 +32,7 @@ from app.protocol import (
     SetStatusPicture,
     SetWantedStatus,
     TakePicture,
+    TickError,
     TickRequest,
     TickResponse,
     ToggleEmergencyAccess,
@@ -614,8 +615,11 @@ class AgentService:
                     ),
                     action_count=len(actions),
                 )
+                # Degraded outcomes report why on the wire (#223); success (including
+                # deliberate quiet) omits `error` entirely via response_model_exclude_none.
                 response = TickResponse(
-                    version=payload.version, tick_id=payload.tick_id, actions=actions
+                    version=payload.version, tick_id=payload.tick_id, actions=actions,
+                    error=None if outcome == "success" else TickError(kind=outcome),
                 )
                 session.ticks[payload.tick_id] = CachedTick(
                     fingerprint, response if outcome == "success" else None
