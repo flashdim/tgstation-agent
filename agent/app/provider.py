@@ -13,7 +13,14 @@ from typing import TYPE_CHECKING, Protocol
 
 from google import genai
 from google.genai.errors import APIError as GeminiAPIError
-from openai import APIError, APIStatusError, APITimeoutError, AsyncOpenAI, RateLimitError
+from openai import (
+    APIConnectionError,
+    APIError,
+    APIStatusError,
+    APITimeoutError,
+    AsyncOpenAI,
+    RateLimitError,
+)
 from openai.types.chat import ChatCompletion
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from websockets.exceptions import InvalidStatus
@@ -40,6 +47,14 @@ DEFAULT_TIMEOUT_SECONDS = 10.0
 DEFAULT_CONTEXT_TOKENS = 131072
 DEFAULT_OUTPUT_TOKENS = 1024
 REQUEST_FRAMING_ALLOWANCE = 1024
+# Bounded same-model retries for transient failures (connection errors, HTTP 5xx). Retries are
+# attempted only while the shared generation-deadline budget allows; see issue #216.
+DEFAULT_TRANSIENT_RETRIES = 1
+MAX_TRANSIENT_RETRIES = 3
+RETRY_BACKOFF_BASE_SECONDS = 0.25
+RETRY_MAX_BACKOFF_SECONDS = 1.0
+RETRY_MIN_REMAINING_SECONDS = 1.0
+RETRY_TIMEOUT_RESERVE_SECONDS = 0.25
 
 
 class ProviderError(Exception):
@@ -118,6 +133,52 @@ def duration_from_environment(name: str, default: float) -> float:
     if not math.isfinite(value) or value <= 0:
         raise ProviderConfigurationError(f"{name} must be a positive finite number")
     return value
+
+
+def transient_retries_from_environment() -> int:
+    raw = os.getenv("LLM_TRANSIENT_RETRIES")
+    if raw is None or not raw.strip():
+        return DEFAULT_TRANSIENT_RETRIES
+    try:
+        value = int(raw)
+    except ValueError:
+        value = -1
+    if not 0 <= value <= MAX_TRANSIENT_RETRIES:
+        raise ProviderConfigurationError(
+            f"LLM_TRANSIENT_RETRIES must be an integer from 0 to {MAX_TRANSIENT_RETRIES}"
+        )
+    return value
+
+
+def _transient_retryable(exc: BaseException) -> bool:
+    """Connection resets and HTTP 5xx fail fast enough to retry within the deadline.
+
+    Timeouts already consumed their full per-attempt budget, so they are never retried here;
+    explicit 429s keep their existing one-shot fallback behaviour instead.
+    """
+    if isinstance(exc, (ProviderError, RateLimitError)):
+        return False
+    if isinstance(exc, APITimeoutError):
+        return False
+    if isinstance(exc, APIConnectionError):
+        return True
+    status = getattr(exc, "status_code", None)
+    return isinstance(status, int) and 500 <= status < 600
+
+
+def _coarse_error_class(exc: BaseException) -> str:
+    if isinstance(exc, APITimeoutError):
+        return "timeout"
+    if isinstance(exc, RateLimitError):
+        return "rate_limit"
+    if isinstance(exc, APIConnectionError):
+        return "connection"
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int) and 500 <= status < 600:
+        return "server_error"
+    if isinstance(status, int):
+        return "client_error"
+    return type(exc).__name__
 
 
 class ActionProvider(Protocol):
@@ -760,6 +821,9 @@ class OpenAICompatibleProvider:
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         fallback_model: str | None = None,
         budget: RequestBudget | None = None,
+        transient_retries: int = DEFAULT_TRANSIENT_RETRIES,
+        fallback_on_transient: bool = False,
+        deadline_seconds: float | None = None,
     ) -> None:
         if not model.strip():
             raise ProviderConfigurationError("LLM_MODEL must be configured")
@@ -767,12 +831,27 @@ class OpenAICompatibleProvider:
             raise ProviderConfigurationError("LLM_BASE_URL must be configured")
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ProviderConfigurationError("LLM_TIMEOUT_SECONDS must be a positive finite number")
+        if isinstance(transient_retries, bool) or not (
+            isinstance(transient_retries, int) and 0 <= transient_retries <= MAX_TRANSIENT_RETRIES
+        ):
+            raise ProviderConfigurationError(
+                f"LLM_TRANSIENT_RETRIES must be an integer from 0 to {MAX_TRANSIENT_RETRIES}"
+            )
+        if deadline_seconds is not None and (
+            not math.isfinite(deadline_seconds) or deadline_seconds <= 0
+        ):
+            raise ProviderConfigurationError(
+                "LLM_DEADLINE_SECONDS must be a positive finite number"
+            )
         if base_url.rstrip("/") == DEFAULT_BASE_URL.rstrip("/") and not (api_key or "").strip():
             raise ProviderConfigurationError("LLM_API_KEY is required for the default cloud provider")
         self.model = model
         self.base_url = base_url
         self.fallback_model = (fallback_model or "").strip() or None
         self.timeout_seconds = timeout_seconds
+        self.transient_retries = transient_retries
+        self.fallback_on_transient = fallback_on_transient
+        self.deadline_seconds = deadline_seconds
         self.budget = budget or RequestBudget(DEFAULT_CONTEXT_TOKENS, DEFAULT_OUTPUT_TOKENS)
         self._diagnostic_secrets = (api_key,) if api_key else ()
         self.client = AsyncOpenAI(
@@ -783,7 +862,7 @@ class OpenAICompatibleProvider:
         )
 
     @classmethod
-    def from_environment(cls) -> OpenAICompatibleProvider:
+    def from_environment(cls, *, deadline_seconds: float | None = None) -> OpenAICompatibleProvider:
         return cls(
             base_url=os.getenv("LLM_BASE_URL", DEFAULT_BASE_URL),
             model=os.getenv("LLM_MODEL", DEFAULT_MODEL),
@@ -793,6 +872,12 @@ class OpenAICompatibleProvider:
             ),
             fallback_model=os.getenv("LLM_FALLBACK_MODEL") or None,
             budget=RequestBudget.from_environment(),
+            transient_retries=transient_retries_from_environment(),
+            fallback_on_transient=(
+                os.getenv("LLM_FALLBACK_TRANSIENT", "off").strip().lower()
+                not in {"off", "false", "0"}
+            ),
+            deadline_seconds=deadline_seconds,
         )
 
     def request_fits(self, messages: list[dict[str, str]]) -> bool:
@@ -806,7 +891,9 @@ class OpenAICompatibleProvider:
         }
         return self.budget.fits(request, len(messages))
 
-    async def _complete(self, model: str, messages: list[dict[str, str]]) -> ChatCompletion:
+    async def _complete(
+        self, model: str, messages: list[dict[str, str]], *, request_timeout: float | None = None
+    ) -> ChatCompletion:
         tools = _function_tools()
         attempt = "primary" if model == self.model else "fallback"
         started = time.monotonic()
@@ -821,6 +908,10 @@ class OpenAICompatibleProvider:
              "attempt": attempt, "model": model, "messages": messages, "tools": tools},
             extra_secrets=self._diagnostic_secrets,
         )
+        request_kwargs: dict[str, object] = {}
+        if request_timeout is not None:
+            # Retry attempts are capped to fit inside the shared generation deadline.
+            request_kwargs["timeout"] = request_timeout
         try:
             completion = await self.client.chat.completions.create(
                 model=model,
@@ -829,6 +920,7 @@ class OpenAICompatibleProvider:
                 tool_choice="auto",
                 parallel_tool_calls=True,
                 max_tokens=self.budget.output_tokens,
+                **request_kwargs,
             )
         except (APIError, asyncio.CancelledError) as exc:
             outcome = (
@@ -904,12 +996,74 @@ class OpenAICompatibleProvider:
         )
         return completion
 
+    def _remaining_deadline_seconds(self, started: float) -> float | None:
+        if self.deadline_seconds is None:
+            return None
+        return self.deadline_seconds - (time.monotonic() - started)
+
+    async def _primary_completion(
+        self, messages: list[dict[str, str]], started: float
+    ) -> ChatCompletion:
+        """Complete on the primary model with bounded retries for transient failures."""
+        attempt = 0
+        while True:
+            extra_kwargs: dict[str, object] = {}
+            if attempt and self.deadline_seconds is not None:
+                remaining = self._remaining_deadline_seconds(started)
+                capped = min(
+                    self.timeout_seconds,
+                    max(remaining - RETRY_TIMEOUT_RESERVE_SECONDS, 0.1),
+                )
+                if capped < self.timeout_seconds:
+                    # Passed only when needed so subclasses overriding the legacy
+                    # two-argument hook (e.g. replay's ScriptedProvider) keep working.
+                    extra_kwargs["request_timeout"] = capped
+            try:
+                return await self._complete(self.model, messages, **extra_kwargs)
+            except Exception as exc:
+                if not _transient_retryable(exc):
+                    raise
+                backoff_s = min(
+                    RETRY_BACKOFF_BASE_SECONDS * 2 ** attempt, RETRY_MAX_BACKOFF_SECONDS
+                )
+                remaining = self._remaining_deadline_seconds(started)
+                reason = None
+                if attempt >= self.transient_retries:
+                    reason = "no_retries_left"
+                elif remaining is not None and (
+                    remaining < RETRY_MIN_REMAINING_SECONDS + backoff_s
+                ):
+                    reason = "deadline_budget"
+                fields: dict[str, object] = {
+                    "tool_call": "provider.retry",
+                    "provider": "openai_compatible",
+                    "model": self.model,
+                    "retry_attempt": attempt + 1,
+                    "error_class": _coarse_error_class(exc),
+                    "status": getattr(exc, "status_code", None),
+                }
+                if remaining is not None:
+                    fields["remaining_ms"] = round(remaining * 1000)
+                if reason is not None:
+                    diagnostics.record(
+                        "INFO", diagnostics.TO, diagnostics.LLM,
+                        result="skipped", reason=reason, **fields,
+                    )
+                    raise
+                diagnostics.record(
+                    "INFO", diagnostics.TO, diagnostics.LLM,
+                    result="retrying", sleep_ms=round(backoff_s * 1000), **fields,
+                )
+                attempt += 1
+                await asyncio.sleep(backoff_s)
+
     async def generate(self, messages: list[dict[str, str]]) -> list[ToolAction]:
         if not self.request_fits(messages):
             raise ContextBudgetError("request exceeds context budget")
+        started = time.monotonic()
         try:
             try:
-                completion = await self._complete(self.model, messages)
+                completion = await self._primary_completion(messages, started)
             except RateLimitError:
                 if not self.fallback_model or self.fallback_model == self.model:
                     raise
@@ -918,6 +1072,23 @@ class OpenAICompatibleProvider:
                     tool_call="provider.fallback", provider="openai_compatible",
                     message="primary model rate limited; switching to fallback once",
                     primary_model=self.model, fallback_model=self.fallback_model,
+                )
+                completion = await self._complete(self.fallback_model, messages)
+            except APIError as exc:
+                if not (
+                    _transient_retryable(exc)
+                    and self.fallback_on_transient
+                    and self.fallback_model
+                    and self.fallback_model != self.model
+                ):
+                    raise
+                diagnostics.record(
+                    "WARN", diagnostics.TO, diagnostics.LLM,
+                    tool_call="provider.fallback", provider="openai_compatible",
+                    message="primary model transiently failed; switching to fallback once",
+                    primary_model=self.model, fallback_model=self.fallback_model,
+                    error_class=_coarse_error_class(exc),
+                    status=getattr(exc, "status_code", None),
                 )
                 completion = await self._complete(self.fallback_model, messages)
         except APIError as exc:
