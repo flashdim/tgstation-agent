@@ -449,9 +449,12 @@ below and from actual game execution.
 
 `/health` checks the HTTP process, not provider configuration, model readiness or tool calling.
 The opt-in test below sends synthetic data through `/tick` and requires a valid, nonempty
-`say_radio` action on Common. It never executes a game action. Each Live attempt sends two ticks in
-the same round to exercise retained history; each local attempt sends one. Attempts use separate
-round IDs, so this is not a long-round test.
+`say_radio` action on Common. It never executes a game action. Three samples run by default and
+each sample gets up to two independent rolls (`TGAGENT_PROBE_SAMPLES`,
+`TGAGENT_PROBE_ROLLS_PER_SAMPLE`); the probe passes on a strict majority of samples, so one
+transient miss does not redden CI while systematic failures still do (#220). Each Live roll sends
+retained history; each local roll sends one. Samples use separate round IDs, so this is not a
+long-round test.
 
 ```bash
 cd agent
