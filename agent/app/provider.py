@@ -124,6 +124,20 @@ class ActionProvider(Protocol):
     async def generate(self, messages: list[dict[str, str]]) -> list[ToolAction]: ...
 
 
+def _strip_titles(node: object) -> object:
+    """Recursively drop Pydantic's auto-generated ``title`` annotations.
+
+    Titles are human-doc metadata; on the OpenAI wire they cost ~2 KB per request (~9%
+    of the tool schema) that constrained decoding and validation never read. Live
+    declarations already exclude them via _LIVE_SCHEMA_KEYS. See issue #217.
+    """
+    if isinstance(node, dict):
+        return {key: _strip_titles(value) for key, value in node.items() if key != "title"}
+    if isinstance(node, list):
+        return [_strip_titles(item) for item in node]
+    return node
+
+
 def _function_tools() -> list[dict[str, object]]:
     schema = _ACTION_ADAPTER.json_schema()
     definitions = schema["$defs"]
@@ -335,7 +349,7 @@ def _function_tools() -> list[dict[str, object]]:
                 "function": {
                     "name": action_type,
                     "description": description,
-                    "parameters": parameters,
+                    "parameters": _strip_titles(parameters),
                     "strict": True,
                 },
             }
