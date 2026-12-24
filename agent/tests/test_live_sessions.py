@@ -149,6 +149,19 @@ def install_sdk(monkeypatch):
     return install
 
 
+@pytest.fixture(autouse=True)
+def _keep_proactive_compaction_off(monkeypatch):
+    """Pin legacy behavior: these tests assert on raw multi-turn history.
+
+    Proactive compaction (LLM_COMPACT_KEEP_TURNS, default on since #217) folds older pairs into
+    the bounded summary instead of retaining them raw. Its own coverage lives in
+    tests/test_round_compaction.py; this file targets mechanisms that need full raw context.
+    """
+    monkeypatch.setenv("LLM_COMPACT_KEEP_TURNS", "0")
+
+
+
+
 @pytest.mark.parametrize("kind", ["live", "openai"])
 def test_untrusted_observations_and_history_across_law_changes(kind, install_sdk, monkeypatch):
     monkeypatch.setenv("LOG_LEVEL", "ERROR")

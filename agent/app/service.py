@@ -42,7 +42,15 @@ from app.provider import (
     ProviderError,
     ProviderTimeoutError,
 )
-from app.round_summary import MAX_INPUT_BYTES, MAX_SUMMARY_BYTES, merge_summary
+from app.round_summary import (
+    MAX_INPUT_BYTES,
+    MAX_SUMMARY_BYTES,
+    append_records,
+    compact_action,
+    compact_results,
+    merge_summary,
+    observation_record,
+)
 from app.tick_diff import TickDiff
 
 MAX_HISTORY_TURNS = 12
@@ -646,11 +654,15 @@ class AgentService:
                         ),
                     }
                 )
-                retained = messages[1:][-MAX_HISTORY_TURNS * 2 :]
+                keep = self._compaction_keep()
+                cap = min(keep, MAX_HISTORY_TURNS) * 2 if keep else MAX_HISTORY_TURNS * 2
+                retained = messages[1:][-cap:]
                 removed_count = len(session.messages) + 2 - len(retained)
                 removed = session.messages[:removed_count]
                 session.messages = retained
-                if removed and self._summaries_enabled():
+                if removed and keep:
+                    self._compact_removed(session, removed)
+                elif removed and self._summaries_enabled():
                     self._schedule_summary(session, removed)
                 if evicted:
                     diagnostics.record(
@@ -662,6 +674,52 @@ class AgentService:
     @staticmethod
     def _summaries_enabled() -> bool:
         return os.getenv("LLM_ROUND_SUMMARY", "on").strip().lower() not in {"off", "false", "0"}
+
+    @staticmethod
+    def _compaction_keep() -> int:
+        """Recent observation turns kept raw per round (default 1); 0 or invalid disables it."""
+        try:
+            return max(int(os.getenv("LLM_COMPACT_KEEP_TURNS", "1").strip()), 0)
+        except ValueError:
+            return 0
+
+    def _compact_removed(self, session: RoundSession, removed: list[dict[str, str]]) -> None:
+        """Fold proactively dropped turns into the bounded summary array.
+
+        Deterministic and synchronous -- unlike the budget-eviction summarizer it never
+        skips on a busy task or an input-byte ceiling, so compacted facts are not lost.
+        Records reuse the existing ``older_untrusted_summary`` slot; no wire change.
+        """
+        records = []
+        for index in range(0, len(removed) - 1, 2):
+            try:
+                data = json.loads(removed[index].get("content", ""))
+                record = observation_record(data)
+            except (TypeError, ValueError, KeyError):
+                continue
+            results = compact_results(data.get("action_results"))
+            if results:
+                record["results"] = results
+            try:
+                proposed = json.loads(removed[index + 1].get("content", ""))
+            except (TypeError, ValueError):
+                proposed = []
+            actions = (
+                [compact_action(item) for item in proposed[:8] if isinstance(item, dict)]
+                if isinstance(proposed, list)
+                else []
+            )
+            if actions:
+                record["actions"] = actions
+            records.append(record)
+        if not records:
+            return
+        session.summary = append_records(session.summary, records)
+        diagnostics.record(
+            "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+            tool_call="context.compaction", compacted_turns=len(records),
+            summary_bytes=len(session.summary.encode("utf-8")),
+        )
 
     @staticmethod
     def _with_summary(user_message: str, summary: str) -> str:

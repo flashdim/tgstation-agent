@@ -43,6 +43,19 @@ def openai_provider():
     return provider
 
 
+@pytest.fixture(autouse=True)
+def _keep_proactive_compaction_off(monkeypatch):
+    """Pin legacy behavior: these tests assert on raw multi-turn history.
+
+    Proactive compaction (LLM_COMPACT_KEEP_TURNS, default on since #217) folds older pairs into
+    the bounded summary instead of retaining them raw. Its own coverage lives in
+    tests/test_round_compaction.py; this file targets mechanisms that need full raw context.
+    """
+    monkeypatch.setenv("LLM_COMPACT_KEEP_TURNS", "0")
+
+
+
+
 @pytest.mark.parametrize("kind", ["live", "openai"])
 def test_provider_budget_counts_unicode_tools_and_output(monkeypatch, kind):
     provider = (
@@ -214,6 +227,29 @@ def test_output_limit_is_a_retryable_provider_failure():
 CALIBRATED_CONTEXT_TOKENS = 32000
 CALIBRATED_TRIGGER_TOKENS = 5000
 CALIBRATED_OUTPUT_TOKENS = 1024
+
+
+def _iter_schema_keys(node):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield key
+            yield from _iter_schema_keys(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _iter_schema_keys(item)
+
+
+@pytest.mark.parametrize("kind", ["openai", "live"])
+def test_tool_schemas_omit_pydantic_title_metadata(kind):
+    # Auto-generated titles are pure wire overhead (~2 KB/request on the OpenAI path;
+    # live declarations already whitelist them out) that constrained decoding never reads.
+    if kind == "openai":
+        parameters_list = [tool["function"]["parameters"] for tool in _function_tools()]
+    else:
+        parameters_list = [decl["parameters"] for decl in _live_function_declarations()]
+    assert parameters_list
+    for parameters in parameters_list:
+        assert "title" not in set(_iter_schema_keys(parameters))
 
 
 @pytest.mark.parametrize("kind", ["live", "openai"])

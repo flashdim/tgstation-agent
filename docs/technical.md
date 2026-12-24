@@ -38,8 +38,10 @@ compression does not replace these request and output limits.
 By default, successful ticks schedule a local, asynchronous **extractive**, not model-generated,
 summary of successfully committed user observations as complete history pairs are evicted by the
 12-turn cap or request budget. It records tick ID, camera area, AI health and power, and up to four
-alert/system event texts per observation. Crew radio/speech, player and entity names, action
-proposals, action results, pending failed events, and laws are not selected. Alert/system text and
+alert/system event texts per observation. Radio/speech event texts, pending failed events, and
+laws are never selected; with proactive compaction enabled (below), records may instead carry
+compacted proposals (type, channel, short message text, refs) and result outcome flags from the
+dropped turns. Alert/system text and
 area can nevertheless contain sensitive or player-controlled information: do not assume the summary
 is anonymized. Event text and area are length-limited and escaped, and the entire summary is escaped
 again in the current user observation under `older_untrusted_summary`. It is never a system message,
@@ -72,6 +74,16 @@ summary content. For safe inspection, use those diagnostics at the default `LOG_
 `LOG_LEVEL=DEBUG` and traffic reports can contain summary and other player data even after
 redaction, so restrict access and retention and do not share them. No summary-inspection endpoint or
 durable storage is provided.
+
+**Proactive compaction** (`LLM_COMPACT_KEEP_TURNS`, default `1`; set to `0` or an invalid value
+to disable) keeps only that many recent
+observation turns raw per round and folds older complete pairs into the same bounded summary at
+retention time, synchronously and deterministically instead of waiting for budget eviction. That
+path bypasses the 16,384-byte input ceiling and busy-job skips, never awaits a summarizer or model,
+and stays capped at 2,048 serialized bytes with oldest records dropped first; escaping, untrusted
+provenance and staleness caveats above apply unchanged. A `context.compaction` diagnostic reports
+compacted turns and summary size without content. The knob is independent of `LLM_ROUND_SUMMARY`,
+which still governs the asynchronous budget-eviction summaries described here.
 
 Set `LLM_ROUND_SUMMARY=off` before startup to disable collection and injection. If changed in a
 running process, the next tick for each round clears its local summary and invalidates its job.
