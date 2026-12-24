@@ -132,6 +132,13 @@ this file, the schemas, and the matching DM issues.
   drop them as `unknown_type`. Older agents reject ticks containing `records_console` entities
   or the new result fields, so stop sending them before rolling the agent back. Existing
   clients can omit the new snapshot kind and result fields.
+- `toggle_door_emergency_access` and `hack_airlock_control` are additive v1 actions, and the
+  `welded`, `emergency_access`, `no_power`, `ai_control_disabled`, `ai_control_hacked` and
+  `hacking_in_progress` tags are additive values of the free-form `snapshot.entities[].state`
+  list. Deploy an agent that accepts them before a TG build emits them: older dispatchers drop the
+  new action types as `unknown_type`, and existing clients tolerate unknown state tags because the
+  field is an open string list. Rolling back is symmetric -- stop emitting both, then stop sending
+  the new tags.
 - The record write actions (`set_wanted_status`, `set_security_note`, `add_medical_note`) are
   additive v1 actions gated on the same `records_console` entity kind, and each records row may
   carry an additional optional `record_ref` string used to target writes. Deploy agents that
@@ -513,6 +520,8 @@ each one independently; a failed action does not stop later ones.
 | `toggle_door_open` | `door_ref` | via the `attack_ai` path |
 | `toggle_door_bolt` | `door_ref` | cooldown, admin-logged |
 | `set_door_electrified` | `door_ref`, `state` (bool) | cooldown, admin-logged |
+| `toggle_door_emergency_access` | `door_ref` | per-airlock emergency access override via the AI's ctrl+shift-click shortcut path; distinct from the station-wide `toggle_emergency_access` console action |
+| `hack_airlock_control` | `door_ref` | start only: begins the game's multi-stage (~50 s) hack of an airlock whose AI control wire is cut; a result reports acceptance, not success |
 | `toggle_camera_light` | none | toggle the AI's camera lights |
 | `toggle_sensors` | none | toggle the AI's sensor augmentation HUD overlay |
 | `call_emergency_shuttle` | `reason` | request the emergency shuttle; reason must be at least 12 trimmed characters. No recall action exists: silicon users cannot recall the shuttle in-game |
@@ -569,6 +578,30 @@ cross-sector messages, routing restore). Syndicate consoles are never usable by 
 `call_emergency_shuttle` needs no console ref; DM calls `SSshuttle.requestEvac()` directly
 (client-less), preserving its logging, and returns `not_available` when `canEvac()` blocks a call.
 The game-side security-level change preserves the comms console's admin/deadchat logging.
+
+### Airlock advanced controls
+
+Airlock entity state may carry the additive tags `welded`, `emergency_access`, `no_power`,
+`ai_control_disabled`, `ai_control_hacked` and `hacking_in_progress` alongside the existing
+`open`/`closed`/`bolted`/`electrified` ones. They are observations of game state only; DM remains
+authoritative and revalidates every door action at dispatch, so a stale or missing tag never grants
+capability.
+
+`toggle_door_emergency_access` maps to the game's existing per-airlock emergency-access toggle and
+preserves that path's access checks, EMAGGED rejection and admin logging. It never bypasses a cut AI
+control wire or a power outage, and it is not interchangeable with the station-wide
+`toggle_emergency_access` comms action, which has a different target.
+
+`hack_airlock_control` is accepted only where the game's own hack path would be (`canAIHack()`, so
+not for firewall-protected airlocks). Hacking is asynchronous: TG reports dispatch acceptance, and
+the ~50 s multi-stage sequence can still be interrupted or fail. Completion is observed through the
+snapshot state tags rather than assumed from a successful result; there is no dedicated completion
+event in v1.
+
+Door actions share v1's targeting rule: the model must use an airlock `door_ref` from the latest
+`snapshot.entities`, but agent-side ref filtering applies only to the console-gated actions above, so
+DM owns ref validation here and rejects refs it cannot resolve with `invalid_ref`. DM must also
+revalidate door type, visibility/reach, welded, power-cut, EMAGGED and AI-control state at dispatch.
 
 The agent emits `read_security_records`, `read_medical_records`, `set_wanted_status`,
 `set_security_note` and `add_medical_note` only for `console_ref`s in
