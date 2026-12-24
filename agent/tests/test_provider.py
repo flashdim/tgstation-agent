@@ -6,16 +6,24 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from openai import BadRequestError, RateLimitError
+from openai import (
+    APIConnectionError,
+    APITimeoutError,
+    BadRequestError,
+    InternalServerError,
+    RateLimitError,
+)
 from pydantic import TypeAdapter
 
 from app.protocol import Action
 from app.provider import (
     DEFAULT_MODEL,
+    RETRY_TIMEOUT_RESERVE_SECONDS,
     GeminiLiveProvider,
     OpenAICompatibleProvider,
     ProviderConfigurationError,
     ProviderError,
+    ProviderTimeoutError,
     ToolAction,
     _function_tools,
     _live_function_declarations,
@@ -377,3 +385,176 @@ def test_non_live_model_names_use_openai_chat_completions(monkeypatch):
         assert not isinstance(provider, GeminiLiveProvider)
     finally:
         create_service.cache_clear()
+
+
+def _connection_error():
+    request = httpx.Request("POST", "http://localhost/v1/chat/completions")
+    return APIConnectionError(message="connection refused", request=request)
+
+
+def _server_error():
+    request = httpx.Request("POST", "http://localhost/v1/chat/completions")
+    return InternalServerError(
+        "upstream unavailable", response=httpx.Response(503, request=request), body=None
+    )
+
+
+def test_provider_retries_transient_connection_errors_then_succeeds(monkeypatch):
+    monkeypatch.setattr("app.provider.RETRY_BACKOFF_BASE_SECONDS", 0.0)
+    provider = OpenAICompatibleProvider(base_url="http://localhost:11434/v1", model="primary")
+    create = AsyncMock(side_effect=[_connection_error(), _say_hello_completion()])
+    provider.client.chat.completions.create = create
+
+    actions = asyncio.run(provider.generate([{"role": "user", "content": "hi"}]))
+
+    assert actions[0].type == "say_radio"
+    assert [call.kwargs["model"] for call in create.await_args_list] == ["primary", "primary"]
+
+
+def test_provider_retries_transient_server_errors_and_stays_bounded(monkeypatch):
+    monkeypatch.setattr("app.provider.RETRY_BACKOFF_BASE_SECONDS", 0.0)
+    provider = OpenAICompatibleProvider(
+        base_url="http://localhost:11434/v1", model="primary", transient_retries=2
+    )
+    create = AsyncMock(side_effect=[_connection_error(), _server_error(), _connection_error()])
+    provider.client.chat.completions.create = create
+
+    with pytest.raises(ProviderError, match=r"APIConnectionError, status=None"):
+        asyncio.run(provider.generate([{"role": "user", "content": "hi"}]))
+    assert create.await_count == 3
+
+
+def test_provider_transient_retries_can_be_disabled(monkeypatch):
+    monkeypatch.setattr("app.provider.RETRY_BACKOFF_BASE_SECONDS", 0.0)
+    provider = OpenAICompatibleProvider(
+        base_url="http://localhost:11434/v1", model="primary", transient_retries=0
+    )
+    create = AsyncMock(side_effect=_connection_error())
+    provider.client.chat.completions.create = create
+
+    with pytest.raises(ProviderError, match=r"APIConnectionError, status=None"):
+        asyncio.run(provider.generate([{"role": "user", "content": "hi"}]))
+    assert create.await_count == 1
+
+
+def test_provider_timeout_errors_are_not_retried():
+    request = httpx.Request("POST", "http://localhost/v1/chat/completions")
+    provider = OpenAICompatibleProvider(base_url="http://localhost:11434/v1", model="primary")
+    create = AsyncMock(side_effect=APITimeoutError(request))
+    provider.client.chat.completions.create = create
+
+    with pytest.raises(ProviderTimeoutError):
+        asyncio.run(provider.generate([{"role": "user", "content": "hi"}]))
+    assert create.await_count == 1
+
+
+def test_provider_skips_retries_when_deadline_budget_is_too_small(monkeypatch):
+    monkeypatch.setattr("app.provider.RETRY_BACKOFF_BASE_SECONDS", 0.0)
+    provider = OpenAICompatibleProvider(
+        base_url="http://localhost:11434/v1", model="primary", deadline_seconds=0.5
+    )
+    create = AsyncMock(side_effect=_connection_error())
+    provider.client.chat.completions.create = create
+
+    with pytest.raises(ProviderError, match=r"APIConnectionError, status=None"):
+        asyncio.run(provider.generate([{"role": "user", "content": "hi"}]))
+    assert create.await_count == 1
+
+
+def test_provider_caps_retry_request_timeout_to_remaining_deadline(monkeypatch):
+    monkeypatch.setattr("app.provider.RETRY_BACKOFF_BASE_SECONDS", 0.0)
+    provider = OpenAICompatibleProvider(
+        base_url="http://localhost:11434/v1", model="primary", deadline_seconds=9.5
+    )
+    create = AsyncMock(side_effect=[_connection_error(), _say_hello_completion()])
+    provider.client.chat.completions.create = create
+
+    actions = asyncio.run(provider.generate([{"role": "user", "content": "hi"}]))
+
+    assert actions[0].type == "say_radio"
+    first, retry_call = create.await_args_list
+    assert "timeout" not in first.kwargs
+    capped = retry_call.kwargs["timeout"]
+    assert 7.0 <= capped <= 9.5 - RETRY_TIMEOUT_RESERVE_SECONDS
+
+
+def test_provider_falls_back_after_transient_retries_when_enabled(monkeypatch):
+    monkeypatch.setattr("app.provider.RETRY_BACKOFF_BASE_SECONDS", 0.0)
+
+    async def create(**kwargs):
+        if kwargs["model"] == "primary":
+            raise _connection_error()
+        return _say_hello_completion()
+
+    provider = OpenAICompatibleProvider(
+        base_url="http://localhost:11434/v1",
+        model="primary",
+        fallback_model="backup",
+        transient_retries=1,
+        fallback_on_transient=True,
+    )
+    mock = AsyncMock(side_effect=create)
+    provider.client.chat.completions.create = mock
+
+    actions = asyncio.run(provider.generate([{"role": "user", "content": "hi"}]))
+
+    assert actions[0].type == "say_radio"
+    assert [call.kwargs["model"] for call in mock.await_args_list] == [
+        "primary",
+        "primary",
+        "backup",
+    ]
+
+
+def test_provider_does_not_fall_back_on_transient_failures_by_default(monkeypatch):
+    monkeypatch.setattr("app.provider.RETRY_BACKOFF_BASE_SECONDS", 0.0)
+    provider = OpenAICompatibleProvider(
+        base_url="http://localhost:11434/v1", model="primary", fallback_model="backup"
+    )
+    create = AsyncMock(side_effect=_connection_error())
+    provider.client.chat.completions.create = create
+
+    with pytest.raises(ProviderError, match=r"APIConnectionError, status=None"):
+        asyncio.run(provider.generate([{"role": "user", "content": "hi"}]))
+    assert [call.kwargs["model"] for call in create.await_args_list] == ["primary", "primary"]
+
+
+def test_transient_retry_environment_knobs(monkeypatch):
+    for name in (
+        "LLM_BASE_URL",
+        "LLM_MODEL",
+        "LLM_API_KEY",
+        "LLM_FALLBACK_MODEL",
+        "LLM_TRANSIENT_RETRIES",
+        "LLM_FALLBACK_TRANSIENT",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LLM_BASE_URL", "http://localhost:11434/v1")
+
+    default = OpenAICompatibleProvider.from_environment()
+    assert default.transient_retries == 1
+    assert default.fallback_on_transient is False
+    assert default.deadline_seconds is None
+
+    monkeypatch.setenv("LLM_TRANSIENT_RETRIES", "2")
+    monkeypatch.setenv("LLM_FALLBACK_TRANSIENT", "on")
+    configured = OpenAICompatibleProvider.from_environment(deadline_seconds=9.0)
+    assert configured.transient_retries == 2
+    assert configured.fallback_on_transient is True
+    assert configured.deadline_seconds == 9.0
+
+    monkeypatch.setenv("LLM_TRANSIENT_RETRIES", "0")
+    assert OpenAICompatibleProvider.from_environment().transient_retries == 0
+
+    for bad in ("abc", "-1", "4"):
+        monkeypatch.setenv("LLM_TRANSIENT_RETRIES", bad)
+        with pytest.raises(ProviderConfigurationError, match="LLM_TRANSIENT_RETRIES"):
+            OpenAICompatibleProvider.from_environment()
+
+
+def test_transient_retry_constructor_validation():
+    base = {"base_url": "http://localhost:11434/v1", "model": "primary"}
+    with pytest.raises(ProviderConfigurationError, match="LLM_TRANSIENT_RETRIES"):
+        OpenAICompatibleProvider(transient_retries=4, **base)
+    with pytest.raises(ProviderConfigurationError, match="LLM_DEADLINE_SECONDS"):
+        OpenAICompatibleProvider(deadline_seconds=-1.0, **base)

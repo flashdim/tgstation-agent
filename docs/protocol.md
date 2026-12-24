@@ -50,7 +50,9 @@ this file, the schemas, and the matching DM issues.
   behaves the same way. Concurrent waiters share that result; a later identical retry can invoke
   generation again unless it has become stale.
   The result is indistinguishable on the wire from a successful empty action list. One generation
-  may itself make two provider attempts when the configured 429 fallback is used. Cancelling an
+  may itself make several provider attempts inside the same deadline: bounded retries of transient
+  failures (connection errors, HTTP 5xx), and one fallback attempt after an explicit 429 or, when
+  enabled, after exhausted transient retries. Cancelling an
   HTTP waiter does not cancel the shared generation; it continues until completion or deadline.
   If generation itself is cancelled or the process exits, no successful result is recorded and
   a later retry can generate again. Unexpected errors may produce `500` and are not cached.

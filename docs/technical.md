@@ -180,11 +180,16 @@ This is a delay **after processing a completed response**, not a 1-second genera
 start-to-start period. The single-in-flight lock and roughly 1-second subsystem polling granularity
 still apply; explicit game configuration overrides the default. Lower intervals increase request
 frequency and cost. Do not shorten provider timeouts to compensate for slow inference.
-Fallback is attempted once only after an explicit HTTP/API 429. Both providers share the original
-generation deadline across attempts. Gemini Live also shares its provider timeout across attempts;
-the OpenAI-compatible provider applies its timeout to each request. Fallback is not a switch to a
-local server, and may also be rate limited. Provider errors log exception type/status plus a bounded,
-sanitized summary and structured provider code when the SDK exposes them; raw exception text and
+The OpenAI-compatible provider additionally retries transient failures (connection errors, HTTP 5xx)
+up to `LLM_TRANSIENT_RETRIES` times (default 1; `0` disables), attempting each retry only while the
+remaining generation-deadline budget allows and capping its per-request timeout accordingly. With
+`LLM_FALLBACK_TRANSIENT=on`, exhausted transient retries may also switch to the fallback model once.
+Fallback is attempted once after an explicit HTTP/API 429 in all cases; Gemini Live performs no
+same-model retries. Both providers share the original generation deadline across attempts. Gemini
+Live also shares its provider timeout across attempts; the OpenAI-compatible provider applies its
+timeout to each request. Fallback is not a switch to a local server, and may also be rate limited.
+Provider errors log exception type/status plus a bounded, sanitized summary and structured
+provider code when the SDK exposes them; raw exception text and
 response bodies are not logged. Do not enable HTTP debug logging with production credentials.
 
 `POST /tick` and `POST /reset` require `Authorization: Bearer $AGENT_TOKEN`; `GET /health` is public.
@@ -273,7 +278,9 @@ docker compose logs -f tgstation-agent
 ```
 
 Correlated provider attempt and result records can help investigate provider behavior; fallback is
-attempted once only after an explicit HTTP/API 429 and within the generation deadline. A
+attempted once after an explicit HTTP/API 429 and within the generation deadline. Bounded same-model
+retries of transient failures emit `provider.retry` records with a coarse error class, retry number,
+backoff sleep, and remaining budget, or a `skipped` reason when no retry fit within it. A
 model-proposed action is not proof that the agent accepted it, that the game server accepted it, or
 that it was delivered/executed in-game. Check the corresponding agent and game-server outcomes
 before drawing conclusions. A quiet successful tick (no proposed actions) is distinct from an error

@@ -275,7 +275,7 @@ def create_service() -> AgentService:
             raise ProviderConfigurationError(
                 "LLM_TIMEOUT_SECONDS must be shorter than LLM_DEADLINE_SECONDS"
             )
-        provider = OpenAICompatibleProvider.from_environment()
+        provider = OpenAICompatibleProvider.from_environment(deadline_seconds=deadline)
         if "live" in provider.model.lower():
             # Live model names always use the Gemini Live websocket transport.
             provider = GeminiLiveProvider.from_environment()
