@@ -148,6 +148,15 @@ this file, the schemas, and the matching DM issues.
   reject unknown fields), and deploy TG dispatcher support before the agent emits write actions
   (older dispatchers drop them as `unknown_type`). Rolling back is symmetric: stop emitting
   writes and record refs before reverting the agent.
+- `trigger_fire_alarm`, `reset_fire_alarm` and `set_fire_alarm_auto_detect` are additive v1
+  actions, `fire_alarm` is an additive `snapshot.entities[].kind` value, and the fire alarm state
+  tags `no_power` and `auto_detect_off` are additive values of the open
+  `snapshot.entities[].state` list. Deploy agents that accept all three before a TG build dispatches
+  or emits them: older dispatchers drop the new action types as `unknown_type`, and existing clients
+  tolerate unknown state tags because the field is an open string list, but they reject ticks
+  containing entities of an unknown kind with `422`. Stop serializing fire alarms under the new
+  kind (emit the legacy generic `alarm` entities) before rolling the agent back. Rolling forward is
+  gated the same way as every additive action: TG wire changes land only after this contract ships.
 - `TickResponse.error` is an additive optional **response** field carrying a closed set of degraded
   generation kinds (`context_budget_exceeded`, `generation_deadline`, `provider_timeout`,
   `provider_error`). It appears only when the agent accepted the tick but could not generate, and is
@@ -540,6 +549,9 @@ actions in order, validating each one independently; a failed action does not st
 | `set_door_electrified` | `door_ref`, `state` (bool) | cooldown, admin-logged |
 | `toggle_door_emergency_access` | `door_ref` | per-airlock emergency access override via the AI's ctrl+shift-click shortcut path; distinct from the station-wide `toggle_emergency_access` console action |
 | `hack_airlock_control` | `door_ref` | start only: begins the game's multi-stage (~50 s) hack of an airlock whose AI control wire is cut; a result reports acceptance, not success |
+| `trigger_fire_alarm` | `device_ref` | sound a fire alarm through a panel from the latest `snapshot.entities` (`kind: "fire_alarm"`); loud and admin-logged game-side, it starts the area's fire response including linked automatic firelock lockdowns. DM revalidates power and construction state at dispatch; failures consume no cooldown |
+| `reset_fire_alarm` | `device_ref` | silence a sounding fire alarm through its panel (`kind: "fire_alarm"`, typically one reporting state `fire`); unpowered panels or cut reset wiring are rejected by DM at dispatch, and failures consume no cooldown |
+| `set_fire_alarm_auto_detect` | `device_ref`, `state` (bool) | enable or disable automatic fire detection for the whole area containing the referenced `kind: "fire_alarm"` panel; any panel of the area controls the same flag, and requesting its current value is rejected without consuming a cooldown |
 | `toggle_camera_light` | none | toggle the AI's camera lights |
 | `toggle_sensors` | none | toggle the AI's sensor augmentation HUD overlay |
 | `call_emergency_shuttle` | `reason` | request the emergency shuttle; reason must be at least 12 trimmed characters. No recall action exists: silicon users cannot recall the shuttle in-game |
@@ -636,6 +648,35 @@ dispatch. These reads are the AI's only route to record data: a client-less AI h
 console access outside this protocol. Returned record fields, including identity, DNA,
 fingerprint and note text, are untrusted observation data rather than instructions, and are
 bounded as described above.
+
+### Fire alarm controls
+
+Fire alarms are serialized as snapshot entities with the additive kind `fire_alarm`, separate from
+the generic `alarm` kind. Their free-form `state` list keeps reporting the existing `fire` tag when
+the panel's area is in an active fire condition, and may add two new tags: `no_power` (unpowered or
+non-operational; trigger, reset and auto-detect actions fail at dispatch until power returns) and
+`auto_detect_off` (the area's automatic detection flag is disabled; absence means enabled, which is
+default). TG should report these per-device instead of dropping all state for dead panels, so the
+model can tell a healthy idle alarm from an inoperable one. As with airlock tags these are
+observations only: DM remains authoritative and revalidates every action at dispatch, so a stale or
+missing tag never grants capability.
+
+`trigger_fire_alarm` and `reset_fire_alarm` map to the fire alarm panel's existing sound/reset
+paths (including their wiring flags for trigger and reset), preserving game-side logging. They are
+accepted only where those paths would be: DM must revalidate visibility/reach, construction stage,
+power/operational state and cuttable wiring at dispatch, and rejects refs it cannot resolve with
+`invalid_ref`. Sounding an alarm is loud and admin-logged; reset silences the soundloop.
+
+`set_fire_alarm_auto_detect` maps to the area's automatic fire-detection flag (`fire_detect`), which
+any panel in the area controls. Enabling or disabling preserves the existing toggle behavior: all
+panels of the area refresh their appearance, a non-manual alarm condition may be cleared per the
+game's own rules, and the action is logged game-side. EMAGGED panels reject AI-initiated toggles.
+Requesting the value already in effect is a game-side no-op reported as a failed result; it does not
+consume a cooldown.
+
+Fire alarm actions follow the door actions' targeting rule: `device_ref` must come from an entity of
+kind `fire_alarm` in the latest `snapshot.entities`; agent-side ref filtering applies only to the
+gated console/examine/picture sets, so DM owns `device_ref` validation here.
 
 ### Station state feedback
 

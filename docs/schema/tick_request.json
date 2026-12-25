@@ -769,6 +769,7 @@
             "crew",
             "airlock",
             "alarm",
+            "fire_alarm",
             "apc",
             "other",
             "communications",
@@ -820,7 +821,7 @@
           "title": "Sensors On"
         },
         "state": {
-          "description": "e.g. open, closed, bolted, electrified, fire, atmos, power, dead, crit; airlocks may additionally report welded, emergency_access, no_power, ai_control_disabled, ai_control_hacked and hacking_in_progress",
+          "description": "e.g. open, closed, bolted, electrified, fire, atmos, power, dead, crit; airlocks may additionally report welded, emergency_access, no_power, ai_control_disabled, ai_control_hacked and hacking_in_progress; entities with kind 'fire_alarm' report the existing 'fire' tag plus additive no_power and auto_detect_off",
           "items": {
             "type": "string"
           },

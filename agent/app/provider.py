@@ -306,6 +306,28 @@ def _function_tools() -> list[dict[str, object]]:
                 "state changing to 'ai_control_hacked' before relying on it. Firewall-protected "
                 "airlocks (cult doors) reject this"
             )
+        elif action_type == "trigger_fire_alarm":
+            description = (
+                "Sound a visible fire alarm using device_ref from the latest snapshot.entities "
+                "with kind 'fire_alarm'. Sounding it is loud, admin-logged game-side and starts "
+                "the area's fire response, including linked automatic firelock lockdowns. DM "
+                "revalidates power and construction state at dispatch; failures consume no cooldown"
+            )
+        elif action_type == "reset_fire_alarm":
+            description = (
+                "Silence a sounding fire alarm using device_ref from the latest "
+                "snapshot.entities with kind 'fire_alarm', typically one whose state includes "
+                "'fire'. DM revalidates operational state at dispatch -- unpowered panels or cut "
+                "reset wiring fail, and failures consume no cooldown"
+            )
+        elif action_type == "set_fire_alarm_auto_detect":
+            description = (
+                "Enable (state true) or disable (state false) automatic fire detection for the "
+                "whole area containing a visible 'fire_alarm' panel given by device_ref. With it "
+                "disabled, fires in that area do not automatically trigger alarms or close linked "
+                "fire doors; any panel of the area controls the same flag. Requesting its current "
+                "value fails and consumes no cooldown"
+            )
         elif action_type == "toggle_camera_light":
             description = (
                 "Toggle the camera lights on or off."

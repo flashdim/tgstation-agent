@@ -742,12 +742,14 @@ def test_safe_rotation_does_not_claim_provider_compression_savings(install_sdk):
         # Recalibrate whenever the tool schema grows: the window is
         # estimate + trigger + output <= context < retained + estimate + output.
         session = GeminiLiveProvider(
-            # Recalibrated for agent#36 (airlock actions grew the schema): with a
-            # "x" * 7000 input the estimate is ~25.9k bytes, so the window slides to
-            # [31946, 35102) and keeps its 3156-byte width -- both bounds move together.
-            # 33500 centres it: 1554 of headroom before a send fails, 1602 after which
-            # rotation stops being forced; keep in sync with test_context_budget.py.
-            api_key="test-key", budget=RequestBudget(33500, 1024),
+            # Recalibrated for agent#39 (fire alarm controls grew the schema): with a
+            # "x" * 7000 input the live request estimate measures 28077 tokens, so the
+            # window slides to [34101, 37257) and keeps its 3156-byte width -- both
+            # bounds move together. 35600 centres it: 1499 of headroom before a send
+            # fails, 1657 after which rotation stops being forced; keep in sync with
+            # test_context_budget.py (its tool-only footprint guard still passes:
+            # serialized declarations stay under the 25976 ceiling).
+            api_key="test-key", budget=RequestBudget(35600, 1024),
             compression_trigger_tokens=5000, compression_target_tokens=2000,
         ).create_session()
         await session.generate(messages("x" * 7000))
@@ -795,12 +797,14 @@ def test_long_conversation_uses_reported_compressed_usage_without_rotation(insta
         # this window has to be rederived whenever an action is added (see agent#36):
         # a turn needs estimate + trigger + output <= context to send at all, and on
         # later turns retained + estimate + output <= context or the connection drops.
-        # With the airlock actions the live full-request estimate is ~20.9k bytes, so
-        # sending needs >= 26946 while dropping starts at 26574; 30000 leaves about 3k of
-        # headroom for schema growth and is still small enough that a regression to
-        # byte-counting instead of reported usage rotates well inside these 20 turns.
+        # Recalibrated for agent#39 (fire alarm controls grew the schema): with the same
+        # "x" * 2000 input the live full-request estimate measures 23077 tokens, so
+        # sending needs >= 29101 while dropping starts at 28729; 32000 leaves about 2.9k
+        # of headroom for schema growth -- matching test_context_budget.py's calibrated
+        # context value -- and is still small enough that a regression to byte-counting
+        # instead of reported usage rotates well inside these 20 turns.
         session = GeminiLiveProvider(
-            api_key="test-key", budget=RequestBudget(30000, 1024),
+            api_key="test-key", budget=RequestBudget(32000, 1024),
             compression_trigger_tokens=5000, compression_target_tokens=2000,
         ).create_session()
         for _ in range(20):
