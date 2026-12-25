@@ -315,10 +315,12 @@ def _function_tools() -> list[dict[str, object]]:
             )
         elif action_type == "reset_fire_alarm":
             description = (
-                "Silence a sounding fire alarm using device_ref from the latest "
-                "snapshot.entities with kind 'fire_alarm', typically one whose state includes "
-                "'fire'. DM revalidates operational state at dispatch -- unpowered panels or cut "
-                "reset wiring fail, and failures consume no cooldown"
+                "Silence a fire alarm using device_ref from the latest snapshot.entities with "
+                "kind 'fire_alarm'. A sounding panel reports state including 'fire', but reset does "
+                "not require an active fire: it succeeds on any visible powered panel, including "
+                "right after trigger_fire_alarm to cancel a manual alarm or on an idle area. DM "
+                "revalidates operational state at dispatch -- unpowered panels or cut reset wiring "
+                "fail, and failures consume no cooldown"
             )
         elif action_type == "set_fire_alarm_auto_detect":
             description = (
