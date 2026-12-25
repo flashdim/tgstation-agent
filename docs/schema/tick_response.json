@@ -284,6 +284,29 @@
       "title": "ReadSecurityRecords",
       "type": "object"
     },
+    "ResetFireAlarm": {
+      "additionalProperties": false,
+      "properties": {
+        "device_ref": {
+          "description": "Fire alarm ref from the latest snapshot.entities with kind 'fire_alarm' whose state includes 'fire'",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Device Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "reset_fire_alarm",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "device_ref"
+      ],
+      "title": "ResetFireAlarm",
+      "type": "object"
+    },
     "SayRadio": {
       "additionalProperties": false,
       "properties": {
@@ -335,6 +358,35 @@
         "state"
       ],
       "title": "SetDoorElectrified",
+      "type": "object"
+    },
+    "SetFireAlarmAutoDetect": {
+      "additionalProperties": false,
+      "properties": {
+        "device_ref": {
+          "description": "Fire alarm ref from the latest snapshot.entities with kind 'fire_alarm'; any panel controls detection for its whole area",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Device Ref",
+          "type": "string"
+        },
+        "state": {
+          "description": "true enables automatic fire detection for the device's entire area, false disables it",
+          "title": "State",
+          "type": "boolean"
+        },
+        "type": {
+          "const": "set_fire_alarm_auto_detect",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "device_ref",
+        "state"
+      ],
+      "title": "SetFireAlarmAutoDetect",
       "type": "object"
     },
     "SetSecurityLevel": {
@@ -718,6 +770,29 @@
       ],
       "title": "TrackMob",
       "type": "object"
+    },
+    "TriggerFireAlarm": {
+      "additionalProperties": false,
+      "properties": {
+        "device_ref": {
+          "description": "Fire alarm ref from the latest snapshot.entities with kind 'fire_alarm'",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Device Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "trigger_fire_alarm",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "device_ref"
+      ],
+      "title": "TriggerFireAlarm",
+      "type": "object"
     }
   },
   "additionalProperties": false,
@@ -738,8 +813,10 @@
             "pda_message": "#/$defs/PdaMessage",
             "read_medical_records": "#/$defs/ReadMedicalRecords",
             "read_security_records": "#/$defs/ReadSecurityRecords",
+            "reset_fire_alarm": "#/$defs/ResetFireAlarm",
             "say_radio": "#/$defs/SayRadio",
             "set_door_electrified": "#/$defs/SetDoorElectrified",
+            "set_fire_alarm_auto_detect": "#/$defs/SetFireAlarmAutoDetect",
             "set_security_level": "#/$defs/SetSecurityLevel",
             "set_security_note": "#/$defs/SetSecurityNote",
             "set_status_message": "#/$defs/SetStatusMessage",
@@ -753,7 +830,8 @@
             "toggle_door_open": "#/$defs/ToggleDoorOpen",
             "toggle_emergency_access": "#/$defs/ToggleEmergencyAccess",
             "toggle_sensors": "#/$defs/ToggleSensors",
-            "track_mob": "#/$defs/TrackMob"
+            "track_mob": "#/$defs/TrackMob",
+            "trigger_fire_alarm": "#/$defs/TriggerFireAlarm"
           },
           "propertyName": "type"
         },
@@ -805,6 +883,15 @@
           },
           {
             "$ref": "#/$defs/HackAirlockControl"
+          },
+          {
+            "$ref": "#/$defs/TriggerFireAlarm"
+          },
+          {
+            "$ref": "#/$defs/ResetFireAlarm"
+          },
+          {
+            "$ref": "#/$defs/SetFireAlarmAutoDetect"
           },
           {
             "$ref": "#/$defs/ToggleCameraLight"

@@ -566,7 +566,14 @@ class AlertListData(_Model):
 class Entity(_Model):
     ref: Ref
     kind: Literal[
-        "crew", "airlock", "alarm", "apc", "other", "communications", "records_console"
+        "crew",
+        "airlock",
+        "alarm",
+        "fire_alarm",
+        "apc",
+        "other",
+        "communications",
+        "records_console",
     ]
     name: str
     job: str | None = None
@@ -576,7 +583,9 @@ class Entity(_Model):
         default_factory=list,
         description="e.g. open, closed, bolted, electrified, fire, atmos, power, dead, crit; "
                     "airlocks may additionally report welded, emergency_access, no_power, "
-                    "ai_control_disabled, ai_control_hacked and hacking_in_progress",
+                    "ai_control_disabled, ai_control_hacked and hacking_in_progress; entities "
+                    "with kind 'fire_alarm' report the existing 'fire' tag plus additive "
+                    "no_power and auto_detect_off",
     )
     health: float | None = Field(
         default=None,
@@ -791,6 +800,34 @@ class HackAirlockControl(_Model):
     )
 
 
+class TriggerFireAlarm(_Model):
+    type: Literal["trigger_fire_alarm"]
+    device_ref: Ref = Field(
+        description="Fire alarm ref from the latest snapshot.entities with kind "
+                    "'fire_alarm'"
+    )
+
+
+class ResetFireAlarm(_Model):
+    type: Literal["reset_fire_alarm"]
+    device_ref: Ref = Field(
+        description="Fire alarm ref from the latest snapshot.entities with kind "
+                    "'fire_alarm' whose state includes 'fire'"
+    )
+
+
+class SetFireAlarmAutoDetect(_Model):
+    type: Literal["set_fire_alarm_auto_detect"]
+    device_ref: Ref = Field(
+        description="Fire alarm ref from the latest snapshot.entities with kind "
+                    "'fire_alarm'; any panel controls detection for its whole area"
+    )
+    state: bool = Field(
+        description="true enables automatic fire detection for the device's entire area, "
+                    "false disables it"
+    )
+
+
 class ToggleCameraLight(_Model):
     type: Literal["toggle_camera_light"]
 
@@ -935,6 +972,9 @@ Action = Annotated[
     | SetDoorElectrified
     | ToggleDoorEmergencyAccess
     | HackAirlockControl
+    | TriggerFireAlarm
+    | ResetFireAlarm
+    | SetFireAlarmAutoDetect
     | ToggleCameraLight
     | ToggleSensors
     | CallEmergencyShuttle
