@@ -65,9 +65,12 @@ def test_fire_alarm_action_guidance_is_shared_by_providers():
     assert "admin-logged" in trigger and "cooldown" in trigger
 
     reset = functions["reset_fire_alarm"]["description"]
-    # Reset targets a sounding alarm (state includes 'fire'); power/wiring gates
-    # belong to DM, but the model must not be told they never matter.
+    # Reset targets a sounding alarm (state includes 'fire'), but it must also state
+    # that no active fire is required: resets are legal on quiet panels game-side, and
+    # guidance implying otherwise makes the model refuse "deactivate the alarm" requests.
+    # Power/wiring gates belong to DM, but the model must not be told they never matter.
     assert "'fire'" in reset and "wiring" in reset
+    assert "not require an active fire" in reset
 
     auto = functions["set_fire_alarm_auto_detect"]["description"]
     # The flag is area-scoped even though any panel of the area controls it.
