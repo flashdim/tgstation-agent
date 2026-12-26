@@ -26,8 +26,10 @@ MAX_RECORD_ITEMS = 10
 MAX_PAYLOAD_BYTES = 64 * 1024
 MAX_STATUS_LINE_LENGTH = 40
 CALL_SHUTTLE_REASON_MIN_LENGTH = 12
+MAX_DISPLAY_OPTION_LENGTH = 64
 
 Text = Annotated[str, Field(max_length=MAX_TEXT)]
+DisplayOption = Annotated[str, Field(min_length=1, max_length=MAX_DISPLAY_OPTION_LENGTH)]
 StatusLine = Annotated[str, Field(max_length=MAX_STATUS_LINE_LENGTH)]
 ExamineText = Annotated[str, Field(max_length=MAX_EXAMINE_TEXT)]
 PhotoSummary = Annotated[str, Field(max_length=MAX_PHOTO_SUMMARY)]
@@ -86,6 +88,12 @@ class Status(_Model):
     power: Literal["normal", "backup_battery", "none"]
     carded: bool = False
     shunted: bool = False
+    # Optional AI self-state echoes (additive, issue 29/#46). Omitted or null means the game
+    # could not observe it; never treat a missing field as unchanged state.
+    floor_bolts: bool | None = None
+    auto_announce_channel: str | None = None
+    radio_frequency: float | None = None
+    core_display: str | None = None
 
 
 class CameraDestination(_Model):
@@ -937,6 +945,41 @@ class SetSecurityNote(_Model):
     )
 
 
+class ToggleFloorBolts(_Model):
+    type: Literal["toggle_floor_bolts"]
+
+
+class SetAutoAnnounceChannel(_Model):
+    type: Literal["set_auto_announce_channel"]
+    channel: DisplayOption = Field(
+        description="Exact game radio channel for automated announcements: 'Default', "
+                    "'None', or a department/channel name from the AI radio console"
+    )
+
+
+class SetCoreDisplay(_Model):
+    type: Literal["set_core_display"]
+    option: DisplayOption = Field(
+        description="Exact name of a game-owned AI core display screen, one of: :thinking:, "
+                    "Alien, Angel, Banned, Bliss, Blue, Clown, Database, Dorf, Firewall, Fuzzy, "
+                    "Gentoo, Glitchman, Gondola, Goon, Hades, HAL 9000, Heartline, Helios, House, "
+                    "Inverted, Matrix, Monochrome, Murica, Nanotrasen, Not Malf, Portrait, "
+                    "President, Rainbow, Random, Red October, Red, Static, Syndicat Meow, Text, "
+                    "Too Deep, Triumvirate-M, Triumvirate, Weird. Pick one fitting your current "
+                    "personality profile; flavor only"
+    )
+
+
+class SetAiStatusDisplay(_Model):
+    type: Literal["set_ai_status_display"]
+    option: DisplayOption = Field(
+        description="Exact name of a game-owned station status display emotion, one of: Awesome, "
+                    "Blank, Blue Glow, Confused, Dead, Dorfy, Download, Facepalm, Friend Computer, "
+                    "Happy, Neutral, Problems?, Red Glow, Sad, Thinking, Unsure, Very Happy. Pick "
+                    "the single option matching your current mood and personality"
+    )
+
+
 class AddMedicalNote(_Model):
     type: Literal["add_medical_note"]
     console_ref: Ref = Field(
@@ -986,7 +1029,11 @@ Action = Annotated[
     | ReadMedicalRecords
     | SetWantedStatus
     | SetSecurityNote
-    | AddMedicalNote,
+    | AddMedicalNote
+    | ToggleFloorBolts
+    | SetAutoAnnounceChannel
+    | SetCoreDisplay
+    | SetAiStatusDisplay,
     Field(discriminator="type"),
 ]
 

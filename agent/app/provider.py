@@ -428,6 +428,27 @@ def _function_tools() -> list[dict[str, object]]:
                 "greenalert, bluealert, redalert, deltaalert, radiation, currentalert). "
                 "Never guess or reuse an old console ref."
             )
+        elif action_type == "toggle_floor_bolts":
+            description = (
+                "Toggle the station's security floor bolts through your AI core. Takes no "
+                "arguments; applied station-wide to every door that supports bolting."
+            )
+        elif action_type == "set_auto_announce_channel":
+            description = (
+                "Set which radio channel the Automated Announcement System posts to, using an "
+                "exact name ('Default', 'None', or a department/channel name)."
+            )
+        elif action_type == "set_core_display":
+            description = (
+                "Change the icon shown for your AI core using one exact option name that fits "
+                "your current personality profile. Flavor only; grants no authority."
+            )
+        elif action_type == "set_ai_status_display":
+            description = (
+                "Set the emotion shown on station-wide status displays using one exact option "
+                "name matching your current mood and personality; check-ins prompt you to keep "
+                "it in sync."
+            )
         tools.append(
             {
                 "type": "function",
