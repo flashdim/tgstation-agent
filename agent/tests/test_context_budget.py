@@ -142,7 +142,11 @@ def test_oversize_fails_closed_without_history_or_law_truncation(capsys):
         assert result.error is not None and result.error.kind == "context_budget_exceeded"
         assert provider.client.chat.completions.create.await_count == 1
         assert sessions.get("a").messages == previous
-        provider.budget = RequestBudget(32768, 1024)
+        # Was 32768 pre-#46: the core-display / status-display / announce-channel /
+        # floor-bolts schema grew the serialized tools by ~2.4k estimated tokens
+        # (measured minimum pass just above 33000). Keep derived windows in this file
+        # in sync with the recalibration comments below.
+        provider.budget = RequestBudget(36864, 1024)
         await service.process_tick(tick(2, law="🛡" * 500), sessions)
         sent = provider.captured[-1]["messages"]
         assert "🛡" * 500 in sent[0]["content"]

@@ -164,6 +164,13 @@ this file, the schemas, and the matching DM issues.
   unchanged. It is observability-only: DM dispatch, retry, and lock behavior must not depend on it.
   Older DM ignores the unknown key, and a newer DM talking to an older agent simply never sees it, so
   no special deploy ordering is required beyond ordinary rolling upgrades.
+- `toggle_floor_bolts`, `set_auto_announce_channel`, `set_core_display` and `set_ai_status_display`
+  are additive v1 actions (agent #29/#46), and the optional request status echoes `floor_bolts`,
+  `auto_announce_channel`, `radio_frequency` and `core_display` are additive optional fields. Deploy
+  TG dispatcher support (flashdim/tgstation#77) before the agent emits these actions; older
+  dispatchers drop them as `unknown_type`. Newer DM sends the status echoes to agents that reject
+  unknown request keys, so stop sending them before rolling the agent back; existing senders can
+  omit all four.
 
 ## Limits
 
@@ -559,6 +566,10 @@ actions in order, validating each one independently; a failed action does not st
 | `toggle_emergency_access` | `console_ref` | toggle emergency maintenance access through a communications console; the console enforces its own cooldown after free uses |
 | `set_status_message` | `console_ref`, `upper_text`, `lower_text` (each at most 40 chars) | set the station status display message through a communications console |
 | `set_status_picture` | `console_ref`, `picture` | set the station status display picture (approved names only) through a communications console |
+| `toggle_floor_bolts` | none | toggle the AI core's floor bolts from inside the core; no console or entity ref. The echoed state arrives in the tick request as `status.floor_bolts`. DM revalidates the anchor state at dispatch |
+| `set_auto_announce_channel` | `channel` | set the Automatic Announcement System default channel for subsequent automated announcements ('Default', 'None', or an exact AI radio console channel name); the game owns the channel vocabulary and rejects unknown channels at dispatch |
+| `set_core_display` | `option` | pick the AI core display screen (exact game-owned icon name) from inside the core; flavor-only self-presentation. The echoed choice arrives as `status.core_display`; distinct from the station status-display picture actions, which need a comms console and act on station hardware |
+| `set_ai_status_display` | `option` | pick one emotion for the AI-owned station status display (exact game-owned name matching the agent's current mood/personality); flavor-only self-presentation with no ref required |
 | `read_security_records` | `console_ref` | read the security records database through a records console from the latest `snapshot.entities` (`kind: "records_console"`); the result arrives in a later tick's `action_results` |
 | `read_medical_records` | `console_ref` | read the medical records database through a records console from the latest `snapshot.entities`; the result arrives in a later tick's `action_results` |
 | `set_wanted_status` | `console_ref`, `record_ref`, `status` (`none`, `suspected`, `arrest`, `incarcerated`, `parole`, or `discharged`) | set a crew member's wanted status through a security records console; the game rejects `arrest` for a record with no crimes on file, and the outcome arrives in a later tick's `action_results` |
@@ -608,6 +619,13 @@ cross-sector messages, routing restore). Syndicate consoles are never usable by 
 `call_emergency_shuttle` needs no console ref; DM calls `SSshuttle.requestEvac()` directly
 (client-less), preserving its logging, and returns `not_available` when `canEvac()` blocks a call.
 The game-side security-level change preserves the comms console's admin/deadchat logging.
+
+The self-core controls (`toggle_floor_bolts`, `set_auto_announce_channel`, `set_core_display`,
+`set_ai_status_display`) take no console or entity refs: they act on the AI core itself, DM owns and
+revalidates their option vocabulary at dispatch (unknown channels or display names are rejected), and
+their current state echoes back in the additive optional tick-request fields `status.floor_bolts`,
+`status.auto_announce_channel`, `status.radio_frequency` and `status.core_display`. Omitted or null
+echoes mean the game could not observe that value, not unchanged state.
 
 ### Airlock advanced controls
 
