@@ -42,12 +42,13 @@ The game server initiates requests to the agent. It does not need an inbound por
 
 ## What the agent can do
 
-The available actions depend on the deployed game integration, current game state, permissions, and cooldowns. Action execution has a separate game-side **AI Agent Actions** switch; examining entities is also disabled by default. The agent proposes actions; tgstation checks targets and conditions again before execution. A proposal can be rejected or fail.
+The available actions depend on the deployed game integration, current game state, permissions, and cooldowns. Action execution has a separate game-side **AI Agent Actions** switch. The agent proposes actions; tgstation checks targets and conditions again before execution. A proposal can be rejected or fail.
 
 - **Communicate:** reply on radio, send an AI announcement, or privately reply to an incoming PDA message.
 - **Respond to laws:** use the game's State Laws action when allowed.
 - **Move its view:** jump to a supplied camera or area, or track a visible crew member.
-- **Inspect:** examine a visible entity when the game-side examine option is enabled.
+- **Inspect:** examine a visible entity.
+- **Photograph:** capture a photo of a visible entity on the AI's silicon camera; the agent receives a short text confirmation, never the image itself.
 - **Operate doors:** open or close a door, bolt or unbolt it, and set or clear its electrification.
 
 The agent can only use targets supplied by the game. The game validates actions against visibility, access, status, and other game rules. The agent receives action outcomes on later ticks so it can adjust its response.
@@ -111,7 +112,7 @@ docker compose logs --tail=100 tgstation-agent
 docker compose logs -f tgstation-agent
 ```
 
-Logs are single lines shaped like `{ISO-8601 UTC}Z LEVEL: DIR (PEER) - tool_call "message" key=value...`, where `DIR` is `TO` or `FROM` and `PEER` is `TGS`, `LLM`, or `AGENT` (agent-internal lines use `-- (AGENT)`). A boot line records the current and fallback model names and endpoints. A successful tick with no actions can mean the agent chose silence; it can also mean generation failed, since the game-facing response uses an empty action list for both cases. Check the agent logs and game-side action results when diagnosing a round.
+Logs are single lines shaped like `{ISO-8601 UTC}Z LEVEL: DIR (PEER) - tool_call "message" key=value...`, where `DIR` is `TO` or `FROM` and `PEER` is `TGS`, `LLM`, or `AGENT` (agent-internal lines use `-- (AGENT)`). A boot line records the current and fallback model names and endpoints, followed by a tools line listing every exposed action name so you can verify a deployment's capability surface at a glance. A successful tick with no actions can mean the agent chose silence; it can also mean generation failed, since the game-facing response uses an empty action list for both cases. Check the agent logs and game-side action results when diagnosing a round.
 
 `LOG_LEVEL` gates output: `INFO` (default) logs one line per message sent and the per-tick result; `WARN` adds provider fallback switches and timeouts; `ERROR` restricts output to startup failures, provider or TGS unavailability, and crashes; `DEBUG` additionally emits raw JSON request/response bodies with API keys sanitized as `[REDACTED]`. Optional per-tick traffic reports (`LLM_TRAFFIC_REPORT=on`) can include player messages, visible names, or generated text. `DEBUG` and traffic reports can expose player data; restrict access and retention for logs, and enable these settings only when needed. See [Diagnostics and privacy](docs/technical.md#diagnostics-and-privacy) for details.
 

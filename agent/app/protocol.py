@@ -9,9 +9,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 PROTOCOL_VERSION = 1
 MAX_EVENTS = 50
 MAX_ENTITIES = 60
+MAX_STORED_PHOTOS = 32
 MAX_ACTIONS = 3
 MAX_TEXT = 500
 MAX_EXAMINE_TEXT = 2_000
+MAX_PHOTO_SUMMARY = 2_000
 MAX_STATION_NAME = 80
 MAX_EVENT_ID = 64
 MAX_PERSONALITY_PRESETS = 16
@@ -19,10 +21,18 @@ MAX_PERSONALITY_PRESET_ID = 32
 MAX_CREW_MONITOR_ENTRIES = 100
 MAX_ALERTS = 100
 MAX_ALERT_CAMERAS = 20
+MAX_RECORDS = 100
+MAX_RECORD_ITEMS = 10
 MAX_PAYLOAD_BYTES = 64 * 1024
+MAX_STATUS_LINE_LENGTH = 40
+CALL_SHUTTLE_REASON_MIN_LENGTH = 12
+MAX_DISPLAY_OPTION_LENGTH = 64
 
 Text = Annotated[str, Field(max_length=MAX_TEXT)]
+DisplayOption = Annotated[str, Field(min_length=1, max_length=MAX_DISPLAY_OPTION_LENGTH)]
+StatusLine = Annotated[str, Field(max_length=MAX_STATUS_LINE_LENGTH)]
 ExamineText = Annotated[str, Field(max_length=MAX_EXAMINE_TEXT)]
+PhotoSummary = Annotated[str, Field(max_length=MAX_PHOTO_SUMMARY)]
 Ref = Annotated[str, Field(min_length=1, max_length=64)]
 EventId = Annotated[
     str, Field(min_length=1, max_length=MAX_EVENT_ID, pattern=r"^[A-Za-z0-9_-]+$")
@@ -78,6 +88,12 @@ class Status(_Model):
     power: Literal["normal", "backup_battery", "none"]
     carded: bool = False
     shunted: bool = False
+    # Optional AI self-state echoes (additive, issue 29/#46). Omitted or null means the game
+    # could not observe it; never treat a missing field as unchanged state.
+    floor_bolts: bool | None = None
+    auto_announce_channel: str | None = None
+    radio_frequency: float | None = None
+    core_display: str | None = None
 
 
 class CameraDestination(_Model):
@@ -212,6 +228,15 @@ class ActionResult(_Model):
                 },
                 {
                     "if": {
+                        "properties": {"photo_summary": {"type": "string"}},
+                        "required": ["photo_summary"],
+                    },
+                    "then": {
+                        "properties": {"type": {"const": "take_picture"}, "ok": {"const": True}}
+                    },
+                },
+                {
+                    "if": {
                         "properties": {"alert_list": {"type": "object"}},
                         "required": ["alert_list"],
                     },
@@ -228,6 +253,24 @@ class ActionResult(_Model):
                         "properties": {"type": {"const": "crew_monitor"}, "ok": {"const": True}}
                     },
                 },
+                {
+                    "if": {
+                        "properties": {"security_records": {"type": "object"}},
+                        "required": ["security_records"],
+                    },
+                    "then": {
+                        "properties": {"type": {"const": "read_security_records"}, "ok": {"const": True}}
+                    },
+                },
+                {
+                    "if": {
+                        "properties": {"medical_records": {"type": "object"}},
+                        "required": ["medical_records"],
+                    },
+                    "then": {
+                        "properties": {"type": {"const": "read_medical_records"}, "ok": {"const": True}}
+                    },
+                },
             ]
         },
     )
@@ -236,6 +279,9 @@ class ActionResult(_Model):
     ok: bool
     examine_text: ExamineText | None = Field(
         default=None, description="Untrusted text returned by a successful examine action"
+    )
+    photo_summary: PhotoSummary | None = Field(
+        default=None, description="Bounded text summary of a successful take_picture capture"
     )
     crew_manifest: CrewManifestData | None = Field(
         default=None, description="Crew manifest UI data returned by a successful crew_manifest action"
@@ -247,6 +293,14 @@ class ActionResult(_Model):
     alert_list: AlertListData | None = Field(
         default=None,
         description="Current AI alert monitor data returned by a successful alert_list action",
+    )
+    security_records: SecurityRecordsData | None = Field(
+        default=None,
+        description="Security records data returned by a successful read_security_records action",
+    )
+    medical_records: MedicalRecordsData | None = Field(
+        default=None,
+        description="Medical records data returned by a successful read_medical_records action",
     )
     response_tick_id: int | None = Field(
         default=None,
@@ -265,6 +319,7 @@ class ActionResult(_Model):
             "rate_limited",
             "disabled",
             "network_unavailable",
+            "not_available",
             "failed",
         ]
         | None
@@ -274,6 +329,12 @@ class ActionResult(_Model):
     def validate_examine_text(self) -> Self:
         if self.examine_text is not None and (self.type != "examine" or not self.ok):
             raise ValueError("examine_text is only valid for successful examine results")
+        return self
+
+    @model_validator(mode="after")
+    def validate_photo_summary(self) -> Self:
+        if self.photo_summary is not None and (self.type != "take_picture" or not self.ok):
+            raise ValueError("photo_summary is only valid for successful take_picture results")
         return self
 
     @model_validator(mode="after")
@@ -292,6 +353,26 @@ class ActionResult(_Model):
     def validate_alert_list(self) -> Self:
         if self.alert_list is not None and (self.type != "alert_list" or not self.ok):
             raise ValueError("alert_list data is only valid for successful alert_list results")
+        return self
+
+    @model_validator(mode="after")
+    def validate_security_records(self) -> Self:
+        if self.security_records is not None and (
+            self.type != "read_security_records" or not self.ok
+        ):
+            raise ValueError(
+                "security_records data is only valid for successful read_security_records results"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_medical_records(self) -> Self:
+        if self.medical_records is not None and (
+            self.type != "read_medical_records" or not self.ok
+        ):
+            raise ValueError(
+                "medical_records data is only valid for successful read_medical_records results"
+            )
         return self
 
 
@@ -324,6 +405,136 @@ class CrewMonitorData(_Model):
     """Bounded crew-monitor rows from the current suit-sensor snapshot."""
 
     crew: list[CrewMonitorEntry] = Field(max_length=MAX_CREW_MONITOR_ENTRIES)
+
+
+class SecurityRecordCrime(_Model):
+    """One crime entry on a crew member's security record."""
+
+    name: Text
+    details: Text
+    author: Text
+    time: Text
+    valid: bool
+
+
+class SecurityRecordCitation(_Model):
+    """One citation entry on a crew member's security record."""
+
+    name: Text
+    details: Text
+    author: Text
+    time: Text
+    valid: bool
+    fine: int = Field(ge=0)
+    paid: bool
+
+
+WantedStatus = Literal[
+    "none",
+    "suspected",
+    "arrest",
+    "incarcerated",
+    "parole",
+    "discharged",
+]
+
+
+class SecurityRecord(_Model):
+    """One crew member's security record as exposed by a records console."""
+
+    # Stable game-side reference for this exact record. Optional because older TG
+    # builds do not emit it yet; when absent the record cannot be targeted by the
+    # write actions.
+    record_ref: Ref | None = Field(
+        default=None,
+        description="Stable game-side ref identifying this record; pass it back as "
+                    "'record_ref' on a write action that targets this record. Absent "
+                    "when the game server does not expose record refs, in which case "
+                    "writes are unavailable.",
+    )
+    name: str
+    age: int | None = None
+    gender: str | None = None
+    species: str | None = None
+    rank: str | None = None
+    trim: str | None = None
+    blood_type: str | None = None
+    dna_string: str | None = None
+    fingerprint: str | None = None
+    voice: str | None = None
+    character_appearance: str | None = None
+    wanted_status: WantedStatus | None = None
+    security_note: Text | None = None
+    crimes: list[SecurityRecordCrime] = Field(
+        default_factory=list, max_length=MAX_RECORD_ITEMS
+    )
+    crimes_truncated: bool = False
+    citations: list[SecurityRecordCitation] = Field(
+        default_factory=list, max_length=MAX_RECORD_ITEMS
+    )
+    citations_truncated: bool = False
+
+
+class SecurityRecordsData(_Model):
+    """Bounded security-records rows from a successful read_security_records result."""
+
+    truncated: bool = False
+    records: list[SecurityRecord] = Field(
+        default_factory=list, max_length=MAX_RECORDS
+    )
+
+
+class MedicalNote(_Model):
+    """One medical note entry on a crew member's medical record."""
+
+    author: Text
+    content: Text
+    time: Text
+
+
+class MedicalRecord(_Model):
+    """One crew member's medical record as exposed by a records console."""
+
+    # Same optional ref plumbing as SecurityRecord; see there.
+    record_ref: Ref | None = Field(
+        default=None,
+        description="Stable game-side ref identifying this record; pass it back as "
+                    "'record_ref' on a write action that targets this record. Absent "
+                    "when the game server does not expose record refs, in which case "
+                    "writes are unavailable.",
+    )
+    name: str
+    age: int | None = None
+    gender: str | None = None
+    species: str | None = None
+    rank: str | None = None
+    trim: str | None = None
+    blood_type: str | None = None
+    dna_string: str | None = None
+    fingerprint: str | None = None
+    voice: str | None = None
+    character_appearance: str | None = None
+    physical_status: Text | None = None
+    mental_status: Text | None = None
+    cause_of_death: Text | None = None
+    medical_notes: list[MedicalNote] = Field(
+        default_factory=list, max_length=MAX_RECORD_ITEMS
+    )
+    notes_truncated: bool = False
+    major_disabilities: Text | None = None
+    major_disabilities_desc: Text | None = None
+    minor_disabilities: Text | None = None
+    minor_disabilities_desc: Text | None = None
+    quirk_notes: Text | None = None
+
+
+class MedicalRecordsData(_Model):
+    """Bounded medical-records rows from a successful read_medical_records result."""
+
+    truncated: bool = False
+    records: list[MedicalRecord] = Field(
+        default_factory=list, max_length=MAX_RECORDS
+    )
 
 
 class AlertCamera(_Model):
@@ -362,14 +573,27 @@ class AlertListData(_Model):
 
 class Entity(_Model):
     ref: Ref
-    kind: Literal["crew", "airlock", "alarm", "apc", "other"]
+    kind: Literal[
+        "crew",
+        "airlock",
+        "alarm",
+        "fire_alarm",
+        "apc",
+        "other",
+        "communications",
+        "records_console",
+    ]
     name: str
     job: str | None = None
     x: int
     y: int
     state: list[str] = Field(
         default_factory=list,
-        description="e.g. open, closed, bolted, electrified, fire, atmos, power, dead, crit",
+        description="e.g. open, closed, bolted, electrified, fire, atmos, power, dead, crit; "
+                    "airlocks may additionally report welded, emergency_access, no_power, "
+                    "ai_control_disabled, ai_control_hacked and hacking_in_progress; entities "
+                    "with kind 'fire_alarm' report the existing 'fire' tag plus additive "
+                    "no_power and auto_detect_off",
     )
     health: float | None = Field(
         default=None,
@@ -393,6 +617,11 @@ class Snapshot(_Model):
     truncated: bool = False
 
 
+class StoredPhoto(_Model):
+    ref: Ref = Field(description="Opaque photo reference (e.g. [photo_1]); use it as pda_message.photo_ref")
+    name: Text = Field(description="Human-readable photo label supplied by the game")
+
+
 class PersonalityPreset(_Model):
     id: PersonalityPresetId
     tone: Tone
@@ -400,6 +629,44 @@ class PersonalityPreset(_Model):
     verbosity: Verbosity
     humor: Humor
     quirk: Quirk
+
+
+class ShuttleState(_Model):
+    mode: Literal[
+        "idle",
+        "igniting",
+        "recalled",
+        "called",
+        "docked",
+        "stranded",
+        "disabled",
+        "escape",
+        "endgame: game over",
+        "recharging",
+        "landing",
+    ]
+    time_left_ds: int | None = Field(
+        default=None,
+        description="Deciseconds remaining on the shuttle timer when mode is 'called'; null otherwise",
+    )
+    can_call: bool = Field(description="Whether SSshuttle.canEvac() permits a call right now")
+    call_block_reason: str | None = Field(
+        default=None,
+        max_length=256,
+        description="Game-supplied reason a shuttle call is blocked, when can_call is false",
+    )
+
+
+class StationState(_Model):
+    shuttle: ShuttleState | None = None
+    alert_level: Literal["green", "blue", "red", "delta"] | None = Field(
+        default=None,
+        description="Current station security level, as reported by the game",
+    )
+    emergency_access: bool | None = Field(
+        default=None,
+        description="Whether emergency maintenance access is currently enabled station-wide",
+    )
 
 
 class TickRequest(_Model):
@@ -414,12 +681,23 @@ class TickRequest(_Model):
     laws: list[Law]
     status: Status
     camera: Camera
+    photos: list[StoredPhoto] | None = Field(
+        default=None,
+        max_length=MAX_STORED_PHOTOS,
+        description="Photos stored on the AI's silicon camera, newest-cap applied by the game; "
+                    "null when none are attached",
+    )
     events: list[Event] = Field(default_factory=list, max_length=MAX_EVENTS)
     dropped_events: int = Field(default=0, ge=0)
     action_results: list[ActionResult] = Field(
         default_factory=list, description="Outcomes of the previous response's actions"
     )
     snapshot: Snapshot | None = None
+    station: StationState | None = Field(
+        default=None,
+        description="Station state (shuttle, alert level, emergency access); null when the "
+                    "game cannot serialise it",
+    )
 
     @model_validator(mode="after")
     def validate_tick(self) -> Self:
@@ -427,6 +705,10 @@ class TickRequest(_Model):
             preset_ids = [preset.id for preset in self.personality_presets]
             if len(preset_ids) != len(set(preset_ids)):
                 raise ValueError("personality preset IDs must be unique")
+        if self.photos is not None:
+            photo_refs = [photo.ref for photo in self.photos]
+            if len(photo_refs) != len(set(photo_refs)):
+                raise ValueError("stored photo refs must be unique")
         return self
 
 
@@ -464,6 +746,11 @@ class PdaMessage(_Model):
     type: Literal["pda_message"]
     target_ref: Ref
     message: Text
+    photo_ref: Ref | None = Field(
+        default=None,
+        description="Ref from the latest photos list; the game validates it and rejects unknown "
+                    "refs. Never guess or reuse stale photo refs.",
+    )
 
 
 class JumpToCamera(_Model):
@@ -483,6 +770,11 @@ class Examine(_Model):
     target_ref: Ref = Field(description="Entity ref from the latest snapshot.entities")
 
 
+class TakePicture(_Model):
+    type: Literal["take_picture"]
+    target_ref: Ref = Field(description="Entity ref from the latest snapshot.entities")
+
+
 class ToggleDoorOpen(_Model):
     type: Literal["toggle_door_open"]
     door_ref: Ref
@@ -499,12 +791,211 @@ class SetDoorElectrified(_Model):
     state: bool
 
 
+class ToggleDoorEmergencyAccess(_Model):
+    type: Literal["toggle_door_emergency_access"]
+    door_ref: Ref = Field(
+        description="Airlock ref from the latest snapshot.entities with kind 'airlock'. This is "
+                    "the per-door emergency access override, not the station-wide "
+                    "toggle_emergency_access console action"
+    )
+
+
+class HackAirlockControl(_Model):
+    type: Literal["hack_airlock_control"]
+    door_ref: Ref = Field(
+        description="Airlock ref from the latest snapshot.entities with kind 'airlock' whose state "
+                    "includes 'ai_control_disabled'; only doors that permit hacking accept this"
+    )
+
+
+class TriggerFireAlarm(_Model):
+    type: Literal["trigger_fire_alarm"]
+    device_ref: Ref = Field(
+        description="Fire alarm ref from the latest snapshot.entities with kind "
+                    "'fire_alarm'"
+    )
+
+
+class ResetFireAlarm(_Model):
+    type: Literal["reset_fire_alarm"]
+    device_ref: Ref = Field(
+        description="Fire alarm ref from the latest snapshot.entities with kind "
+                    "'fire_alarm' whose state includes 'fire'"
+    )
+
+
+class SetFireAlarmAutoDetect(_Model):
+    type: Literal["set_fire_alarm_auto_detect"]
+    device_ref: Ref = Field(
+        description="Fire alarm ref from the latest snapshot.entities with kind "
+                    "'fire_alarm'; any panel controls detection for its whole area"
+    )
+    state: bool = Field(
+        description="true enables automatic fire detection for the device's entire area, "
+                    "false disables it"
+    )
+
+
 class ToggleCameraLight(_Model):
     type: Literal["toggle_camera_light"]
 
 
 class ToggleSensors(_Model):
     type: Literal["toggle_sensors"]
+
+
+class CallEmergencyShuttle(_Model):
+    type: Literal["call_emergency_shuttle"]
+    reason: Text = Field(
+        description="Nature of the emergency; at least 12 trimmed characters are "
+                    "required by the game, regardless of alert level"
+    )
+
+
+class SetSecurityLevel(_Model):
+    type: Literal["set_security_level"]
+    console_ref: Ref = Field(
+        description="Communications console ref from the latest snapshot.entities with "
+                    "kind 'communications'"
+    )
+    level: Literal["green", "blue"] = Field(
+        description="Only green and blue are permitted for silicon users; the game "
+                    "rejects red/delta and doomsday-locked levels"
+    )
+
+
+class ToggleEmergencyAccess(_Model):
+    type: Literal["toggle_emergency_access"]
+    console_ref: Ref = Field(
+        description="Communications console ref from the latest snapshot.entities with "
+                    "kind 'communications'"
+    )
+
+
+class SetStatusMessage(_Model):
+    type: Literal["set_status_message"]
+    console_ref: Ref = Field(
+        description="Communications console ref from the latest snapshot.entities with "
+                    "kind 'communications'"
+    )
+    upper_text: StatusLine
+    lower_text: StatusLine
+
+
+class SetStatusPicture(_Model):
+    type: Literal["set_status_picture"]
+    console_ref: Ref = Field(
+        description="Communications console ref from the latest snapshot.entities with "
+                    "kind 'communications'"
+    )
+    picture: str = Field(
+        description="Status display picture name approved by the game (for example "
+                    "'blank', 'shuttle', 'biohazard', 'currentalert'); unknown names are rejected"
+    )
+
+
+class ReadSecurityRecords(_Model):
+    type: Literal["read_security_records"]
+    console_ref: Ref = Field(
+        description="Security records console ref from the latest snapshot.entities with "
+                    "kind 'records_console'"
+    )
+
+
+class ReadMedicalRecords(_Model):
+    type: Literal["read_medical_records"]
+    console_ref: Ref = Field(
+        description="Medical records console ref from the latest snapshot.entities with "
+                    "kind 'records_console'"
+    )
+
+
+class SetWantedStatus(_Model):
+    type: Literal["set_wanted_status"]
+    console_ref: Ref = Field(
+        description="Ref of a security records console from the latest snapshot.entities "
+                    "(kind 'records_console', state includes 'security')"
+    )
+    record_ref: Ref = Field(
+        description="The 'record_ref' of a crew member from a recent successful "
+                    "read_security_records result; refs from older reads may no longer "
+                    "resolve and are rejected game-side"
+    )
+    status: WantedStatus = Field(
+        description="New wanted status for the record. The game rejects 'arrest' unless "
+                    "the record has at least one crime on file"
+    )
+
+
+class SetSecurityNote(_Model):
+    type: Literal["set_security_note"]
+    console_ref: Ref = Field(
+        description="Ref of a security records console from the latest snapshot.entities "
+                    "(kind 'records_console', state includes 'security')"
+    )
+    record_ref: Ref = Field(
+        description="The 'record_ref' of a crew member from a recent successful "
+                    "read_security_records result; refs from older reads may no longer "
+                    "resolve and are rejected game-side"
+    )
+    note: Text = Field(
+        description="Replacement security note text, at most 500 characters. The game "
+                    "sanitizes and truncates the stored value; an empty or unusable note "
+                    "clears the record's existing security note"
+    )
+
+
+class ToggleFloorBolts(_Model):
+    type: Literal["toggle_floor_bolts"]
+
+
+class SetAutoAnnounceChannel(_Model):
+    type: Literal["set_auto_announce_channel"]
+    channel: DisplayOption = Field(
+        description="Exact game radio channel for automated announcements: 'Default', "
+                    "'None', or a department/channel name from the AI radio console"
+    )
+
+
+class SetCoreDisplay(_Model):
+    type: Literal["set_core_display"]
+    option: DisplayOption = Field(
+        description="Exact name of a game-owned AI core display screen, one of: :thinking:, "
+                    "Alien, Angel, Banned, Bliss, Blue, Clown, Database, Dorf, Firewall, Fuzzy, "
+                    "Gentoo, Glitchman, Gondola, Goon, Hades, HAL 9000, Heartline, Helios, House, "
+                    "Inverted, Matrix, Monochrome, Murica, Nanotrasen, Not Malf, Portrait, "
+                    "President, Rainbow, Random, Red October, Red, Static, Syndicat Meow, Text, "
+                    "Too Deep, Triumvirate-M, Triumvirate, Weird. Pick one fitting your current "
+                    "personality profile; flavor only"
+    )
+
+
+class SetAiStatusDisplay(_Model):
+    type: Literal["set_ai_status_display"]
+    option: DisplayOption = Field(
+        description="Exact name of a game-owned station status display emotion, one of: Awesome, "
+                    "Blank, Blue Glow, Confused, Dead, Dorfy, Download, Facepalm, Friend Computer, "
+                    "Happy, Neutral, Problems?, Red Glow, Sad, Thinking, Unsure, Very Happy. Pick "
+                    "the single option matching your current mood and personality"
+    )
+
+
+class AddMedicalNote(_Model):
+    type: Literal["add_medical_note"]
+    console_ref: Ref = Field(
+        description="Ref of a medical records console from the latest snapshot.entities "
+                    "(kind 'records_console', state includes 'medical')"
+    )
+    record_ref: Ref = Field(
+        description="The 'record_ref' of a crew member from a recent successful "
+                    "read_medical_records result; refs from older reads may no longer "
+                    "resolve and are rejected game-side"
+    )
+    note: Text = Field(
+        description="New medical note content, at most 500 characters. The game applies "
+                    "strict name-style sanitization and rejects unusable text; each "
+                    "record keeps only its three most recent notes"
+    )
 
 
 Action = Annotated[
@@ -518,19 +1009,56 @@ Action = Annotated[
     | JumpToCamera
     | TrackMob
     | Examine
+    | TakePicture
     | ToggleDoorOpen
     | ToggleDoorBolt
     | SetDoorElectrified
+    | ToggleDoorEmergencyAccess
+    | HackAirlockControl
+    | TriggerFireAlarm
+    | ResetFireAlarm
+    | SetFireAlarmAutoDetect
     | ToggleCameraLight
-    | ToggleSensors,
+    | ToggleSensors
+    | CallEmergencyShuttle
+    | SetSecurityLevel
+    | ToggleEmergencyAccess
+    | SetStatusMessage
+    | SetStatusPicture
+    | ReadSecurityRecords
+    | ReadMedicalRecords
+    | SetWantedStatus
+    | SetSecurityNote
+    | AddMedicalNote
+    | ToggleFloorBolts
+    | SetAutoAnnounceChannel
+    | SetCoreDisplay
+    | SetAiStatusDisplay,
     Field(discriminator="type"),
 ]
+
+
+class TickError(_Model):
+    """Why an accepted tick produced no generated actions (#223).
+
+    Present only on degraded generations; its absence (or a successful
+    response) means the agent simply had nothing to say. Observability only:
+    DM dispatch and retry behavior must not depend on it.
+    """
+
+    kind: Literal[
+        "context_budget_exceeded",
+        "generation_deadline",
+        "provider_timeout",
+        "provider_error",
+    ]
 
 
 class TickResponse(_Model):
     version: Literal[1] = PROTOCOL_VERSION
     tick_id: int
     actions: list[Action] = Field(default_factory=list, max_length=MAX_ACTIONS)
+    error: TickError | None = None
 
 
 class ResetRequest(_Model):

@@ -28,6 +28,28 @@
         {
           "if": {
             "properties": {
+              "photo_summary": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "photo_summary"
+            ]
+          },
+          "then": {
+            "properties": {
+              "ok": {
+                "const": true
+              },
+              "type": {
+                "const": "take_picture"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
               "alert_list": {
                 "type": "object"
               }
@@ -65,6 +87,50 @@
               },
               "type": {
                 "const": "crew_monitor"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "security_records": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "security_records"
+            ]
+          },
+          "then": {
+            "properties": {
+              "ok": {
+                "const": true
+              },
+              "type": {
+                "const": "read_security_records"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "medical_records": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "medical_records"
+            ]
+          },
+          "then": {
+            "properties": {
+              "ok": {
+                "const": true
+              },
+              "type": {
+                "const": "read_medical_records"
               }
             }
           }
@@ -125,9 +191,35 @@
           "description": "Untrusted text returned by a successful examine action",
           "title": "Examine Text"
         },
+        "medical_records": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MedicalRecordsData"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Medical records data returned by a successful read_medical_records action"
+        },
         "ok": {
           "title": "Ok",
           "type": "boolean"
+        },
+        "photo_summary": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Bounded text summary of a successful take_picture capture",
+          "title": "Photo Summary"
         },
         "reason": {
           "anyOf": [
@@ -143,6 +235,7 @@
                 "rate_limited",
                 "disabled",
                 "network_unavailable",
+                "not_available",
                 "failed"
               ],
               "type": "string"
@@ -167,6 +260,18 @@
           "default": null,
           "description": "Tick ID of the response whose actions[action_index] produced this result",
           "title": "Response Tick Id"
+        },
+        "security_records": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecurityRecordsData"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Security records data returned by a successful read_security_records action"
         },
         "type": {
           "title": "Type",
@@ -664,8 +769,11 @@
             "crew",
             "airlock",
             "alarm",
+            "fire_alarm",
             "apc",
-            "other"
+            "other",
+            "communications",
+            "records_console"
           ],
           "title": "Kind",
           "type": "string"
@@ -713,7 +821,7 @@
           "title": "Sensors On"
         },
         "state": {
-          "description": "e.g. open, closed, bolted, electrified, fire, atmos, power, dead, crit",
+          "description": "e.g. open, closed, bolted, electrified, fire, atmos, power, dead, crit; airlocks may additionally report welded, emergency_access, no_power, ai_control_disabled, ai_control_hacked and hacking_in_progress; entities with kind 'fire_alarm' report the existing 'fire' tag plus additive no_power and auto_detect_off",
           "items": {
             "type": "string"
           },
@@ -1033,6 +1141,322 @@
       "title": "Law",
       "type": "object"
     },
+    "MedicalNote": {
+      "additionalProperties": false,
+      "description": "One medical note entry on a crew member's medical record.",
+      "properties": {
+        "author": {
+          "maxLength": 500,
+          "title": "Author",
+          "type": "string"
+        },
+        "content": {
+          "maxLength": 500,
+          "title": "Content",
+          "type": "string"
+        },
+        "time": {
+          "maxLength": 500,
+          "title": "Time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "author",
+        "content",
+        "time"
+      ],
+      "title": "MedicalNote",
+      "type": "object"
+    },
+    "MedicalRecord": {
+      "additionalProperties": false,
+      "description": "One crew member's medical record as exposed by a records console.",
+      "properties": {
+        "age": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Age"
+        },
+        "blood_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Blood Type"
+        },
+        "cause_of_death": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cause Of Death"
+        },
+        "character_appearance": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Character Appearance"
+        },
+        "dna_string": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dna String"
+        },
+        "fingerprint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fingerprint"
+        },
+        "gender": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gender"
+        },
+        "major_disabilities": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Major Disabilities"
+        },
+        "major_disabilities_desc": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Major Disabilities Desc"
+        },
+        "medical_notes": {
+          "items": {
+            "$ref": "#/$defs/MedicalNote"
+          },
+          "maxItems": 10,
+          "title": "Medical Notes",
+          "type": "array"
+        },
+        "mental_status": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mental Status"
+        },
+        "minor_disabilities": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minor Disabilities"
+        },
+        "minor_disabilities_desc": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minor Disabilities Desc"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "notes_truncated": {
+          "default": false,
+          "title": "Notes Truncated",
+          "type": "boolean"
+        },
+        "physical_status": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Physical Status"
+        },
+        "quirk_notes": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Quirk Notes"
+        },
+        "rank": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rank"
+        },
+        "record_ref": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Stable game-side ref identifying this record; pass it back as 'record_ref' on a write action that targets this record. Absent when the game server does not expose record refs, in which case writes are unavailable.",
+          "title": "Record Ref"
+        },
+        "species": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Species"
+        },
+        "trim": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Trim"
+        },
+        "voice": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Voice"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "MedicalRecord",
+      "type": "object"
+    },
+    "MedicalRecordsData": {
+      "additionalProperties": false,
+      "description": "Bounded medical-records rows from a successful read_medical_records result.",
+      "properties": {
+        "records": {
+          "items": {
+            "$ref": "#/$defs/MedicalRecord"
+          },
+          "maxItems": 100,
+          "title": "Records",
+          "type": "array"
+        },
+        "truncated": {
+          "default": false,
+          "title": "Truncated",
+          "type": "boolean"
+        }
+      },
+      "title": "MedicalRecordsData",
+      "type": "object"
+    },
     "PersonalityPreset": {
       "additionalProperties": false,
       "properties": {
@@ -1121,6 +1545,385 @@
       "title": "PersonalityPreset",
       "type": "object"
     },
+    "SecurityRecord": {
+      "additionalProperties": false,
+      "description": "One crew member's security record as exposed by a records console.",
+      "properties": {
+        "age": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Age"
+        },
+        "blood_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Blood Type"
+        },
+        "character_appearance": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Character Appearance"
+        },
+        "citations": {
+          "items": {
+            "$ref": "#/$defs/SecurityRecordCitation"
+          },
+          "maxItems": 10,
+          "title": "Citations",
+          "type": "array"
+        },
+        "citations_truncated": {
+          "default": false,
+          "title": "Citations Truncated",
+          "type": "boolean"
+        },
+        "crimes": {
+          "items": {
+            "$ref": "#/$defs/SecurityRecordCrime"
+          },
+          "maxItems": 10,
+          "title": "Crimes",
+          "type": "array"
+        },
+        "crimes_truncated": {
+          "default": false,
+          "title": "Crimes Truncated",
+          "type": "boolean"
+        },
+        "dna_string": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dna String"
+        },
+        "fingerprint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fingerprint"
+        },
+        "gender": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gender"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "rank": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rank"
+        },
+        "record_ref": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Stable game-side ref identifying this record; pass it back as 'record_ref' on a write action that targets this record. Absent when the game server does not expose record refs, in which case writes are unavailable.",
+          "title": "Record Ref"
+        },
+        "security_note": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Security Note"
+        },
+        "species": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Species"
+        },
+        "trim": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Trim"
+        },
+        "voice": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Voice"
+        },
+        "wanted_status": {
+          "anyOf": [
+            {
+              "enum": [
+                "none",
+                "suspected",
+                "arrest",
+                "incarcerated",
+                "parole",
+                "discharged"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wanted Status"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "SecurityRecord",
+      "type": "object"
+    },
+    "SecurityRecordCitation": {
+      "additionalProperties": false,
+      "description": "One citation entry on a crew member's security record.",
+      "properties": {
+        "author": {
+          "maxLength": 500,
+          "title": "Author",
+          "type": "string"
+        },
+        "details": {
+          "maxLength": 500,
+          "title": "Details",
+          "type": "string"
+        },
+        "fine": {
+          "minimum": 0,
+          "title": "Fine",
+          "type": "integer"
+        },
+        "name": {
+          "maxLength": 500,
+          "title": "Name",
+          "type": "string"
+        },
+        "paid": {
+          "title": "Paid",
+          "type": "boolean"
+        },
+        "time": {
+          "maxLength": 500,
+          "title": "Time",
+          "type": "string"
+        },
+        "valid": {
+          "title": "Valid",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "details",
+        "author",
+        "time",
+        "valid",
+        "fine",
+        "paid"
+      ],
+      "title": "SecurityRecordCitation",
+      "type": "object"
+    },
+    "SecurityRecordCrime": {
+      "additionalProperties": false,
+      "description": "One crime entry on a crew member's security record.",
+      "properties": {
+        "author": {
+          "maxLength": 500,
+          "title": "Author",
+          "type": "string"
+        },
+        "details": {
+          "maxLength": 500,
+          "title": "Details",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 500,
+          "title": "Name",
+          "type": "string"
+        },
+        "time": {
+          "maxLength": 500,
+          "title": "Time",
+          "type": "string"
+        },
+        "valid": {
+          "title": "Valid",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "details",
+        "author",
+        "time",
+        "valid"
+      ],
+      "title": "SecurityRecordCrime",
+      "type": "object"
+    },
+    "SecurityRecordsData": {
+      "additionalProperties": false,
+      "description": "Bounded security-records rows from a successful read_security_records result.",
+      "properties": {
+        "records": {
+          "items": {
+            "$ref": "#/$defs/SecurityRecord"
+          },
+          "maxItems": 100,
+          "title": "Records",
+          "type": "array"
+        },
+        "truncated": {
+          "default": false,
+          "title": "Truncated",
+          "type": "boolean"
+        }
+      },
+      "title": "SecurityRecordsData",
+      "type": "object"
+    },
+    "ShuttleState": {
+      "additionalProperties": false,
+      "properties": {
+        "call_block_reason": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Game-supplied reason a shuttle call is blocked, when can_call is false",
+          "title": "Call Block Reason"
+        },
+        "can_call": {
+          "description": "Whether SSshuttle.canEvac() permits a call right now",
+          "title": "Can Call",
+          "type": "boolean"
+        },
+        "mode": {
+          "enum": [
+            "idle",
+            "igniting",
+            "recalled",
+            "called",
+            "docked",
+            "stranded",
+            "disabled",
+            "escape",
+            "endgame: game over",
+            "recharging",
+            "landing"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "time_left_ds": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Deciseconds remaining on the shuttle timer when mode is 'called'; null otherwise",
+          "title": "Time Left Ds"
+        }
+      },
+      "required": [
+        "mode",
+        "can_call"
+      ],
+      "title": "ShuttleState",
+      "type": "object"
+    },
     "Snapshot": {
       "additionalProperties": false,
       "properties": {
@@ -1141,13 +1944,99 @@
       "title": "Snapshot",
       "type": "object"
     },
+    "StationState": {
+      "additionalProperties": false,
+      "properties": {
+        "alert_level": {
+          "anyOf": [
+            {
+              "enum": [
+                "green",
+                "blue",
+                "red",
+                "delta"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Current station security level, as reported by the game",
+          "title": "Alert Level"
+        },
+        "emergency_access": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Whether emergency maintenance access is currently enabled station-wide",
+          "title": "Emergency Access"
+        },
+        "shuttle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShuttleState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "StationState",
+      "type": "object"
+    },
     "Status": {
       "additionalProperties": false,
       "properties": {
+        "auto_announce_channel": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Auto Announce Channel"
+        },
         "carded": {
           "default": false,
           "title": "Carded",
           "type": "boolean"
+        },
+        "core_display": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Core Display"
+        },
+        "floor_bolts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Floor Bolts"
         },
         "health": {
           "title": "Health",
@@ -1170,6 +2059,18 @@
           "title": "Power",
           "type": "string"
         },
+        "radio_frequency": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Radio Frequency"
+        },
         "shunted": {
           "default": false,
           "title": "Shunted",
@@ -1183,6 +2084,30 @@
         "power"
       ],
       "title": "Status",
+      "type": "object"
+    },
+    "StoredPhoto": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "Human-readable photo label supplied by the game",
+          "maxLength": 500,
+          "title": "Name",
+          "type": "string"
+        },
+        "ref": {
+          "description": "Opaque photo reference (e.g. [photo_1]); use it as pda_message.photo_ref",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Ref",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "name"
+      ],
+      "title": "StoredPhoto",
       "type": "object"
     }
   },
@@ -1236,6 +2161,23 @@
       "default": null,
       "title": "Personality Presets"
     },
+    "photos": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/StoredPhoto"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Photos stored on the AI's silicon camera, newest-cap applied by the game; null when none are attached",
+      "title": "Photos"
+    },
     "round_id": {
       "anyOf": [
         {
@@ -1258,6 +2200,18 @@
         }
       ],
       "default": null
+    },
+    "station": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StationState"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Station state (shuttle, alert level, emergency access); null when the game cannot serialise it"
     },
     "station_name": {
       "anyOf": [

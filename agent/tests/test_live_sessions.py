@@ -149,6 +149,19 @@ def install_sdk(monkeypatch):
     return install
 
 
+@pytest.fixture(autouse=True)
+def _keep_proactive_compaction_off(monkeypatch):
+    """Pin legacy behavior: these tests assert on raw multi-turn history.
+
+    Proactive compaction (LLM_COMPACT_KEEP_TURNS, default on since #217) folds older pairs into
+    the bounded summary instead of retaining them raw. Its own coverage lives in
+    tests/test_round_compaction.py; this file targets mechanisms that need full raw context.
+    """
+    monkeypatch.setenv("LLM_COMPACT_KEEP_TURNS", "0")
+
+
+
+
 @pytest.mark.parametrize("kind", ["live", "openai"])
 def test_untrusted_observations_and_history_across_law_changes(kind, install_sdk, monkeypatch):
     monkeypatch.setenv("LOG_LEVEL", "ERROR")
@@ -726,8 +739,18 @@ def test_safe_rotation_does_not_claim_provider_compression_savings(install_sdk):
         # The serialized tool definitions are part of the request estimate as well.
         # This budget fits one request but not retained history plus a second one,
         # which is what forces the safe rotation this test exercises.
+        # Recalibrate whenever the tool schema grows: the window is
+        # estimate + trigger + output <= context < retained + estimate + output.
         session = GeminiLiveProvider(
-            api_key="test-key", budget=RequestBudget(21500, 1024),
+            # Recalibrated for flashdim/tgstation-agent#46 (issue #29 core-display /
+            # status-display / announce-channel / floor-bolts actions grew the schema by
+            # ~2.4k): with a "x" * 7000 input the live request estimate measures 30606
+            # tokens, so the window slides to [36630, 39786) and keeps its 3156-byte
+            # width -- both bounds move together. 38200 centres it (~1570 of headroom
+            # before rotation stops being forced); keep in sync with test_context_budget.py
+            # (its tool-only footprint guard still passes: serialized declarations stay
+            # under the 25976 ceiling).
+            api_key="test-key", budget=RequestBudget(38200, 1024),
             compression_trigger_tokens=5000, compression_target_tokens=2000,
         ).create_session()
         await session.generate(messages("x" * 7000))
@@ -771,9 +794,19 @@ def test_long_conversation_uses_reported_compressed_usage_without_rotation(insta
     ]})
 
     async def run():
-        # The serialized tool definitions are part of the request estimate as well.
+        # The serialized tool definitions are part of the request estimate as well, so
+        # this window has to be rederived whenever an action is added (see agent#36):
+        # a turn needs estimate + trigger + output <= context to send at all, and on
+        # later turns retained + estimate + output <= context or the connection drops.
+        # Recalibrated for flashdim/tgstation-agent#46 (issue #29 schema growth, ~2.4k):
+        # with the same "x" * 2000 input the live full-request estimate measures 25606
+        # tokens, so sending needs >= 31630 -- only ~370 of headroom remains under 32000,
+        # matching test_context_budget.py's calibrated context value. The next action
+        # added must re-derive this window (and likely bump both files together).
+        # 32000 is still small enough that a regression to byte-counting instead of
+        # reported usage rotates well inside these 20 turns.
         session = GeminiLiveProvider(
-            api_key="test-key", budget=RequestBudget(21500, 1024),
+            api_key="test-key", budget=RequestBudget(32000, 1024),
             compression_trigger_tokens=5000, compression_target_tokens=2000,
         ).create_session()
         for _ in range(20):

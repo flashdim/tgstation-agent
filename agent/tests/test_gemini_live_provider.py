@@ -85,6 +85,19 @@ def call(name="say_radio", args=None):
     return types.FunctionCall(name=name, args=ARGS if args is None else args)
 
 
+@pytest.fixture(autouse=True)
+def _keep_proactive_compaction_off(monkeypatch):
+    """Pin legacy behavior: these tests assert on raw multi-turn history.
+
+    Proactive compaction (LLM_COMPACT_KEEP_TURNS, default on since #217) folds older pairs into
+    the bounded summary instead of retaining them raw. Its own coverage lives in
+    tests/test_round_compaction.py; this file targets mechanisms that need full raw context.
+    """
+    monkeypatch.setenv("LLM_COMPACT_KEEP_TURNS", "0")
+
+
+
+
 def test_sdk_accepts_live_schema():
     declarations = _live_function_declarations()
     config = types.LiveConnectConfig.model_validate({

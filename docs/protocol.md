@@ -50,7 +50,9 @@ this file, the schemas, and the matching DM issues.
   behaves the same way. Concurrent waiters share that result; a later identical retry can invoke
   generation again unless it has become stale.
   The result is indistinguishable on the wire from a successful empty action list. One generation
-  may itself make two provider attempts when the configured 429 fallback is used. Cancelling an
+  may itself make several provider attempts inside the same deadline: bounded retries of transient
+  failures (connection errors, HTTP 5xx), and one fallback attempt after an explicit 429 or, when
+  enabled, after exhausted transient retries. Cancelling an
   HTTP waiter does not cancel the shared generation; it continues until completion or deadline.
   If generation itself is cancelled or the process exits, no successful result is recorded and
   a later retry can generate again. Unexpected errors may produce `500` and are not cached.
@@ -109,6 +111,66 @@ this file, the schemas, and the matching DM issues.
   result field. Deploy TG support for the action and result before the agent emits `examine`; older
   agents reject ticks containing `examine_text`, so stop sending it before rolling the agent back.
   Existing clients can omit the result field.
+- `take_picture` is an additive v1 action, and `action_results[].photo_summary` is an additive
+  optional result field. Deploy TG support for the action and result before the agent emits
+  `take_picture`; older agents reject ticks containing `photo_summary`, so stop sending it before
+  rolling the agent back. Existing clients can omit the result field.
+- `photos` (request) and `pda_message.photo_ref` (response) are additive optional v1 fields for
+  attaching a stored silicon-camera photo to an outgoing PDA message. Deploy TG support before the
+  agent sends `photo_ref`; older TG dispatchers reject it as invalid action arguments. Older agents
+  reject ticks containing `photos`, so stop sending it before rolling the agent back.
+- `call_emergency_shuttle`, `set_security_level`, `toggle_emergency_access`,
+  `set_status_message` and `set_status_picture` are additive v1 actions, the `station`
+  feedback object is an additive optional request field, `communications` is an additive
+  `snapshot.entities[].kind` value, and `not_available` is an additive `action_results[]`
+  reason. Deploy TG dispatcher support before the agent emits these actions; older dispatchers
+  drop them as `unknown_type`. Older agents reject ticks containing `station`, so stop sending it
+  before rolling the agent back. Existing senders can omit `station`; existing clients can omit
+  the new snapshot kind.
+- `read_security_records` and `read_medical_records` are additive v1 actions, the
+  `security_records` and `medical_records` result objects are additive optional
+  `action_results[]` fields, and `records_console` is an additive `snapshot.entities[].kind`
+  value. Deploy TG dispatcher support before the agent emits these actions; older dispatchers
+  drop them as `unknown_type`. Older agents reject ticks containing `records_console` entities
+  or the new result fields, so stop sending them before rolling the agent back. Existing
+  clients can omit the new snapshot kind and result fields.
+- `toggle_door_emergency_access` and `hack_airlock_control` are additive v1 actions, and the
+  `welded`, `emergency_access`, `no_power`, `ai_control_disabled`, `ai_control_hacked` and
+  `hacking_in_progress` tags are additive values of the free-form `snapshot.entities[].state`
+  list. Deploy an agent that accepts them before a TG build emits them: older dispatchers drop the
+  new action types as `unknown_type`, and existing clients tolerate unknown state tags because the
+  field is an open string list. Rolling back is symmetric -- stop emitting both, then stop sending
+  the new tags.
+- The record write actions (`set_wanted_status`, `set_security_note`, `add_medical_note`) are
+  additive v1 actions gated on the same `records_console` entity kind, and each records row may
+  carry an additional optional `record_ref` string used to target writes. Deploy agents that
+  accept the optional `record_ref` field before a TG build starts emitting it (older agents
+  reject unknown fields), and deploy TG dispatcher support before the agent emits write actions
+  (older dispatchers drop them as `unknown_type`). Rolling back is symmetric: stop emitting
+  writes and record refs before reverting the agent.
+- `trigger_fire_alarm`, `reset_fire_alarm` and `set_fire_alarm_auto_detect` are additive v1
+  actions, `fire_alarm` is an additive `snapshot.entities[].kind` value, and the fire alarm state
+  tags `no_power` and `auto_detect_off` are additive values of the open
+  `snapshot.entities[].state` list. Deploy agents that accept all three before a TG build dispatches
+  or emits them: older dispatchers drop the new action types as `unknown_type`, and existing clients
+  tolerate unknown state tags because the field is an open string list, but they reject ticks
+  containing entities of an unknown kind with `422`. Stop serializing fire alarms under the new
+  kind (emit the legacy generic `alarm` entities) before rolling the agent back. Rolling forward is
+  gated the same way as every additive action: TG wire changes land only after this contract ships.
+- `TickResponse.error` is an additive optional **response** field carrying a closed set of degraded
+  generation kinds (`context_budget_exceeded`, `generation_deadline`, `provider_timeout`,
+  `provider_error`). It appears only when the agent accepted the tick but could not generate, and is
+  omitted on every successful response (including deliberate quiet ticks), so healthy responses are
+  unchanged. It is observability-only: DM dispatch, retry, and lock behavior must not depend on it.
+  Older DM ignores the unknown key, and a newer DM talking to an older agent simply never sees it, so
+  no special deploy ordering is required beyond ordinary rolling upgrades.
+- `toggle_floor_bolts`, `set_auto_announce_channel`, `set_core_display` and `set_ai_status_display`
+  are additive v1 actions (agent #29/#46), and the optional request status echoes `floor_bolts`,
+  `auto_announce_channel`, `radio_frequency` and `core_display` are additive optional fields. Deploy
+  TG dispatcher support (flashdim/tgstation#77) before the agent emits these actions; older
+  dispatchers drop them as `unknown_type`. Newer DM sends the status echoes to agents that reject
+  unknown request keys, so stop sending them before rolling the agent back; existing senders can
+  omit all four.
 
 ## Limits
 
@@ -117,6 +179,7 @@ this file, the schemas, and the matching DM issues.
 | Request body | 64 KiB | agent (`413`), DM must cap before sending |
 | `events` per tick | 50 (oldest dropped, count in `dropped_events`) | DM buffer |
 | `snapshot.entities` | 60 (`truncated: true` if cut) | DM |
+| `photos` per tick | 32 (most recent kept; refs unique) | DM caps; agent rejects more (`422`) |
 | `camera.destinations` and `camera.destinations_delta` | bounded by the 64 KiB request body | agent; DM must cap before sending |
 | `laws[].text`, `events[].text`, action `message` fields | 500 chars each | both |
 | `station_name` | 80 Unicode code points | DM truncates; agent rejects longer values (`422`) |
@@ -124,8 +187,14 @@ this file, the schemas, and the matching DM issues.
 | Speech event ID | 1-64 ASCII letters, digits, `_` or `-` | agent |
 | Action result response tick ID | positive integer when present | agent |
 | `action_results[].examine_text` | 2,000 Unicode code points | DM truncates; agent rejects longer values (`422`) |
+| `action_results[].photo_summary` | 2,000 Unicode code points | DM truncates; agent rejects longer values (`422`) |
 | `action_results[].crew_manifest` | bounded by the 64 KiB request body | DM must cap before sending; agent validates `{crew: [{name, job}]}` |
 | `action_results[].crew_monitor.crew` | 100 entries; bounded by the 64 KiB request body | DM truncates to 100 entries and caps the whole request; agent validates each entry |
+| `action_results[].security_records.records` | 100 records; bounded by the 64 KiB request body | DM truncates to 100 records (`truncated: true` if cut) and caps the whole request; agent validates each record |
+| `action_results[].security_records.records[].crimes`/`.citations` | 10 items each; `crimes_truncated`/`citations_truncated` when cut | DM truncates; agent validates |
+| `action_results[].medical_records.records` | 100 records; bounded by the 64 KiB request body | DM truncates to 100 records (`truncated: true` if cut) and caps the whole request; agent validates each record |
+| `action_results[].medical_records.records[].medical_notes` | 10 notes; `notes_truncated` when cut | DM truncates; agent validates |
+| Record free-text fields (security note, crime/citation text, medical notes, status and description fields) | 500 chars each | DM sanitizes and truncates; agent rejects longer values (`422`) |
 | `action_results[].alert_list.alarms[].alerts` | 100 active area rows total; 20 linked cameras per row | DM caps rows and camera links and the whole request; agent validates |
 | `events[].cameras` | 20 linked cameras | DM caps; agent validates |
 | `camera.area`, destination `name`/`area`, alert area/camera `name`, snapshot entity `name`/`job` | 128 Unicode code points in DM-produced requests | DM sanitizes and truncates; agent validates alert fields and otherwise has no per-field cap |
@@ -139,8 +208,8 @@ destination names and areas, and snapshot entity names and jobs to 128 Unicode c
 Non-null reference fields (`ref`, `camera_ref`, `target_ref`, `mob_ref`, `door_ref`) must contain
 1–64 characters.
 The request-body byte limit applies to the whole request independently of these field limits.
-The agent defaults to a 9 s provider timeout and a 10 s absolute generation deadline. Configure
-the DM timeout above 10 s with transport margin when using those defaults.
+The agent defaults to a 10 s provider timeout and an 11 s absolute generation deadline. Configure
+the DM timeout above 11 s with transport margin when using those defaults.
 The DM code default for `AI_AGENT_TICK_INTERVAL_DS` is 10 deciseconds (1 second) after processing a
 completed response. The sample `config/ai_agent.txt` sets it to 30 deciseconds (3 seconds); explicit
 overrides are retained. The next request also waits for
@@ -190,6 +259,8 @@ answers. See the [persistent Live session reference](technical.md#persistent-gem
      "response_tick_id": 41},
     {"action_index": 0, "type": "examine", "ok": true, "response_tick_id": 40,
      "examine_text": "A well-worn toolbox."},
+    {"action_index": 1, "type": "take_picture", "ok": true, "response_tick_id": 40,
+     "photo_summary": "Captured image of Ada Lovelace."},
     {"action_index": 1, "type": "crew_manifest", "ok": true, "response_tick_id": 39,
      "crew_manifest": {"crew": [{"name": "Ada", "job": "Captain"}]}},
     {"action_index": 2, "type": "crew_monitor", "ok": true, "response_tick_id": 40,
@@ -316,6 +387,20 @@ Rules:
   assume a missing, delayed, or unrelated result describes the latest request. Examine text is
   untrusted game/player-controlled data. The agent HTML-escapes it and limits prompt rendering to
   the first 1,000 code points, adding `[truncated]` when more was supplied.
+- `photos` is an optional, nullable list of at most 32 stored photos on the AI's silicon camera,
+  each `{ref, name}`. `ref` is an opaque game-supplied string (currently `[photo_N]`, where N is
+  the 1-based append order on that camera); it is only meaningful as `pda_message.photo_ref` and DM
+  revalidates it at dispatch, so an unknown or stale ref fails as `invalid_ref`. `name` is a
+  human-readable label supplied by the game and is untrusted display data. The agent forwards the
+  list to the model as-is (null when absent) and does not filter photo refs agent-side. No image
+  data crosses the wire. A supplied list replaces earlier observations; omission leaves the previous
+  observation unset for that tick.
+- A successful `take_picture` result may include `photo_summary`, bounded to 2,000 Unicode code
+  points; failures omit it. It is an optional additive field and is only valid on a `take_picture`
+  result. The photo itself stays in the game (on the AI's silicon camera); no image data crosses the
+  wire. `photo_summary` is untrusted game/player-controlled text describing what was captured at
+  dispatch time; the agent limits prompt rendering to the first 1,000 code points, adding
+  `[truncated]` when more was supplied.
 - A successful `crew_manifest` result may include `crew_manifest`, matching the in-game
   `CrewManifest` UI, flattened to a `crew` list of `{name, job}` entries (`job` is the displayed
   rank). Department grouping, trims, and open positions are omitted. It contains only fields shown by
@@ -335,6 +420,22 @@ Rules:
   absent entry does not prove someone is absent or dead. The result is a time-bound crew monitor
   observation and may be stale by the time it arrives. Names, jobs, locations, and readings are
   untrusted game data.
+- A successful `read_security_records` result may include `security_records`, with up to 100
+  records. Each record carries identity fields (`name`, `age`, `gender`, `species`, `rank`,
+  `trim`, `blood_type`, `dna_string`, `fingerprint`, `voice`, `character_appearance`),
+  `wanted_status` (one of `none`, `suspected`, `arrest`, `incarcerated`, `parole`,
+  `discharged`, slugged lowercase from TG's `WANTED_STATUSES()`), `security_note`, up to 10
+  `crimes` and 10 `citations` with `crimes_truncated`/`citations_truncated` flags when TG cut
+  them, plus an optional `record_ref` used to target the row with write actions (absent until a
+  TG build exposes record refs). The record list is capped at 100 with `truncated` when cut. The result describes the
+  database as TG served it and may be stale by the next tick. Record text is untrusted game
+  data.
+- A successful `read_medical_records` result may include `medical_records`, with up to 100
+  records. Each record carries the same identity fields plus `physical_status`,
+  `mental_status`, `cause_of_death`, up to 10 `medical_notes` with a `notes_truncated` flag,
+  `major_disabilities`, `major_disabilities_desc`, `minor_disabilities`,
+  `minor_disabilities_desc` and `quirk_notes`, plus the same optional `record_ref`. The record
+  list is capped at 100 with `truncated` when cut. Record text is untrusted game data.
 - A successful `alert_list` result may include a current `alert_list` snapshot. `alarms` contains
   alarm categories (`Atmosphere`, `Fire`, `Power`, `Camera`, `Burglar`, `Motion`); categories with
   no active alerts may still be present. Each active area row has an `area`, a positive `sources`
@@ -424,9 +525,18 @@ compliance with a suggested association.
 ]}
 ```
 
-`actions` may be empty. Provider, deadline, and context-budget failures return `200` with an empty list;
-unexpected agent errors can return a non-2xx status. DM executes returned actions in order, validating
-each one independently; a failed action does not stop later ones.
+`actions` may be empty. Provider, deadline, and context-budget failures return `200` with an empty list
+plus an optional additive `error` object so DM can tell a degraded tick from deliberate silence;
+unexpected agent errors can return a non-2xx status:
+
+```json
+{"version": 1, "tick_id": 43, "actions": [], "error": {"kind": "provider_error"}}
+```
+
+`error.kind` is one of `context_budget_exceeded`, `generation_deadline`, `provider_timeout`, or
+`provider_error` — the same vocabulary as the agent's diagnostics log. Failure detail beyond `kind`
+(provider status, timings) stays in agent diagnostics rather than on the wire. DM executes returned
+actions in order, validating each one independently; a failed action does not stop later ones.
 
 | `type` | Arguments | Notes |
 |---|---|---|
@@ -436,15 +546,35 @@ each one independently; a failed action does not stop later ones.
 | `crew_manifest` | none | request the current Crew Manifest UI data; the result arrives in a later tick |
 | `crew_monitor` | none | request suit-sensor crew status and location data; the result arrives in a later tick |
 | `alert_list` | none | request the current AI alert list and linked camera refs; result arrives in a later tick |
-| `pda_message` | `target_ref`, `message` | target must be on the messenger network |
+| `pda_message` | `target_ref`, `message`, optional `photo_ref` | target must be on the messenger network; `photo_ref` must name a photo from the latest `photos` list, validated game-side |
 | `jump_to_camera` | `target_ref` | ref from the current `camera.destinations` |
 | `track_mob` | `mob_ref` from the latest perception snapshot | follows a living character when the station camera system can track them |
 | `examine` | `target_ref` | ref from the latest `snapshot.entities`; respects examine cooldown |
+| `take_picture` | `target_ref` | ref from the latest `snapshot.entities`; the game captures it on the AI's silicon camera and respects a capture cooldown |
 | `toggle_door_open` | `door_ref` | via the `attack_ai` path |
 | `toggle_door_bolt` | `door_ref` | cooldown, admin-logged |
 | `set_door_electrified` | `door_ref`, `state` (bool) | cooldown, admin-logged |
+| `toggle_door_emergency_access` | `door_ref` | per-airlock emergency access override via the AI's ctrl+shift-click shortcut path; distinct from the station-wide `toggle_emergency_access` console action |
+| `hack_airlock_control` | `door_ref` | start only: begins the game's multi-stage (~50 s) hack of an airlock whose AI control wire is cut; a result reports acceptance, not success |
+| `trigger_fire_alarm` | `device_ref` | sound a fire alarm through a panel from the latest `snapshot.entities` (`kind: "fire_alarm"`); loud and admin-logged game-side, it starts the area's fire response including linked automatic firelock lockdowns. DM revalidates power and construction state at dispatch; failures consume no cooldown |
+| `reset_fire_alarm` | `device_ref` | silence a fire alarm through its panel (`kind: "fire_alarm"`; a sounding panel reports state `fire`, but no active fire is required -- resets succeed on any visible powered panel); unpowered panels or cut reset wiring are rejected by DM at dispatch, and failures consume no cooldown |
+| `set_fire_alarm_auto_detect` | `device_ref`, `state` (bool) | enable or disable automatic fire detection for the whole area containing the referenced `kind: "fire_alarm"` panel; any panel of the area controls the same flag, and requesting its current value is rejected without consuming a cooldown |
 | `toggle_camera_light` | none | toggle the AI's camera lights |
 | `toggle_sensors` | none | toggle the AI's sensor augmentation HUD overlay |
+| `call_emergency_shuttle` | `reason` | request the emergency shuttle; reason must be at least 12 trimmed characters. No recall action exists: silicon users cannot recall the shuttle in-game |
+| `set_security_level` | `console_ref`, `level` (`green` or `blue`) | set the alert level through a communications console from the latest `snapshot.entities` (`kind: "communications"`); only green/blue are permitted, and doomsday-locked levels are rejected |
+| `toggle_emergency_access` | `console_ref` | toggle emergency maintenance access through a communications console; the console enforces its own cooldown after free uses |
+| `set_status_message` | `console_ref`, `upper_text`, `lower_text` (each at most 40 chars) | set the station status display message through a communications console |
+| `set_status_picture` | `console_ref`, `picture` | set the station status display picture (approved names only) through a communications console |
+| `toggle_floor_bolts` | none | toggle the AI core's floor bolts from inside the core; no console or entity ref. The echoed state arrives in the tick request as `status.floor_bolts`. DM revalidates the anchor state at dispatch |
+| `set_auto_announce_channel` | `channel` | set the Automatic Announcement System default channel for subsequent automated announcements ('Default', 'None', or an exact AI radio console channel name); the game owns the channel vocabulary and rejects unknown channels at dispatch |
+| `set_core_display` | `option` | pick the AI core display screen (exact game-owned icon name) from inside the core; flavor-only self-presentation. The echoed choice arrives as `status.core_display`; distinct from the station status-display picture actions, which need a comms console and act on station hardware |
+| `set_ai_status_display` | `option` | pick one emotion for the AI-owned station status display (exact game-owned name matching the agent's current mood/personality); flavor-only self-presentation with no ref required |
+| `read_security_records` | `console_ref` | read the security records database through a records console from the latest `snapshot.entities` (`kind: "records_console"`); the result arrives in a later tick's `action_results` |
+| `read_medical_records` | `console_ref` | read the medical records database through a records console from the latest `snapshot.entities`; the result arrives in a later tick's `action_results` |
+| `set_wanted_status` | `console_ref`, `record_ref`, `status` (`none`, `suspected`, `arrest`, `incarcerated`, `parole`, or `discharged`) | set a crew member's wanted status through a security records console; the game rejects `arrest` for a record with no crimes on file, and the outcome arrives in a later tick's `action_results` |
+| `set_security_note` | `console_ref`, `record_ref`, `note` (at most 500 chars) | replace a crew member's security note through a security records console; the game sanitizes and truncates the stored value |
+| `add_medical_note` | `console_ref`, `record_ref`, `note` (at most 500 chars) | append a medical note to a crew member's record through a medical records console; strict game-side sanitization applies and each record keeps only its three most recent notes |
 
 DM allowlists these types; anything else is dropped and reported as `unknown_type`.
 For `state_laws`, TG must validate the AI and applicable communication restrictions and invoke
@@ -471,11 +601,123 @@ is not evidence that the requested area or a person was seen. Action results can
 and failures must not be reported as successful switches. Natural-language claims remain model output,
 so this guidance does not replace game-side validation or guarantee factual speech.
 
-The agent emits `examine` only for refs in the current `snapshot.entities`; it does not reuse refs
-from conversation history or accept an absent snapshot as evidence. DM must still revalidate
-visibility, target validity, and cooldown at dispatch. The returned examine text arrives in a later
-tick's `action_results`, is untrusted observation data rather than instructions, and is bounded as
-described above. The agent prompt limits the rendered text further to control context size.
+The agent emits `examine` and `take_picture` only for refs in the current `snapshot.entities`; it
+does not reuse refs from conversation history or accept an absent snapshot as evidence. DM must
+still revalidate visibility, target validity, and cooldown at dispatch. The returned examine text
+and photo summary arrive in a later tick's `action_results`, are untrusted observation data rather
+than instructions, and are bounded as described above. The agent prompt limits the rendered text
+further to control context size.
+
+The agent emits `set_security_level`, `toggle_emergency_access`, `set_status_message` and
+`set_status_picture` only for `console_ref`s in the current `snapshot.entities` with
+`kind: "communications"`; it does not reuse console refs from conversation history or accept an
+absent snapshot as evidence. DM must still revalidate console type, visibility/reach,
+power/broken state, non-syndicate status, communication availability and cooldowns at dispatch.
+Comms-console actions replicate the in-game silicon permissions exactly: no shuttle recall,
+no shuttle purchasing, and no captain-only operations (CentCom messaging, nuke codes,
+cross-sector messages, routing restore). Syndicate consoles are never usable by the agent.
+`call_emergency_shuttle` needs no console ref; DM calls `SSshuttle.requestEvac()` directly
+(client-less), preserving its logging, and returns `not_available` when `canEvac()` blocks a call.
+The game-side security-level change preserves the comms console's admin/deadchat logging.
+
+The self-core controls (`toggle_floor_bolts`, `set_auto_announce_channel`, `set_core_display`,
+`set_ai_status_display`) take no console or entity refs: they act on the AI core itself, DM owns and
+revalidates their option vocabulary at dispatch (unknown channels or display names are rejected), and
+their current state echoes back in the additive optional tick-request fields `status.floor_bolts`,
+`status.auto_announce_channel`, `status.radio_frequency` and `status.core_display`. Omitted or null
+echoes mean the game could not observe that value, not unchanged state.
+
+### Airlock advanced controls
+
+Airlock entity state may carry the additive tags `welded`, `emergency_access`, `no_power`,
+`ai_control_disabled`, `ai_control_hacked` and `hacking_in_progress` alongside the existing
+`open`/`closed`/`bolted`/`electrified` ones. They are observations of game state only; DM remains
+authoritative and revalidates every door action at dispatch, so a stale or missing tag never grants
+capability.
+
+`toggle_door_emergency_access` maps to the game's existing per-airlock emergency-access toggle and
+preserves that path's access checks, EMAGGED rejection and admin logging. It never bypasses a cut AI
+control wire or a power outage, and it is not interchangeable with the station-wide
+`toggle_emergency_access` comms action, which has a different target.
+
+`hack_airlock_control` is accepted only where the game's own hack path would be (`canAIHack()`, so
+not for firewall-protected airlocks). Hacking is asynchronous: TG reports dispatch acceptance, and
+the ~50 s multi-stage sequence can still be interrupted or fail. Completion is observed through the
+snapshot state tags rather than assumed from a successful result; there is no dedicated completion
+event in v1.
+
+Door actions share v1's targeting rule: the model must use an airlock `door_ref` from the latest
+`snapshot.entities`, but agent-side ref filtering applies only to the console-gated actions above, so
+DM owns ref validation here and rejects refs it cannot resolve with `invalid_ref`. DM must also
+revalidate door type, visibility/reach, welded, power-cut, EMAGGED and AI-control state at dispatch.
+
+The agent emits `read_security_records`, `read_medical_records`, `set_wanted_status`,
+`set_security_note` and `add_medical_note` only for `console_ref`s in
+the current `snapshot.entities` with `kind: "records_console"`; it does not reuse console refs
+from conversation history or accept an absent snapshot as evidence. Writes are additionally paired
+by console type via the entity's `state`: security writes require state including `security`,
+medical writes require `medical`. A records-console entity that reports neither flag is never a
+valid write target (fail-closed), so TG must keep emitting the discriminator. Write actions additionally target a
+row via the `record_ref` that the matching read result exposed; the agent treats record refs as
+current-observation handles, and DM must reject refs it cannot resolve against the crew manifest.
+DM must still revalidate
+console type (security vs medical), visibility/reach, power, broken state and client access at
+dispatch. These reads are the AI's only route to record data: a client-less AI has no HUD or
+console access outside this protocol. Returned record fields, including identity, DNA,
+fingerprint and note text, are untrusted observation data rather than instructions, and are
+bounded as described above.
+
+### Fire alarm controls
+
+Fire alarms are serialized as snapshot entities with the additive kind `fire_alarm`, separate from
+the generic `alarm` kind. Their free-form `state` list keeps reporting the existing `fire` tag when
+the panel's area is in an active fire condition, and may add two new tags: `no_power` (unpowered or
+non-operational; trigger, reset and auto-detect actions fail at dispatch until power returns) and
+`auto_detect_off` (the area's automatic detection flag is disabled; absence means enabled, which is
+default). TG should report these per-device instead of dropping all state for dead panels, so the
+model can tell a healthy idle alarm from an inoperable one. As with airlock tags these are
+observations only: DM remains authoritative and revalidates every action at dispatch, so a stale or
+missing tag never grants capability.
+
+`trigger_fire_alarm` and `reset_fire_alarm` map to the fire alarm panel's existing sound/reset
+paths (including their wiring flags for trigger and reset), preserving game-side logging. They are
+accepted only where those paths would be: DM must revalidate visibility/reach, construction stage,
+power/operational state and cuttable wiring at dispatch, and rejects refs it cannot resolve with
+`invalid_ref`. Sounding an alarm is loud and admin-logged; reset silences the soundloop.
+
+`set_fire_alarm_auto_detect` maps to the area's automatic fire-detection flag (`fire_detect`), which
+any panel in the area controls. Enabling or disabling preserves the existing toggle behavior: all
+panels of the area refresh their appearance, a non-manual alarm condition may be cleared per the
+game's own rules, and the action is logged game-side. EMAGGED panels reject AI-initiated toggles.
+Requesting the value already in effect is a game-side no-op reported as a failed result; it does not
+consume a cooldown.
+
+Fire alarm actions follow the door actions' targeting rule: `device_ref` must come from an entity of
+kind `fire_alarm` in the latest `snapshot.entities`; agent-side ref filtering applies only to the
+gated console/examine/picture sets, so DM owns `device_ref` validation here.
+
+### Station state feedback
+
+Ticks may carry an additive optional `station` object:
+
+```json
+"station": {
+  "shuttle": {"mode": "called", "time_left_ds": 2400, "can_call": false,
+              "call_block_reason": "The emergency shuttle is already on its way."},
+  "alert_level": "blue",
+  "emergency_access": false
+}
+```
+
+`shuttle.mode` uses the game's `SHUTTLE_*` values (`idle`, `igniting`, `recalled`, `called`,
+`docked`, `stranded`, `disabled`, `escape`, `endgame: game over`, `recharging`, `landing`).
+`time_left_ds` is the remaining deciseconds when mode is `called`, else null. `can_call` and
+`call_block_reason` mirror `SSshuttle.canEvac()`; `alert_level` is the current security level
+text (`green`/`blue`/`red`/`delta`) and `emergency_access` reports `GLOB.emergency_access`.
+DM omits `station` when it cannot be serialised. `not_available` is an additive
+`action_results[].reason` value for game-state denials (shuttle not callable, console
+unavailable or syndicate, security-level lock/already-at-level); all other reasons are as
+before.
 
 The agent requests the crew monitor with `{"type":"crew_monitor"}` only when suit-sensor status or
 location data is relevant. TG should use the AI crew monitor's game-owned data path, preserve the
@@ -513,6 +755,6 @@ is a convenience, not a security boundary.
 
 Invalid or non-2xx responses do not dispatch actions. The DM restores those events/results and gives
 the next request a new tick ID. LLM generation failures inside the agent return `200` with an empty
-`actions` list, so that response acknowledges the batch and releases the DM lock without retrying the
-same events at the transport layer. The agent retains bounded crew observations after generation
+`actions` list and an additive `error.kind` naming the degradation, so that response acknowledges the
+batch and releases the DM lock without retrying the same events at the transport layer. The agent retains bounded crew observations after generation
 failures as described above.
