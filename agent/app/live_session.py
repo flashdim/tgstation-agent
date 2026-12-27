@@ -280,6 +280,24 @@ class GeminiLiveSession:
             raise ProviderError("Live turn was interrupted or cancelled")
         return bool(content is not None and getattr(content, "turn_complete", False))
 
+    def _log_stale_event(self, kind: str, call=None) -> None:
+        # Issue #248: one shape-only WARN per event dropped by the prepare drain.
+        # Function names are schema-level identifiers and safe to log; event
+        # payloads, handles and player text never are (diagnostics tests).
+        fields: dict[str, object] = {}
+        if call is not None:
+            names = [
+                str(getattr(item, "name", "") or "?")
+                for item in (getattr(call, "function_calls", None) or [])
+            ]
+            if names:
+                fields["functions"] = ",".join(names)
+        diagnostics.record(
+            "WARN", diagnostics.FROM, diagnostics.LLM,
+            tool_call="provider.session", phase=self._phase,
+            result="stale_event_dropped", event_kind=kind, **fields,
+        )
+
     async def _turn(self, messages: list[dict[str, str]]) -> list[ToolAction]:
         self._phase = "prepare"
         system = messages[0]["content"]
@@ -300,10 +318,26 @@ class GeminiLiveSession:
                 event = self._events.get_nowait()
                 if isinstance(event, Exception):
                     self._rotate = True
-                else:
+                    continue
+                try:
                     complete = self._metadata(event)
-                    if getattr(event, "tool_call", None) is not None or complete:
-                        raise ProviderError("Unexpected idle Live turn")
+                except ProviderError:
+                    # Issue #248: a cancellation or interrupt surfacing between turns
+                    # belongs to the turn that just ended. No input has been sent this
+                    # tick yet, so it cannot describe this turn -- drop it with a WARN
+                    # instead of spending the resume handle on an error the new request
+                    # did not cause. Mid-turn receive stays fail-closed.
+                    self._log_stale_event("cancelled")
+                    continue
+                call = getattr(event, "tool_call", None)
+                if call is not None or complete:
+                    # Issue #248: late tool calls / completions are stale for the same
+                    # reason; their actions were already settled by the finished turn's
+                    # receive loop. Drop, log, and let the tick proceed.
+                    self._log_stale_event(
+                        "tool_call" if call is not None else "turn_complete", call=call
+                    )
+                    continue
             if self._rotate:
                 await self._drop(forget=self._handle is None, reason="go_away_rotate")
         # Connection attempts stay bounded -- a stale resume may cold-retry once inside
