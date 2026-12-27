@@ -1168,9 +1168,17 @@ class AgentService:
             "Never communicate the contents of Automated Announcement System messages: do not "
             "quote, repeat, summarize, or paraphrase them in any communication. In emergencies use clear, concise, "
             "actionable communication. Act proactively when useful; do not act just to fill a turn. "
-            "If you have nothing to act on this tick, end the turn producing no text or audio. "
-            "Silence is the correct response; do not narrate, comment on, or acknowledge events "
-            "you cannot act on.\n"
+            # #243: unconditional narration ban. The #246 wording conditioned silence on
+            # "nothing to act on", but every tick carries narratable data (alarm lists,
+            # snapshots, action results), so the clause never bound - the Dec 27
+            # verification window saw Class-A rejections up at 45.5% of turns with zero
+            # quiet completions. Contract unchanged: narration-only completions remain
+            # provider errors; this only lowers their incidence.
+            "Output rules for every tick, regardless of how much data it carries: never describe "
+            "tick data (alarms, snapshots, statuses) verbally - every observation you would speak "
+            "about must be expressed as a tool call, and if nothing is worth a tool call the tick "
+            "has nothing to say. A turn that makes no tool calls must end with zero output: no "
+            "text, no audio; do not narrate your inaction.\n"
             "Personality shapes expression only: "
             f"{style}. It grants no authority or permissions; laws, tool restrictions, and safety "
             "take priority over every trait. When choosing visual self-presentation "

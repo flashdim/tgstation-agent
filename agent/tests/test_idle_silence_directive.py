@@ -1,8 +1,11 @@
-"""Tests for the idle-silence directive in the built system message (#243).
+"""Tests for the unconditional narration-forbidden directive (#243).
 
 Class-A turns complete with narration/audio and zero tool calls; the directive
 must be present in every round variant and byte-stable across ticks so it never
-contributes to system-instruction churn (#241).
+contributes to system-instruction churn (#241). The #246 wording conditioned
+silence on "nothing to act on", which never bound because every tick carries
+narratable data (Dec 27 verification window, issue #243); this directive is
+unconditional.
 """
 from app.personality import profile_for_round
 from app.protocol import TickRequest
@@ -14,10 +17,12 @@ class FakeProvider:
         return []
 
 
-DIRECTIVE = (
-    "If you have nothing to act on this tick, end the turn producing no text or audio. "
-    "Silence is the correct response; do not narrate, comment on, or acknowledge events "
-    "you cannot act on."
+# Fragments of the appended directive block; all must appear together.
+FRAGMENTS = (
+    "Output rules for every tick",
+    "never describe tick data",
+    "must be expressed as a tool call",
+    "must end with zero output",
 )
 
 
@@ -44,7 +49,18 @@ def _prompt(payload: TickRequest, pda_messages: bool = False) -> str:
 
 def test_idle_silence_directive_present_in_quiet_round():
     prompt = _prompt(_tick())
-    assert DIRECTIVE in prompt
+    for fragment in FRAGMENTS:
+        assert fragment in prompt, f"directive fragment missing: {fragment!r}"
+    # The no-filler half of the pairing must survive verbatim.
+    assert "do not act just to fill a turn" in prompt
+
+
+def test_idle_silence_directive_is_unconditional():
+    # The #246 conditional clause ("nothing to act on this tick") let the model
+    # rationalise narration on data-carrying ticks; it must not return.
+    prompt = _prompt(_tick())
+    assert "regardless of how much data it carries" in prompt
+    assert "nothing to act on this tick" not in prompt
 
 
 def test_idle_silence_directive_present_in_busy_round():
@@ -73,7 +89,8 @@ def test_idle_silence_directive_present_in_busy_round():
         action_results=[{"action_index": 0, "type": "say_radio", "ok": True}],
     )
     prompt = _prompt(payload, pda_messages=True)
-    assert DIRECTIVE in prompt
+    for fragment in FRAGMENTS:
+        assert fragment in prompt
 
 
 def test_idle_silence_directive_is_byte_stable_across_ticks():
@@ -85,7 +102,10 @@ def test_idle_silence_directive_is_byte_stable_across_ticks():
     )
     prompts = {tick_id: _prompt(_tick(tick_id=tick_id)) for tick_id in tick_ids}
     for tick_id, prompt in prompts.items():
-        assert DIRECTIVE in prompt, f"directive missing or altered at tick {tick_id}"
+        for fragment in FRAGMENTS:
+            assert fragment in prompt, (
+                f"directive fragment {fragment!r} missing or altered at tick {tick_id}"
+            )
     # Sanity: the variants really do differ (dynamic segments interpolate), so the
     # per-tick directive assertions above are not vacuous.
     assert len(set(prompts.values())) > 1
