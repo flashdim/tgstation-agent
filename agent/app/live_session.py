@@ -301,9 +301,12 @@ class GeminiLiveSession:
     async def _turn(self, messages: list[dict[str, str]]) -> list[ToolAction]:
         self._phase = "prepare"
         system = messages[0]["content"]
-        if self._system != system:
+        # Issue #241: a fresh session has no prior instruction to churn; the
+        # guard keeps the first turn from logging a bogus system_changed
+        # teardown that would inflate cold-start attribution.
+        if self._system is not None and self._system != system:
             await self._drop(reason="system_changed")
-            self._system = system
+        self._system = system
         input_size = len(json.dumps(messages[-1]["content"], ensure_ascii=True)) + 128
         if (
             self._retained + self.owner.budget.estimate(self._request(messages), 2)

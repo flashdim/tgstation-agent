@@ -40,10 +40,10 @@ def _tick(**overrides) -> TickRequest:
     return TickRequest.model_validate(base)
 
 
-def _prompt(payload: TickRequest, pda_messages: bool = False) -> str:
+def _prompt(payload: TickRequest) -> str:
     service = AgentService(FakeProvider())
     return service._system_message(
-        payload, profile_for_round(b"seed", payload.round_id), pda_messages
+        payload, profile_for_round(b"seed", payload.round_id)
     )
 
 
@@ -88,7 +88,7 @@ def test_idle_silence_directive_present_in_busy_round():
         },
         action_results=[{"action_index": 0, "type": "say_radio", "ok": True}],
     )
-    prompt = _prompt(payload, pda_messages=True)
+    prompt = _prompt(payload)
     for fragment in FRAGMENTS:
         assert fragment in prompt
 
@@ -106,6 +106,7 @@ def test_idle_silence_directive_is_byte_stable_across_ticks():
             assert fragment in prompt, (
                 f"directive fragment {fragment!r} missing or altered at tick {tick_id}"
             )
-    # Sanity: the variants really do differ (dynamic segments interpolate), so the
-    # per-tick directive assertions above are not vacuous.
-    assert len(set(prompts.values())) > 1
+    # Issue #241: with the per-tick facts hoisted to the user message, the
+    # system instruction is now byte-identical across every tick variant --
+    # a stronger stability guarantee than directive-only checks.
+    assert len(set(prompts.values())) == 1
