@@ -657,6 +657,59 @@ def test_malformed_cancelled_interrupted_and_duplicate_calls_fail_closed(install
         assert sdk.sessions[0].acks == []
 
 
+def test_stale_idle_events_are_dropped_with_a_warn_instead_of_failing_the_tick(
+    install_sdk, capsys
+):
+    # Issue #248: late events from a finished turn (completion, tool calls,
+    # cancellation) sit in the queue until the next tick's prepare drain. No input
+    # has been sent yet, so they cannot describe the new turn -- dropping them must
+    # not fail the tick or spend the resume handle. Mid-turn receive stays
+    # fail-closed (see test_malformed_cancelled_interrupted_and_duplicate_calls_*).
+    sdk = install_sdk({"turns": [
+        {"events": [complete()]},
+        {},
+    ]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        assert await session.generate(messages("first")) == []
+        await session._events.put(complete())
+        await session._events.put(tools(call()))
+        await session._events.put(event(tool_call_cancellation=NS(ids=["call-1"])))
+        assert await session.generate(messages("next")) == []
+        assert sdk.connections == 1 and len(sdk.sessions) == 1
+        await session.aclose()
+
+    asyncio.run(run())
+    output = capsys.readouterr().out
+    assert output.count('result="stale_event_dropped"') == 3
+    for kind in ("turn_complete", "tool_call", "cancelled"):
+        assert f'event_kind="{kind}"' in output
+    # Function names are schema-level identifiers -- safe (and useful) to log.
+    assert 'functions="state_laws"' in output
+
+
+def test_stale_events_do_not_preempt_a_queued_go_away_rotation(install_sdk):
+    # Issue #248: discarding stale events must not swallow a go-away queued behind
+    # them -- rotation and resume-on-reconnect still happen.
+    sdk = install_sdk(
+        {"turns": [{"events": [resume(), complete()]}]},
+        {"turns": [{}]},
+    )
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        await session.generate(messages("first"))
+        assert session._handle == "private-handle"
+        await session._events.put(complete())
+        await session._events.put(event(go_away=NS()))
+        assert await session.generate(messages("next")) == []
+        await session.aclose()
+
+    asyncio.run(run())
+    assert sdk.connections == 2
+
+
 def test_partial_response_times_out_without_proposals(install_sdk):
     sdk = install_sdk({"turns": [{"events": [tools(call()), resume()]}]})
 
