@@ -51,6 +51,8 @@ class GeminiLiveSession:
         self._model = owner.model
         self._phase = "idle"
         self.connection_count = 0
+        self._resume_seen = 0
+        self._resume_stored = 0
         self._used_ids: set[str] = set()
 
     def _config(self, system: str, *, resume: bool = True) -> dict:
@@ -101,7 +103,15 @@ class GeminiLiveSession:
             <= self.owner.budget.context_tokens
         )
 
-    async def _drop(self, *, forget: bool = True) -> None:
+    async def _drop(self, *, forget: bool = True, reason: str = "unspecified") -> None:
+        # Issue #236: every teardown names its trigger and whether it destroyed a
+        # stored resumption handle, so one production window can tell a provider
+        # that never issues handles from a client that wipes them on failure.
+        diagnostics.record(
+            "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+            tool_call="provider.session", phase="teardown", result="dropped",
+            reason=reason, forget=forget, had_handle=self._handle is not None,
+        )
         if forget:
             self._handle = None
             self._retained = 0
@@ -120,6 +130,16 @@ class GeminiLiveSession:
                     await stack.aclose()
         self._events = asyncio.Queue(maxsize=64)
         self._rotate = False
+
+    def _invalidate_handle(self, when: str) -> None:
+        """Forget a stored checkpoint deliberately; record it for issue #236."""
+        if self._handle is not None:
+            diagnostics.record(
+                "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+                tool_call="provider.session", phase="resume", result="invalidated",
+                when=when,
+            )
+            self._handle = None
 
     async def _read(self) -> None:
         diagnostics.context.set(None)
@@ -159,6 +179,7 @@ class GeminiLiveSession:
             "DEBUG", diagnostics.TO, diagnostics.LLM,
             tool_call="provider.session", phase="connect",
             result="resumed" if self._handle else "cold_start",
+            resume_seen=self._resume_seen, resume_stored=self._resume_stored,
         )
         self._reader = asyncio.create_task(self._read())
 
@@ -172,7 +193,7 @@ class GeminiLiveSession:
                 or self._model == self.owner.fallback_model
             ):
                 raise
-            await self._drop()
+            await self._drop(reason="connect_429_fallback")
             self._model = self.owner.fallback_model
             diagnostics.record(
                 "WARN", diagnostics.TO, diagnostics.LLM,
@@ -186,9 +207,24 @@ class GeminiLiveSession:
         update = getattr(event, "session_resumption_update", None)
         if update is not None:
             handle = getattr(update, "new_handle", None)
+            resumable = getattr(update, "resumable", False) is True
             self._handle = (
-                handle if getattr(update, "resumable", False) is True
+                handle if resumable
                 and isinstance(handle, str) and 0 < len(handle) <= 8192 else None
+            )
+            self._resume_seen += 1
+            self._resume_stored += 1 if self._handle is not None else 0
+            # Issue #236: record every checkpoint decision the provider makes --
+            # its shape only, never the handle itself.
+            diagnostics.record(
+                "DEBUG", diagnostics.FROM, diagnostics.LLM,
+                tool_call="provider.session", phase="resume",
+                result=(
+                    "stored" if self._handle is not None else
+                    "ignored_not_resumable" if not resumable else
+                    "ignored_invalid_handle"
+                ),
+                **({"handle_len": len(handle)} if isinstance(handle, str) else {}),
             )
         usage = getattr(event, "usage_metadata", None)
         if usage is not None:
@@ -213,7 +249,7 @@ class GeminiLiveSession:
         self._phase = "prepare"
         system = messages[0]["content"]
         if self._system != system:
-            await self._drop()
+            await self._drop(reason="system_changed")
             self._system = system
         input_size = len(json.dumps(messages[-1]["content"], ensure_ascii=True)) + 128
         if (
@@ -222,7 +258,7 @@ class GeminiLiveSession:
         ) or len(self._used_ids) + MAX_ACTIONS > 1024:
             # Reported prompt usage can prove compression savings; without it,
             # conservatively count bytes until the context safety cap, not trigger.
-            await self._drop()
+            await self._drop(reason="context_budget")
         if self._connection is not None:
             await asyncio.sleep(0)
             while not self._events.empty():
@@ -234,7 +270,7 @@ class GeminiLiveSession:
                     if getattr(event, "tool_call", None) is not None or complete:
                         raise ProviderError("Unexpected idle Live turn")
             if self._rotate:
-                await self._drop(forget=self._handle is None)
+                await self._drop(forget=self._handle is None, reason="go_away_rotate")
         # At most one connection attempt, before any input has been sent.
         if not self.request_fits(messages):
             raise ContextBudgetError("current Live request exceeds context budget")
@@ -244,7 +280,7 @@ class GeminiLiveSession:
         self.last_usage = {}
         self._phase = "send_input"
         # A previous completed turn's checkpoint cannot prove this turn was consumed.
-        self._handle = None
+        self._invalidate_handle("pre_send")
         await self._connection.send_realtime_input(text=messages[-1]["content"])
         actions: list[ToolAction] = []
         native_output = False
@@ -275,7 +311,7 @@ class GeminiLiveSession:
                     raise ProviderError("Live API returned invalid or duplicate call IDs")
                 seen.update(ids)
                 self._phase = "tool_ack"
-                self._handle = None
+                self._invalidate_handle("tool_ack")
                 responses = [
                     {"id": call.id, "name": call.name,
                      "response": {"status": "proposed, not executed"}}
@@ -328,7 +364,7 @@ class GeminiLiveSession:
                         elapsed_ms=round((time.monotonic() - started) * 1000, 2),
                         **_provider_error_fields(exc),
                     )
-                    await self._drop()
+                    await self._drop(reason=f"turn_error_{self._phase}")
                     if not result.done():
                         result.set_exception(ProviderError("Live session request failed"))
                 else:
@@ -340,7 +376,7 @@ class GeminiLiveSession:
         finally:
             if self._active_result is not None and not self._active_result.done():
                 self._active_result.set_exception(ProviderError("Live session closed"))
-            await self._drop()
+            await self._drop(reason="worker_exit")
 
     async def generate(self, messages: list[dict[str, str]]) -> list[ToolAction]:
         async with self._lock:
@@ -392,7 +428,7 @@ class GeminiLiveSession:
                 result.set_exception(ProviderError("Live session closed"))
         if worker is not None:
             await asyncio.gather(worker, return_exceptions=True)
-        self._handle = None
+        self._invalidate_handle("stopped")
         self._retained = 0
 
     async def aclose(self) -> None:

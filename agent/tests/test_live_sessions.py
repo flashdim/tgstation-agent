@@ -784,6 +784,109 @@ def test_session_diagnostics_never_log_events_handles_or_player_text(install_sdk
         assert private not in output
 
 
+def test_resumption_update_diagnostics_record_the_decision_not_the_handle(
+    install_sdk, capsys, monkeypatch
+):
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    install_sdk({"turns": [{"events": [
+        resume("secret-private-handle"),
+        complete(usage_metadata=NS(prompt_token_count=11, total_token_count=12)),
+    ]}]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="secret-test-key").create_session()
+        await session.generate(messages("private-player-text", "private-laws"))
+        assert session._handle == "secret-private-handle"
+        await session.aclose()
+
+    asyncio.run(run())
+    output = capsys.readouterr().out
+    # Issue #236: the provider's checkpoint decision is visible; the handle is not.
+    assert 'phase="resume" result="stored"' in output
+    assert "handle_len=21" in output  # len("secret-private-handle")
+    for private in ("secret-private-handle", "private-player-text"):
+        assert private not in output
+
+
+@pytest.mark.parametrize(("handle", "resumable", "result"), [
+    ("rejected-handle", False, "ignored_not_resumable"),
+    ("x" * 8193, True, "ignored_invalid_handle"),
+])
+def test_rejected_resumption_updates_are_logged_and_counted_on_the_next_connect(
+    install_sdk, capsys, monkeypatch, handle, resumable, result
+):
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    install_sdk(
+        {"turns": [{"events": [
+            resume(handle, resumable=resumable), event(go_away=NS()), complete(),
+        ]}]},
+        {"turns": [{}]},
+    )
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        await session.generate(messages())
+        assert session._handle is None
+        await session.generate(messages("next"))
+        await session.aclose()
+
+    asyncio.run(run())
+    output = capsys.readouterr().out
+    assert f'phase="resume" result="{result}"' in output
+    assert f"handle_len={len(handle)}" in output
+    assert handle not in output
+    connect_lines = [line for line in output.splitlines() if 'phase="connect"' in line]
+    assert len(connect_lines) == 2
+    # The go-away rotation reconnects cold even though the provider issued an
+    # update; the per-connect counters make that visible at a glance.
+    assert 'result="cold_start" resume_seen=1 resume_stored=0' in connect_lines[1]
+
+
+def test_failed_turn_drop_names_its_trigger_and_handle_state(install_sdk, capsys, monkeypatch):
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    install_sdk({"turns": [{"events": [resume(), RuntimeError("disconnect after send")]}]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        with pytest.raises(ProviderError, match="Live session request failed"):
+            await session.generate(messages())
+        await session.aclose()
+
+    asyncio.run(run())
+    output = capsys.readouterr().out
+    # The suspected issue #236 pattern: a stored handle destroyed by the generic
+    # turn-error path, visible only through these diagnostics.
+    assert (
+        'phase="teardown" result="dropped" reason="turn_error_receive" '
+        "forget=true had_handle=true"
+    ) in output
+    assert "private-handle" not in output
+
+
+def test_stored_handle_invalidation_is_logged_when_the_next_turn_starts(
+    install_sdk, capsys, monkeypatch
+):
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    sdk = install_sdk({"turns": [
+        {"events": [resume(), complete()]},
+        {"events": [complete()]},
+    ]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        await session.generate(messages())
+        assert session._handle == "private-handle"
+        await session.generate(messages("next"))
+        await session.aclose()
+
+    asyncio.run(run())
+    output = capsys.readouterr().out
+    assert 'phase="resume" result="stored"' in output
+    assert 'result="invalidated" when="pre_send"' in output
+    assert sdk.connections == 1
+    assert "private-handle" not in output
+
+
 def test_long_conversation_uses_reported_compressed_usage_without_rotation(install_sdk):
     sdk = install_sdk({"turns": [
         {"events": [complete(usage_metadata=NS(
