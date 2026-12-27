@@ -264,8 +264,13 @@ examples, and fields vary by event. A completed tick with no proposed actions ca
 success; an empty action list alone does not distinguish that from a timeout or other failure.
 Standalone Gemini Live calls emit `provider.phase` summary records for setup, history/input sends and
 receive. Persistent round sessions emit metadata-only lifecycle/turn records; they never log raw SDK
-events or resumption handles. Usage values, where supplied, describe actual provider counts rather
-than local budget estimates.
+events or resumption handles. At `DEBUG` level those records also expose the resumption handle
+lifecycle: every checkpoint decision the provider issues (`phase="resume"`: stored, not resumable or
+invalid, with the handle length only), deliberate invalidations, each connection teardown with its
+trigger and whether it destroyed a stored handle (`phase="teardown"`), and per-session counters of
+updates seen and stored on every connect line. This distinguishes a provider that never issues
+resumable handles from one whose handles are dropped locally. Usage values, where supplied, describe
+actual provider counts rather than local budget estimates.
 
 Detailed mode may include request, prompt, response, and provider diagnostic data. Sanitization and
 redaction are defense-in-depth and cannot guarantee that sensitive player content will be removed.
