@@ -1,5 +1,43 @@
 {
   "$defs": {
+    "AddMedicalNote": {
+      "additionalProperties": false,
+      "properties": {
+        "console_ref": {
+          "description": "Ref of a medical records console from the latest snapshot.entities (kind 'records_console', state includes 'medical')",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Console Ref",
+          "type": "string"
+        },
+        "note": {
+          "description": "New medical note content, at most 500 characters. The game applies strict name-style sanitization and rejects unusable text; each record keeps only its three most recent notes",
+          "maxLength": 500,
+          "title": "Note",
+          "type": "string"
+        },
+        "record_ref": {
+          "description": "The 'record_ref' of a crew member from a recent successful read_medical_records result; refs from older reads may no longer resolve and are rejected game-side",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Record Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "add_medical_note",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "console_ref",
+        "record_ref",
+        "note"
+      ],
+      "title": "AddMedicalNote",
+      "type": "object"
+    },
     "AiAnnouncement": {
       "additionalProperties": false,
       "properties": {
@@ -34,6 +72,28 @@
         "type"
       ],
       "title": "AlertList",
+      "type": "object"
+    },
+    "CallEmergencyShuttle": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "description": "Nature of the emergency; at least 12 trimmed characters are required by the game, regardless of alert level",
+          "maxLength": 500,
+          "title": "Reason",
+          "type": "string"
+        },
+        "type": {
+          "const": "call_emergency_shuttle",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reason"
+      ],
+      "title": "CallEmergencyShuttle",
       "type": "object"
     },
     "CrewManifest": {
@@ -89,6 +149,29 @@
       "title": "Examine",
       "type": "object"
     },
+    "HackAirlockControl": {
+      "additionalProperties": false,
+      "properties": {
+        "door_ref": {
+          "description": "Airlock ref from the latest snapshot.entities with kind 'airlock' whose state includes 'ai_control_disabled'; only doors that permit hacking accept this",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Door Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "hack_airlock_control",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "door_ref"
+      ],
+      "title": "HackAirlockControl",
+      "type": "object"
+    },
     "JumpToCamera": {
       "additionalProperties": false,
       "properties": {
@@ -120,6 +203,21 @@
           "title": "Message",
           "type": "string"
         },
+        "photo_ref": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Ref from the latest photos list; the game validates it and rejects unknown refs. Never guess or reuse stale photo refs.",
+          "title": "Photo Ref"
+        },
         "target_ref": {
           "maxLength": 64,
           "minLength": 1,
@@ -138,6 +236,75 @@
         "message"
       ],
       "title": "PdaMessage",
+      "type": "object"
+    },
+    "ReadMedicalRecords": {
+      "additionalProperties": false,
+      "properties": {
+        "console_ref": {
+          "description": "Medical records console ref from the latest snapshot.entities with kind 'records_console'",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Console Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "read_medical_records",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "console_ref"
+      ],
+      "title": "ReadMedicalRecords",
+      "type": "object"
+    },
+    "ReadSecurityRecords": {
+      "additionalProperties": false,
+      "properties": {
+        "console_ref": {
+          "description": "Security records console ref from the latest snapshot.entities with kind 'records_console'",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Console Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "read_security_records",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "console_ref"
+      ],
+      "title": "ReadSecurityRecords",
+      "type": "object"
+    },
+    "ResetFireAlarm": {
+      "additionalProperties": false,
+      "properties": {
+        "device_ref": {
+          "description": "Fire alarm ref from the latest snapshot.entities with kind 'fire_alarm' whose state includes 'fire'",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Device Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "reset_fire_alarm",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "device_ref"
+      ],
+      "title": "ResetFireAlarm",
       "type": "object"
     },
     "SayRadio": {
@@ -164,6 +331,75 @@
         "message"
       ],
       "title": "SayRadio",
+      "type": "object"
+    },
+    "SetAiStatusDisplay": {
+      "additionalProperties": false,
+      "properties": {
+        "option": {
+          "description": "Exact name of a game-owned station status display emotion, one of: Awesome, Blank, Blue Glow, Confused, Dead, Dorfy, Download, Facepalm, Friend Computer, Happy, Neutral, Problems?, Red Glow, Sad, Thinking, Unsure, Very Happy. Pick the single option matching your current mood and personality",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Option",
+          "type": "string"
+        },
+        "type": {
+          "const": "set_ai_status_display",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "option"
+      ],
+      "title": "SetAiStatusDisplay",
+      "type": "object"
+    },
+    "SetAutoAnnounceChannel": {
+      "additionalProperties": false,
+      "properties": {
+        "channel": {
+          "description": "Exact game radio channel for automated announcements: 'Default', 'None', or a department/channel name from the AI radio console",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Channel",
+          "type": "string"
+        },
+        "type": {
+          "const": "set_auto_announce_channel",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "channel"
+      ],
+      "title": "SetAutoAnnounceChannel",
+      "type": "object"
+    },
+    "SetCoreDisplay": {
+      "additionalProperties": false,
+      "properties": {
+        "option": {
+          "description": "Exact name of a game-owned AI core display screen, one of: :thinking:, Alien, Angel, Banned, Bliss, Blue, Clown, Database, Dorf, Firewall, Fuzzy, Gentoo, Glitchman, Gondola, Goon, Hades, HAL 9000, Heartline, Helios, House, Inverted, Matrix, Monochrome, Murica, Nanotrasen, Not Malf, Portrait, President, Rainbow, Random, Red October, Red, Static, Syndicat Meow, Text, Too Deep, Triumvirate-M, Triumvirate, Weird. Pick one fitting your current personality profile; flavor only",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Option",
+          "type": "string"
+        },
+        "type": {
+          "const": "set_core_display",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "option"
+      ],
+      "title": "SetCoreDisplay",
       "type": "object"
     },
     "SetDoorElectrified": {
@@ -193,6 +429,215 @@
       "title": "SetDoorElectrified",
       "type": "object"
     },
+    "SetFireAlarmAutoDetect": {
+      "additionalProperties": false,
+      "properties": {
+        "device_ref": {
+          "description": "Fire alarm ref from the latest snapshot.entities with kind 'fire_alarm'; any panel controls detection for its whole area",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Device Ref",
+          "type": "string"
+        },
+        "state": {
+          "description": "true enables automatic fire detection for the device's entire area, false disables it",
+          "title": "State",
+          "type": "boolean"
+        },
+        "type": {
+          "const": "set_fire_alarm_auto_detect",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "device_ref",
+        "state"
+      ],
+      "title": "SetFireAlarmAutoDetect",
+      "type": "object"
+    },
+    "SetSecurityLevel": {
+      "additionalProperties": false,
+      "properties": {
+        "console_ref": {
+          "description": "Communications console ref from the latest snapshot.entities with kind 'communications'",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Console Ref",
+          "type": "string"
+        },
+        "level": {
+          "description": "Only green and blue are permitted for silicon users; the game rejects red/delta and doomsday-locked levels",
+          "enum": [
+            "green",
+            "blue"
+          ],
+          "title": "Level",
+          "type": "string"
+        },
+        "type": {
+          "const": "set_security_level",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "console_ref",
+        "level"
+      ],
+      "title": "SetSecurityLevel",
+      "type": "object"
+    },
+    "SetSecurityNote": {
+      "additionalProperties": false,
+      "properties": {
+        "console_ref": {
+          "description": "Ref of a security records console from the latest snapshot.entities (kind 'records_console', state includes 'security')",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Console Ref",
+          "type": "string"
+        },
+        "note": {
+          "description": "Replacement security note text, at most 500 characters. The game sanitizes and truncates the stored value; an empty or unusable note clears the record's existing security note",
+          "maxLength": 500,
+          "title": "Note",
+          "type": "string"
+        },
+        "record_ref": {
+          "description": "The 'record_ref' of a crew member from a recent successful read_security_records result; refs from older reads may no longer resolve and are rejected game-side",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Record Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "set_security_note",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "console_ref",
+        "record_ref",
+        "note"
+      ],
+      "title": "SetSecurityNote",
+      "type": "object"
+    },
+    "SetStatusMessage": {
+      "additionalProperties": false,
+      "properties": {
+        "console_ref": {
+          "description": "Communications console ref from the latest snapshot.entities with kind 'communications'",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Console Ref",
+          "type": "string"
+        },
+        "lower_text": {
+          "maxLength": 40,
+          "title": "Lower Text",
+          "type": "string"
+        },
+        "type": {
+          "const": "set_status_message",
+          "title": "Type",
+          "type": "string"
+        },
+        "upper_text": {
+          "maxLength": 40,
+          "title": "Upper Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "console_ref",
+        "upper_text",
+        "lower_text"
+      ],
+      "title": "SetStatusMessage",
+      "type": "object"
+    },
+    "SetStatusPicture": {
+      "additionalProperties": false,
+      "properties": {
+        "console_ref": {
+          "description": "Communications console ref from the latest snapshot.entities with kind 'communications'",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Console Ref",
+          "type": "string"
+        },
+        "picture": {
+          "description": "Status display picture name approved by the game (for example 'blank', 'shuttle', 'biohazard', 'currentalert'); unknown names are rejected",
+          "title": "Picture",
+          "type": "string"
+        },
+        "type": {
+          "const": "set_status_picture",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "console_ref",
+        "picture"
+      ],
+      "title": "SetStatusPicture",
+      "type": "object"
+    },
+    "SetWantedStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "console_ref": {
+          "description": "Ref of a security records console from the latest snapshot.entities (kind 'records_console', state includes 'security')",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Console Ref",
+          "type": "string"
+        },
+        "record_ref": {
+          "description": "The 'record_ref' of a crew member from a recent successful read_security_records result; refs from older reads may no longer resolve and are rejected game-side",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Record Ref",
+          "type": "string"
+        },
+        "status": {
+          "description": "New wanted status for the record. The game rejects 'arrest' unless the record has at least one crime on file",
+          "enum": [
+            "none",
+            "suspected",
+            "arrest",
+            "incarcerated",
+            "parole",
+            "discharged"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "type": {
+          "const": "set_wanted_status",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "console_ref",
+        "record_ref",
+        "status"
+      ],
+      "title": "SetWantedStatus",
+      "type": "object"
+    },
     "StateLaws": {
       "additionalProperties": false,
       "properties": {
@@ -206,6 +651,50 @@
         "type"
       ],
       "title": "StateLaws",
+      "type": "object"
+    },
+    "TakePicture": {
+      "additionalProperties": false,
+      "properties": {
+        "target_ref": {
+          "description": "Entity ref from the latest snapshot.entities",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Target Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "take_picture",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "target_ref"
+      ],
+      "title": "TakePicture",
+      "type": "object"
+    },
+    "TickError": {
+      "additionalProperties": false,
+      "description": "Why an accepted tick produced no generated actions (#223).\n\nPresent only on degraded generations; its absence (or a successful\nresponse) means the agent simply had nothing to say. Observability only:\nDM dispatch and retry behavior must not depend on it.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "context_budget_exceeded",
+            "generation_deadline",
+            "provider_timeout",
+            "provider_error"
+          ],
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "TickError",
       "type": "object"
     },
     "ToggleCameraLight": {
@@ -245,6 +734,29 @@
       "title": "ToggleDoorBolt",
       "type": "object"
     },
+    "ToggleDoorEmergencyAccess": {
+      "additionalProperties": false,
+      "properties": {
+        "door_ref": {
+          "description": "Airlock ref from the latest snapshot.entities with kind 'airlock'. This is the per-door emergency access override, not the station-wide toggle_emergency_access console action",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Door Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "toggle_door_emergency_access",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "door_ref"
+      ],
+      "title": "ToggleDoorEmergencyAccess",
+      "type": "object"
+    },
     "ToggleDoorOpen": {
       "additionalProperties": false,
       "properties": {
@@ -265,6 +777,44 @@
         "door_ref"
       ],
       "title": "ToggleDoorOpen",
+      "type": "object"
+    },
+    "ToggleEmergencyAccess": {
+      "additionalProperties": false,
+      "properties": {
+        "console_ref": {
+          "description": "Communications console ref from the latest snapshot.entities with kind 'communications'",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Console Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "toggle_emergency_access",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "console_ref"
+      ],
+      "title": "ToggleEmergencyAccess",
+      "type": "object"
+    },
+    "ToggleFloorBolts": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "toggle_floor_bolts",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ToggleFloorBolts",
       "type": "object"
     },
     "ToggleSensors": {
@@ -304,6 +854,29 @@
       ],
       "title": "TrackMob",
       "type": "object"
+    },
+    "TriggerFireAlarm": {
+      "additionalProperties": false,
+      "properties": {
+        "device_ref": {
+          "description": "Fire alarm ref from the latest snapshot.entities with kind 'fire_alarm'",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Device Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "trigger_fire_alarm",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "device_ref"
+      ],
+      "title": "TriggerFireAlarm",
+      "type": "object"
     }
   },
   "additionalProperties": false,
@@ -312,21 +885,41 @@
       "items": {
         "discriminator": {
           "mapping": {
+            "add_medical_note": "#/$defs/AddMedicalNote",
             "ai_announcement": "#/$defs/AiAnnouncement",
             "alert_list": "#/$defs/AlertList",
+            "call_emergency_shuttle": "#/$defs/CallEmergencyShuttle",
             "crew_manifest": "#/$defs/CrewManifest",
             "crew_monitor": "#/$defs/CrewMonitor",
             "examine": "#/$defs/Examine",
+            "hack_airlock_control": "#/$defs/HackAirlockControl",
             "jump_to_camera": "#/$defs/JumpToCamera",
             "pda_message": "#/$defs/PdaMessage",
+            "read_medical_records": "#/$defs/ReadMedicalRecords",
+            "read_security_records": "#/$defs/ReadSecurityRecords",
+            "reset_fire_alarm": "#/$defs/ResetFireAlarm",
             "say_radio": "#/$defs/SayRadio",
+            "set_ai_status_display": "#/$defs/SetAiStatusDisplay",
+            "set_auto_announce_channel": "#/$defs/SetAutoAnnounceChannel",
+            "set_core_display": "#/$defs/SetCoreDisplay",
             "set_door_electrified": "#/$defs/SetDoorElectrified",
+            "set_fire_alarm_auto_detect": "#/$defs/SetFireAlarmAutoDetect",
+            "set_security_level": "#/$defs/SetSecurityLevel",
+            "set_security_note": "#/$defs/SetSecurityNote",
+            "set_status_message": "#/$defs/SetStatusMessage",
+            "set_status_picture": "#/$defs/SetStatusPicture",
+            "set_wanted_status": "#/$defs/SetWantedStatus",
             "state_laws": "#/$defs/StateLaws",
+            "take_picture": "#/$defs/TakePicture",
             "toggle_camera_light": "#/$defs/ToggleCameraLight",
             "toggle_door_bolt": "#/$defs/ToggleDoorBolt",
+            "toggle_door_emergency_access": "#/$defs/ToggleDoorEmergencyAccess",
             "toggle_door_open": "#/$defs/ToggleDoorOpen",
+            "toggle_emergency_access": "#/$defs/ToggleEmergencyAccess",
+            "toggle_floor_bolts": "#/$defs/ToggleFloorBolts",
             "toggle_sensors": "#/$defs/ToggleSensors",
-            "track_mob": "#/$defs/TrackMob"
+            "track_mob": "#/$defs/TrackMob",
+            "trigger_fire_alarm": "#/$defs/TriggerFireAlarm"
           },
           "propertyName": "type"
         },
@@ -362,6 +955,9 @@
             "$ref": "#/$defs/Examine"
           },
           {
+            "$ref": "#/$defs/TakePicture"
+          },
+          {
             "$ref": "#/$defs/ToggleDoorOpen"
           },
           {
@@ -371,16 +967,84 @@
             "$ref": "#/$defs/SetDoorElectrified"
           },
           {
+            "$ref": "#/$defs/ToggleDoorEmergencyAccess"
+          },
+          {
+            "$ref": "#/$defs/HackAirlockControl"
+          },
+          {
+            "$ref": "#/$defs/TriggerFireAlarm"
+          },
+          {
+            "$ref": "#/$defs/ResetFireAlarm"
+          },
+          {
+            "$ref": "#/$defs/SetFireAlarmAutoDetect"
+          },
+          {
             "$ref": "#/$defs/ToggleCameraLight"
           },
           {
             "$ref": "#/$defs/ToggleSensors"
+          },
+          {
+            "$ref": "#/$defs/CallEmergencyShuttle"
+          },
+          {
+            "$ref": "#/$defs/SetSecurityLevel"
+          },
+          {
+            "$ref": "#/$defs/ToggleEmergencyAccess"
+          },
+          {
+            "$ref": "#/$defs/SetStatusMessage"
+          },
+          {
+            "$ref": "#/$defs/SetStatusPicture"
+          },
+          {
+            "$ref": "#/$defs/ReadSecurityRecords"
+          },
+          {
+            "$ref": "#/$defs/ReadMedicalRecords"
+          },
+          {
+            "$ref": "#/$defs/SetWantedStatus"
+          },
+          {
+            "$ref": "#/$defs/SetSecurityNote"
+          },
+          {
+            "$ref": "#/$defs/AddMedicalNote"
+          },
+          {
+            "$ref": "#/$defs/ToggleFloorBolts"
+          },
+          {
+            "$ref": "#/$defs/SetAutoAnnounceChannel"
+          },
+          {
+            "$ref": "#/$defs/SetCoreDisplay"
+          },
+          {
+            "$ref": "#/$defs/SetAiStatusDisplay"
           }
         ]
       },
       "maxItems": 3,
       "title": "Actions",
       "type": "array"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TickError"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "tick_id": {
       "title": "Tick Id",

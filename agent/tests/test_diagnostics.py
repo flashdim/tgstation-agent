@@ -94,6 +94,9 @@ def test_correlated_tick_and_reset_records_are_redacted(monkeypatch, capsys, bas
     monkeypatch.setenv("AGENT_TOKEN", TOKEN)
     monkeypatch.setenv("LLM_API_KEY", KEY)
     monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    # Keep the full dispatch payload on one raw line so its messages/tools can be
+    # inspected below; truncation behaviour is covered by a dedicated test.
+    monkeypatch.setattr("app.diagnostics.MAX_LINE_CHARS", 1_000_000)
     provider = OpenAICompatibleProvider(base_url=base_url, model="primary", api_key=KEY)
     provider.client.chat.completions.create = AsyncMock(return_value=completion())
     monkeypatch.setattr("app.main.create_service", lambda: AgentService(provider))
@@ -298,6 +301,48 @@ def test_boot_message_reports_model_fallback_and_endpoint(monkeypatch, capsys):
     assert 'fallback_model="fallback-model"' in details
     assert 'endpoint="https://models.example/v1"' in details
     assert 'log_level="INFO"' in details
+
+
+def _boot_service(monkeypatch, log_level="INFO"):
+    """Create the cached service with a fixed provider environment at one log level."""
+    from app import main
+
+    main.create_service.cache_clear()
+    monkeypatch.setenv("LOG_LEVEL", log_level)
+    monkeypatch.setenv("LLM_MODEL", "primary-model")
+    monkeypatch.setenv("LLM_FALLBACK_MODEL", "fallback-model")
+    monkeypatch.setenv("LLM_BASE_URL", "https://models.example/v1")
+    monkeypatch.setenv("LLM_API_KEY", "")
+    try:
+        main.create_service()
+    finally:
+        main.create_service.cache_clear()
+
+
+def test_boot_message_lists_all_tool_names(monkeypatch, capsys):
+    from app.provider import tool_names, tool_schema_bytes
+
+    _boot_service(monkeypatch)
+    lines = parse(capsys.readouterr().out)
+    tools_lines = [item for item in lines if "agent.tools" in item["details"]]
+    assert len(tools_lines) == 1
+    assert tools_lines[0]["level"] == "INFO"
+    assert tools_lines[0]["peer"] == "AGENT"
+    assert tools_lines[0]["direction"] == "--"
+    names = tool_names()
+    expected_fields = " ".join(
+        [f"tools={len(names)}", f"definitions_bytes={tool_schema_bytes()}"]
+        + [f'tool_{index:02d}="{name}"' for index, name in enumerate(names)]
+    )
+    # Every name must appear complete and sorted; nothing may be truncated.
+    assert expected_fields in tools_lines[0]["details"]
+
+
+def test_boot_tools_line_respects_error_level(monkeypatch, capsys):
+    _boot_service(monkeypatch, log_level="ERROR")
+    output = capsys.readouterr().out
+    assert "agent.tools" not in output
+    assert all("agent.tools" not in item["details"] for item in parse(output))
 
 
 def test_deeply_nested_round_id_does_not_break_reset(monkeypatch, capsys):

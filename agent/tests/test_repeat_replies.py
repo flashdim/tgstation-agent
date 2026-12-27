@@ -357,6 +357,19 @@ async def _run_scenario(scenario: Scenario):
     return provider, responses
 
 
+@pytest.fixture(autouse=True)
+def _keep_proactive_compaction_off(monkeypatch):
+    """Pin legacy behavior: these tests assert on raw multi-turn history.
+
+    Proactive compaction (LLM_COMPACT_KEEP_TURNS, default on since #217) folds older pairs into
+    the bounded summary instead of retaining them raw. Its own coverage lives in
+    tests/test_round_compaction.py; this file targets mechanisms that need full raw context.
+    """
+    monkeypatch.setenv("LLM_COMPACT_KEEP_TURNS", "0")
+
+
+
+
 @pytest.mark.parametrize("scenario", SCENARIOS[1:], ids=lambda scenario: scenario.name)
 def test_synthetic_repeat_scenarios_expose_outputs_and_provider_context(scenario: Scenario):
     provider, responses = asyncio.run(_run_scenario(scenario))

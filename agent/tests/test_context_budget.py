@@ -13,6 +13,8 @@ from app.provider import (
     ProviderConfigurationError,
     ProviderError,
     RequestBudget,
+    _function_tools,
+    _live_function_declarations,
 )
 from app.service import AgentService, SessionStore
 
@@ -39,6 +41,19 @@ def openai_provider():
 
     provider.client.chat.completions.create = AsyncMock(side_effect=complete)
     return provider
+
+
+@pytest.fixture(autouse=True)
+def _keep_proactive_compaction_off(monkeypatch):
+    """Pin legacy behavior: these tests assert on raw multi-turn history.
+
+    Proactive compaction (LLM_COMPACT_KEEP_TURNS, default on since #217) folds older pairs into
+    the bounded summary instead of retaining them raw. Its own coverage lives in
+    tests/test_round_compaction.py; this file targets mechanisms that need full raw context.
+    """
+    monkeypatch.setenv("LLM_COMPACT_KEEP_TURNS", "0")
+
+
 
 
 @pytest.mark.parametrize("kind", ["live", "openai"])
@@ -124,9 +139,14 @@ def test_oversize_fails_closed_without_history_or_law_truncation(capsys):
         provider.budget = RequestBudget(1500, 1000)
         result = await service.process_tick(tick(2, law="🛡" * 500), sessions)
         assert result.actions == []
+        assert result.error is not None and result.error.kind == "context_budget_exceeded"
         assert provider.client.chat.completions.create.await_count == 1
         assert sessions.get("a").messages == previous
-        provider.budget = RequestBudget(32768, 1024)
+        # Was 32768 pre-#46: the core-display / status-display / announce-channel /
+        # floor-bolts schema grew the serialized tools by ~2.4k estimated tokens
+        # (measured minimum pass just above 33000). Keep derived windows in this file
+        # in sync with the recalibration comments below.
+        provider.budget = RequestBudget(36864, 1024)
         await service.process_tick(tick(2, law="🛡" * 500), sessions)
         sent = provider.captured[-1]["messages"]
         assert "🛡" * 500 in sent[0]["content"]
@@ -159,18 +179,21 @@ def test_budgeted_concurrency_and_reset_isolate_rounds():
 
 def test_budget_configuration_validates_and_applies_to_fallback(monkeypatch):
     # The serialized tool definitions are part of the request estimate as well.
-    monkeypatch.setenv("LLM_CONTEXT_TOKENS", "25000")
+    # Recalibrated for agent#206: the record-write actions grew the serialized
+    # openai tool schema to ~30.8k bytes of estimated request with a 10k-char user
+    # message, so 30000 no longer fits a representative mid-size request.
+    monkeypatch.setenv("LLM_CONTEXT_TOKENS", "40000")
     monkeypatch.setenv("LLM_OUTPUT_TOKENS", "2000")
     monkeypatch.setenv("LLM_MODEL", "primary")
     monkeypatch.setenv("LLM_FALLBACK_MODEL", "fallback")
     monkeypatch.setenv("LLM_BASE_URL", "http://localhost/v1")
     provider = OpenAICompatibleProvider.from_environment()
-    assert (provider.budget.context_tokens, provider.budget.output_tokens) == (25000, 2000)
+    assert (provider.budget.context_tokens, provider.budget.output_tokens) == (40000, 2000)
     messages = [{"role": "system", "content": "laws"}, {"role": "user", "content": "x" * 10000}]
     assert provider.request_fits(messages)
     provider.budget.context_tokens = 5000
     assert not provider.request_fits(messages)
-    monkeypatch.setenv("LLM_OUTPUT_TOKENS", "25000")
+    monkeypatch.setenv("LLM_OUTPUT_TOKENS", "40000")
     with pytest.raises(ProviderConfigurationError):
         OpenAICompatibleProvider.from_environment()
 
@@ -194,3 +217,56 @@ def test_output_limit_is_a_retryable_provider_failure():
         assert provider.client.chat.completions.create.await_count == 3
 
     asyncio.run(exercise())
+
+
+# Calibration window of test_safe_rotation_does_not_claim_provider_compression_savings
+# in tests/test_live_sessions.py: the provider fits one request when
+# estimate + trigger + output <= context, so the serialized tool definitions -- the part
+# that grows with every new action -- must stay under context - trigger - output.
+# agent#206 checklist step 6 asks for a RequestBudget recalibration once the schema
+# outgrows that window; this guard turns such drift into a failure here, with the
+# recalibration instructions, instead of a confusing rotation-test failure later.
+# Recalibrated for agent#206: with the record-write actions the live full-request
+# estimate is ~24.4k bytes, moving the safe-rotation window to roughly [30380,
+# 33662); 32000 sits inside it with headroom for both providers' schema growth.
+CALIBRATED_CONTEXT_TOKENS = 32000
+CALIBRATED_TRIGGER_TOKENS = 5000
+CALIBRATED_OUTPUT_TOKENS = 1024
+
+
+def _iter_schema_keys(node):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield key
+            yield from _iter_schema_keys(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _iter_schema_keys(item)
+
+
+@pytest.mark.parametrize("kind", ["openai", "live"])
+def test_tool_schemas_omit_pydantic_title_metadata(kind):
+    # Auto-generated titles are pure wire overhead (~2 KB/request on the OpenAI path;
+    # live declarations already whitelist them out) that constrained decoding never reads.
+    if kind == "openai":
+        parameters_list = [tool["function"]["parameters"] for tool in _function_tools()]
+    else:
+        parameters_list = [decl["parameters"] for decl in _live_function_declarations()]
+    assert parameters_list
+    for parameters in parameters_list:
+        assert "title" not in set(_iter_schema_keys(parameters))
+
+
+@pytest.mark.parametrize("kind", ["live", "openai"])
+def test_tool_schema_footprint_stays_within_calibrated_window(kind):
+    declarations = _live_function_declarations() if kind == "live" else _function_tools()
+    budget = RequestBudget(CALIBRATED_CONTEXT_TOKENS, CALIBRATED_OUTPUT_TOKENS)
+    estimate = budget.estimate({"tools": declarations}, 0)
+    ceiling = CALIBRATED_CONTEXT_TOKENS - CALIBRATED_TRIGGER_TOKENS - CALIBRATED_OUTPUT_TOKENS
+    assert estimate <= ceiling, (
+        f"the {kind} tool schema estimates at {estimate} tokens, past the calibrated "
+        f"window ceiling of {ceiling} ({CALIBRATED_CONTEXT_TOKENS} context minus "
+        f"{CALIBRATED_TRIGGER_TOKENS} trigger minus {CALIBRATED_OUTPUT_TOKENS} output); "
+        "recalibrate the RequestBudget in tests/test_live_sessions.py per agent#206 "
+        "checklist step 6"
+    )
