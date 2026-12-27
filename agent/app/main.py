@@ -21,8 +21,6 @@ from app.provider import (
     OpenAICompatibleProvider,
     ProviderConfigurationError,
     duration_from_environment,
-    tool_names,
-    tool_schema_bytes,
 )
 from app.service import (
     GENERATION_DEADLINE_SECONDS,
@@ -42,14 +40,6 @@ def _log_boot(provider: GeminiLiveProvider | OpenAICompatibleProvider) -> None:
         fallback_model=provider.fallback_model or "none",
         endpoint=provider.base_url,
         timeout_seconds=provider.timeout_seconds,
-    )
-    names = tool_names()
-    diagnostics.record(
-        "INFO", diagnostics.LOCAL, diagnostics.AGENT,
-        tool_call="agent.tools", message="LLM tool definitions ready",
-        tools=len(names),
-        definitions_bytes=tool_schema_bytes(),
-        **{f"tool_{index:02d}": name for index, name in enumerate(names)},
     )
 
 
@@ -275,7 +265,7 @@ def create_service() -> AgentService:
             raise ProviderConfigurationError(
                 "LLM_TIMEOUT_SECONDS must be shorter than LLM_DEADLINE_SECONDS"
             )
-        provider = OpenAICompatibleProvider.from_environment(deadline_seconds=deadline)
+        provider = OpenAICompatibleProvider.from_environment()
         if "live" in provider.model.lower():
             # Live model names always use the Gemini Live websocket transport.
             provider = GeminiLiveProvider.from_environment()
@@ -299,7 +289,7 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/tick", response_model=TickResponse, response_model_exclude_none=True, dependencies=[Depends(require_agent_token)])
+@app.post("/tick", response_model=TickResponse, dependencies=[Depends(require_agent_token)])
 async def tick(payload: TickRequest, request: Request) -> TickResponse:
     if traffic_report.enabled():
         request.state.traffic_payload = payload
