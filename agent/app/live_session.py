@@ -29,6 +29,16 @@ if TYPE_CHECKING:
     from app.provider import GeminiLiveProvider
 
 
+# Issue #236 drop-policy relaxation: only a clean transport break after input was sent may
+# keep the provider's latest checkpoint for a later resume. Interruption, cancellation and
+# protocol failures keep the conservative forget-everything rule.
+_POST_SEND_PHASES = frozenset({"send_input", "receive", "tool_ack"})
+
+
+class _TransportBreak(ProviderError):
+    """The connection died underneath a sent turn; not a protocol or content failure."""
+
+
 class GeminiLiveSession:
     """A bounded, in-memory conversation. Never share between rounds."""
 
@@ -50,6 +60,7 @@ class GeminiLiveSession:
         self._active_result: asyncio.Future | None = None
         self._model = owner.model
         self._phase = "idle"
+        self._retain_on_stop = False
         self.connection_count = 0
         self._resume_seen = 0
         self._resume_stored = 0
@@ -141,6 +152,17 @@ class GeminiLiveSession:
             )
             self._handle = None
 
+    def _checkpoint_retainable(self) -> bool:
+        """Issue #236 relaxation: a post-send failure may keep the checkpoint so a later
+        tick resumes instead of re-uploading context. Pre-send and tool-ack invalidations
+        already discarded anything older, so a stored handle here is always one this turn
+        issued after its input was sent."""
+        return (
+            not self._closed
+            and self._handle is not None
+            and self._phase in _POST_SEND_PHASES
+        )
+
     async def _read(self) -> None:
         diagnostics.context.set(None)
         try:
@@ -150,7 +172,7 @@ class GeminiLiveSession:
                     received = True
                     await self._events.put(event)
                 if not received:
-                    raise ProviderError("Live connection ended")
+                    raise _TransportBreak("Live connection ended")
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - never retain raw SDK exceptions.
@@ -160,7 +182,7 @@ class GeminiLiveSession:
                 error_type=type(exc).__name__, status=_status_code(exc),
                 **_provider_error_fields(exc),
             )
-            await self._events.put(ProviderError("Live connection lost"))
+            await self._events.put(_TransportBreak("Live connection lost"))
 
     async def _open(self) -> None:
         stack = AsyncExitStack()
@@ -188,20 +210,33 @@ class GeminiLiveSession:
             await self._open()
         except Exception as exc:
             if (
-                _status_code(exc) != 429
-                or not self.owner.fallback_model
-                or self._model == self.owner.fallback_model
+                _status_code(exc) == 429
+                and self.owner.fallback_model
+                and self._model != self.owner.fallback_model
             ):
+                await self._drop(reason="connect_429_fallback")
+                self._model = self.owner.fallback_model
+                diagnostics.record(
+                    "WARN", diagnostics.TO, diagnostics.LLM,
+                    tool_call="provider.session", phase="connect",
+                    result="fallback", primary_model=self.owner.model,
+                    fallback_model=self.owner.fallback_model, status=429,
+                )
+                await self._open()
+            elif self._handle is not None and _status_code(exc) != 429:
+                # Issue #236 relaxation: a retained checkpoint can be rejected or name a
+                # gone session. Retry this turn once, cold, before failing it -- still one
+                # user-visible request, and no input is sent until a connection exists.
+                diagnostics.record(
+                    "WARN", diagnostics.TO, diagnostics.LLM,
+                    tool_call="provider.session", phase="connect",
+                    result="stale_resume_cold_retry", status=_status_code(exc),
+                    error_type=type(exc).__name__,
+                )
+                await self._drop(reason="stale_resume")
+                await self._open()
+            else:
                 raise
-            await self._drop(reason="connect_429_fallback")
-            self._model = self.owner.fallback_model
-            diagnostics.record(
-                "WARN", diagnostics.TO, diagnostics.LLM,
-                tool_call="provider.session", phase="connect",
-                result="fallback", primary_model=self.owner.model,
-                fallback_model=self.owner.fallback_model, status=429,
-            )
-            await self._open()
 
     def _metadata(self, event) -> bool:
         update = getattr(event, "session_resumption_update", None)
@@ -271,7 +306,8 @@ class GeminiLiveSession:
                         raise ProviderError("Unexpected idle Live turn")
             if self._rotate:
                 await self._drop(forget=self._handle is None, reason="go_away_rotate")
-        # At most one connection attempt, before any input has been sent.
+        # Connection attempts stay bounded -- a stale resume may cold-retry once inside
+        # _connect -- and all of them happen before any input has been sent.
         if not self.request_fits(messages):
             raise ContextBudgetError("current Live request exceeds context budget")
         if self._connection is None:
@@ -364,7 +400,10 @@ class GeminiLiveSession:
                         elapsed_ms=round((time.monotonic() - started) * 1000, 2),
                         **_provider_error_fields(exc),
                     )
-                    await self._drop(reason=f"turn_error_{self._phase}")
+                    # Issue #236 relaxation: only a clean transport break after input was
+                    # sent may keep the checkpoint; everything else forgets as before.
+                    retain = isinstance(exc, _TransportBreak) and self._checkpoint_retainable()
+                    await self._drop(forget=not retain, reason=f"turn_error_{self._phase}")
                     if not result.done():
                         result.set_exception(ProviderError("Live session request failed"))
                 else:
@@ -376,7 +415,11 @@ class GeminiLiveSession:
         finally:
             if self._active_result is not None and not self._active_result.done():
                 self._active_result.set_exception(ProviderError("Live session closed"))
-            await self._drop(reason="worker_exit")
+            # Provider-timeout cleanup keeps a post-send checkpoint; every other exit forgets.
+            await self._drop(
+                forget=not (self._retain_on_stop and self._checkpoint_retainable()),
+                reason="worker_exit",
+            )
 
     async def generate(self, messages: list[dict[str, str]]) -> list[ToolAction]:
         async with self._lock:
@@ -413,12 +456,17 @@ class GeminiLiveSession:
                     phase=self._phase, result=outcome, error_type=type(exc).__name__,
                     timeout_ms=round(self.owner.timeout_seconds * 1000),
                 )
-                await self._stop()
+                # Issue #236: a provider timeout keeps a post-send checkpoint for the next
+                # tick to resume; cancellation and shutdown still discard stale work.
+                await self._stop(retain_post_send=outcome == "provider_timeout")
                 if isinstance(exc, asyncio.CancelledError):
                     raise
                 raise ProviderTimeoutError("Live session timed out") from None
 
-    async def _stop(self) -> None:
+    async def _stop(self, *, retain_post_send: bool = False) -> None:
+        # Issue #236: only provider timeouts set retain_post_send; cancellation, reset and
+        # shutdown keep discarding stale work.
+        self._retain_on_stop = retain_post_send
         worker, self._worker = self._worker, None
         if worker is not None:
             worker.cancel()
@@ -428,8 +476,9 @@ class GeminiLiveSession:
                 result.set_exception(ProviderError("Live session closed"))
         if worker is not None:
             await asyncio.gather(worker, return_exceptions=True)
-        self._invalidate_handle("stopped")
-        self._retained = 0
+        if not (self._retain_on_stop and self._checkpoint_retainable()):
+            self._invalidate_handle("stopped")
+            self._retained = 0
 
     async def aclose(self) -> None:
         self._closed = True

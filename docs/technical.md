@@ -144,8 +144,12 @@ assume compression saved anything. Reaching the remaining context safety cap cau
 not replay of the full history. This may discard remote context earlier than the provider would.
 
 Resumption handles are private, bounded, in-memory state, never diagnostics. At safe turn boundaries,
-a GoAway or idle connection loss may cause a single reconnect with the latest resumable handle.
-An interrupted or ambiguous sent turn is not automatically replayed or resumed: its proposals are
+a GoAway or idle connection loss may cause a single reconnect with the latest resumable handle. A sent
+turn that fails on a clean transport break keeps the checkpoint the provider issued after its input was
+sent, so a later tick resumes that context instead of re-uploading history; a retained checkpoint
+rejected at connect triggers one bounded cold retry before the turn fails. A provider timeout keeps a
+post-send checkpoint under the same rule; cancellation and shutdown still discard stale work. An
+interrupted or protocol-invalid turn is still not automatically replayed or resumed: its proposals are
 discarded and the connection/handle cleared. A failed reconnect returns empty actions; a later tick or
 explicit retry may cold-start. Recovery stays within the provider timeout and total generation deadline.
 HTTP waiter cancellation does not cancel shared generation, but reset, generation cancellation and
@@ -266,9 +270,9 @@ Standalone Gemini Live calls emit `provider.phase` summary records for setup, hi
 receive. Persistent round sessions emit metadata-only lifecycle/turn records; they never log raw SDK
 events or resumption handles. At `DEBUG` level those records also expose the resumption handle
 lifecycle: every checkpoint decision the provider issues (`phase="resume"`: stored, not resumable or
-invalid, with the handle length only), deliberate invalidations, each connection teardown with its
-trigger and whether it destroyed a stored handle (`phase="teardown"`), and per-session counters of
-updates seen and stored on every connect line. This distinguishes a provider that never issues
+invalid, with the handle length only), deliberate invalidations, a stale-resume cold retry at connect,
+each connection teardown with its trigger and whether it destroyed or retained a stored handle
+(`phase="teardown"`), and per-session counters of updates seen and stored on every connect line. This distinguishes a provider that never issues
 resumable handles from one whose handles are dropped locally. Usage values, where supplied, describe
 actual provider counts rather than local budget estimates.
 

@@ -462,9 +462,38 @@ def test_idle_disconnect_reconnects_once_with_only_valid_handle(install_sdk, res
     assert sdk.sessions[1].inputs == [{"text": "two"}]
 
 
-def test_reconnect_failure_drops_handle_without_retry(install_sdk):
+def test_stale_resume_cold_retries_once_before_input_is_sent(install_sdk, capsys, monkeypatch):
+    """Issue #236 relaxation: a retained checkpoint rejected at connect must not waste the
+    turn -- retry cold once, still before any input is sent."""
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
     sdk = install_sdk(
         {"turns": [{"events": [resume(), event(go_away=NS()), complete()]}]},
+        {"connect_error": True},
+        {"turns": [{"events": [complete()]}]},
+    )
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        await session.generate(messages())
+        assert session._handle == "private-handle"
+        assert await session.generate(messages("next")) == []
+        await session.aclose()
+
+    asyncio.run(run())
+    output = capsys.readouterr().out
+    assert 'result="stale_resume_cold_retry"' in output
+    # One resumed attempt plus one bounded cold retry, then the next turn connects clean.
+    assert sdk.connections == 3
+    assert sdk.configs[1]["session_resumption"]["handle"] == "private-handle"
+    assert sdk.configs[2]["session_resumption"]["handle"] is None
+    # The cold retry happened before any input was sent to it.
+    assert sdk.sessions[-1].inputs == [{"text": "next"}]
+
+
+def test_resume_and_cold_retry_both_failing_ends_the_turn(install_sdk):
+    sdk = install_sdk(
+        {"turns": [{"events": [resume(), event(go_away=NS()), complete()]}]},
+        {"connect_error": True},
         {"connect_error": True},
     )
 
@@ -477,22 +506,65 @@ def test_reconnect_failure_drops_handle_without_retry(install_sdk):
         await session.aclose()
 
     asyncio.run(run())
-    assert sdk.connections == 2
+    # Exactly one resumed attempt plus one cold retry for the failed turn: no retry loop.
+    assert sdk.connections == 3
 
 
-@pytest.mark.parametrize("plan", [
-    {"send_error": True},
-    {"turns": [{"events": [resume(), RuntimeError("disconnect after send")]}]},
-    {"ack_error": True, "turns": [{"events": [tools(call())]}]},
+def test_transport_break_checkpoint_resumes_on_a_later_tick(install_sdk):
+    """Issue #236 relaxation end-to-end: a failed turn's post-send checkpoint survives and
+    a later tick reconnects with it instead of cold-starting."""
+    sdk = install_sdk(
+        {"turns": [{"events": [resume("cp-1"), RuntimeError("disconnect after send")]}]},
+        {"turns": [{"events": [complete()]}]},
+    )
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        with pytest.raises(ProviderError, match="Live session request failed"):
+            await session.generate(messages("one"))
+        assert len(await session.generate(messages("two"))) == 0
+        assert sdk.connections == 2
+        assert sdk.configs[1]["session_resumption"]["handle"] == "cp-1"
+        assert sdk.sessions[1].inputs == [{"text": "two"}]
+        await session.aclose()
+
+    asyncio.run(run())
+
+
+def test_interrupted_turn_still_discards_its_checkpoint(install_sdk, capsys, monkeypatch):
+    """The ambiguous-turn invariant survives the relaxation: an interruption is not a clean
+    transport break, so its proposals and checkpoint are discarded as before."""
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    install_sdk({"turns": [{"events": [
+        resume(), event(server_content=NS(turn_complete=False, interrupted=True)),
+    ]}]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        with pytest.raises(ProviderError, match="Live session request failed"):
+            await session.generate(messages())
+        assert session._handle is None
+        await session.aclose()
+
+    asyncio.run(run())
+    output = capsys.readouterr().out
+    assert 'reason="turn_error_receive" forget=true had_handle=true' in output
+
+
+@pytest.mark.parametrize(("plan", "kept_handle"), [
+    ({"send_error": True}, None),
+    # Issue #236 relaxation: a clean transport break after send keeps the post-send checkpoint.
+    ({"turns": [{"events": [resume(), RuntimeError("disconnect after send")]}]}, "private-handle"),
+    ({"ack_error": True, "turns": [{"events": [tools(call())]}]}, None),
 ])
-def test_ambiguous_sent_turn_never_retries_or_returns_actions(install_sdk, plan):
+def test_ambiguous_sent_turn_never_retries_or_returns_actions(install_sdk, plan, kept_handle):
     sdk = install_sdk(plan)
 
     async def run():
         session = GeminiLiveProvider(api_key="test-key").create_session()
         with pytest.raises(ProviderError):
             await session.generate(messages())
-        assert session._handle is None and session._connection is None
+        assert session._handle == kept_handle and session._connection is None
         await session.aclose()
 
     asyncio.run(run())
@@ -592,7 +664,9 @@ def test_partial_response_times_out_without_proposals(install_sdk):
         session = GeminiLiveProvider(api_key="test-key", timeout_seconds=0.03).create_session()
         with pytest.raises(ProviderError, match="timed out"):
             await session.generate(messages())
-        assert sdk.sessions[0].closed and session._handle is None
+        # Issue #236: a provider timeout keeps the checkpoint issued after input was sent,
+        # so a later tick resumes instead of re-uploading context.
+        assert sdk.sessions[0].closed and session._handle == "private-handle"
         await session.aclose()
 
     asyncio.run(run())
@@ -842,7 +916,7 @@ def test_rejected_resumption_updates_are_logged_and_counted_on_the_next_connect(
     assert 'result="cold_start" resume_seen=1 resume_stored=0' in connect_lines[1]
 
 
-def test_failed_turn_drop_names_its_trigger_and_handle_state(install_sdk, capsys, monkeypatch):
+def test_transport_break_after_send_retains_its_checkpoint(install_sdk, capsys, monkeypatch):
     monkeypatch.setenv("LOG_LEVEL", "DEBUG")
     install_sdk({"turns": [{"events": [resume(), RuntimeError("disconnect after send")]}]})
 
@@ -850,16 +924,18 @@ def test_failed_turn_drop_names_its_trigger_and_handle_state(install_sdk, capsys
         session = GeminiLiveProvider(api_key="test-key").create_session()
         with pytest.raises(ProviderError, match="Live session request failed"):
             await session.generate(messages())
+        # Issue #236 relaxation: the generic turn-error path no longer destroys a
+        # post-send checkpoint on a clean transport break.
+        assert session._handle == "private-handle"
         await session.aclose()
 
     asyncio.run(run())
     output = capsys.readouterr().out
-    # The suspected issue #236 pattern: a stored handle destroyed by the generic
-    # turn-error path, visible only through these diagnostics.
     assert (
         'phase="teardown" result="dropped" reason="turn_error_receive" '
-        "forget=true had_handle=true"
+        "forget=false had_handle=true"
     ) in output
+    # The handle value itself is never logged, retained or forgotten.
     assert "private-handle" not in output
 
 
