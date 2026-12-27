@@ -109,7 +109,11 @@ the model. A failed generation forces a retry on the next tick. Skips are report
 
 Current laws are setup-time system instructions. This implementation does **not** assume an in-session
 instruction-update API: any system-instruction change, including an empty lawset, discards the old
-connection and resumption handle before generation. Cold starts do not replay old conversation history.
+connection and resumption handle before generation. To keep that cold start rare (#241), the system
+instruction is a per-round constant apart from law edits and personality: scheduled-behavior hints, the
+PDA-reply policy and the camera-destination policy ride in `current_tick_directives` inside the latest
+user message instead, scoped to that tick by an explicit trust carve-out. Build-time attribution
+(`prompt.system_segments`) logs which dynamic segment changed when the instruction does. Cold starts do not replay old conversation history.
 The current observation, current laws and bounded communication ledger remain available; older
 conversational context may be lost. Tool replies acknowledge validated proposals as **not executed**.
 Actions are published only after turn completion; the game still validates and executes them.

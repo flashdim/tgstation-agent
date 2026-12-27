@@ -550,9 +550,12 @@ def test_pda_event_is_rendered_as_private_message_and_prompt_prefers_pda_reply(c
 
     assert response.status_code == 200
     system = provider.calls[0][0]["content"]
-    assert "For <crew_pda>, reply privately with pda_message" in system
     assert "track_mob the exact speaker_ref" in system
-    assert "only when explicitly requested and lawful" in system
+    # Issue #241: the PDA-reply policy rides in current_tick_directives (user
+    # message) so the system instruction stays constant across ticks.
+    directives = json.loads(provider.calls[0][-1]["content"])["current_tick_directives"]
+    assert any("For <crew_pda>, reply privately with pda_message" in d for d in directives)
+    assert any("only when explicitly requested and lawful" in d for d in directives)
     event = json.loads(provider.calls[0][-1]["content"])["events"][0]
     assert event["ref"] == "[0x1234]"
     assert event["speaker_ref"] == "[0x5678]"
