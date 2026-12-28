@@ -1267,3 +1267,141 @@ def test_persistent_worker_uses_current_request_diagnostic_context(install_sdk, 
     asyncio.run(run())
     assert [item.get("tick_id") for item in seen] == [1, 2]
     assert all(item.get("round_id") == "round" for item in seen)
+
+
+# ---------------------------------------------------------------------------
+# Issue #242: per-phase latency waterfall and classifiable failure messages.
+# ---------------------------------------------------------------------------
+
+
+def test_successful_live_turn_logs_phase_waterfall(install_sdk, capsys, monkeypatch):
+    monkeypatch.setenv("LOG_LEVEL", "INFO")
+    install_sdk({"turns": [{"events": [tools(call())], "after_ack": [complete()]}]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        try:
+            actions = await session.generate(messages())
+        finally:
+            await session.aclose()
+        return actions
+
+    assert [action.type for action in asyncio.run(run())] == ["state_laws"]
+    output = capsys.readouterr().out
+    line = next(line for line in output.splitlines() if "provider.live_turn" in line)
+    for field in ("prepare_ms=", "connect_ms=", "send_ms=", "first_event_ms=",
+                  "complete_ms=", "elapsed_ms="):
+        assert field in line, f"{field} missing from {line}"
+
+
+def test_reused_connection_skips_connect_phase_in_waterfall(install_sdk, capsys, monkeypatch):
+    monkeypatch.setenv("LOG_LEVEL", "INFO")
+    install_sdk({"turns": [
+        {"events": [tools(call())], "after_ack": [complete()]},
+        {"events": [complete()]},
+    ]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        try:
+            await session.generate(messages())
+            await session.generate(messages())
+        finally:
+            await session.aclose()
+
+    asyncio.run(run())
+    lines = [line for line in capsys.readouterr().out.splitlines()
+             if "provider.live_turn" in line]
+    assert len(lines) == 2
+    assert "connect_ms=" in lines[0]
+    assert "connect_ms=" not in lines[1], f"warm turn should omit connect: {lines[1]}"
+    assert "send_ms=" in lines[1] and "prepare_ms=" in lines[1]
+
+
+def test_timeout_attributes_the_stalled_phase(install_sdk, capsys, monkeypatch):
+    monkeypatch.setenv("LOG_LEVEL", "INFO")
+    install_sdk({"turns": [{"events": []}]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key", timeout_seconds=0.05).create_session()
+        try:
+            with pytest.raises(ProviderError, match="timed out"):
+                await session.generate(messages())
+        finally:
+            await session.aclose()
+
+    asyncio.run(run())
+    output = capsys.readouterr().out
+    line = next(line for line in output.splitlines() if 'result="provider_timeout"' in line)
+    assert 'phase="receive"' in line
+    assert "send_ms=" in line and "first_event_ms=" not in line, line
+    assert "active_ms=" in line, f"open segment should be attributable: {line}"
+
+
+@pytest.mark.parametrize(
+    ("events", "message"),
+    [
+        ([tools()], "Live API returned an empty tool call"),
+        ([tools(call("dup", "say_radio", {"type": "say_radio",
+                        "channel": "Common", "message": "hi"}),
+               call("dup", "say_radio", {"type": "say_radio",
+                        "channel": "Common", "message": "hi"}))],
+         "Live API returned invalid or duplicate call IDs"),
+        ([RuntimeError("boom")], "Live connection lost"),
+    ],
+)
+def test_session_failures_carry_classifiable_messages(
+    install_sdk, capsys, monkeypatch, events, message
+):
+    monkeypatch.setenv("LOG_LEVEL", "INFO")
+    install_sdk({"turns": [{"events": events}]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        try:
+            with pytest.raises(ProviderError):
+                await session.generate(messages())
+        finally:
+            await session.aclose()
+
+    asyncio.run(run())
+    output = capsys.readouterr().out
+    line = next(line for line in output.splitlines()
+                if "provider.session" in line and 'result="provider_error"' in line)
+    assert f'error_message="{message}"' in line, line
+    assert 'error_type="' in line, f"type name should survive alongside: {line}"
+    # Foreign SDK messages are never stringified into agent logs (#242 privacy posture).
+    assert "boom" not in output
+
+
+def test_native_output_logs_one_warn_with_counter_and_no_error_twin(
+    install_sdk, capsys, monkeypatch
+):
+    monkeypatch.setenv("LOG_LEVEL", "INFO")
+    narration = types.LiveServerContent(
+        output_transcription=types.Transcription(text="private narration"),
+        turn_complete=True,
+    )
+    plan = {"turns": [{"events": [event(server_content=narration)]}]}
+    install_sdk(plan, plan)
+
+    async def run():
+        provider = GeminiLiveProvider(api_key="test-key")
+        session = provider.create_session()
+        try:
+            for _ in range(2):
+                with pytest.raises(ProviderError, match="request failed"):
+                    await session.generate(messages())
+        finally:
+            await session.aclose()
+        return provider
+
+    provider = asyncio.run(run())
+    assert provider.native_output_count == 2
+    output = capsys.readouterr().out
+    warns = [line for line in output.splitlines() if 'result="native_output"' in line]
+    assert len(warns) == 2
+    assert "count=1" in warns[0] and "count=2" in warns[1], warns
+    # The old WARN-plus-ERROR double-log must be gone for this handled class.
+    assert "provider_error" not in output, f"ERROR twin leaked: {output}"
+    assert "private narration" not in output

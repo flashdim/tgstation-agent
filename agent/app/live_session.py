@@ -14,11 +14,13 @@ from app import diagnostics
 from app.protocol import MAX_ACTIONS
 from app.provider import (
     ContextBudgetError,
+    NativeOutputError,
     ProviderError,
     ProviderTimeoutError,
     ToolAction,
     _check_live_output,
     _has_native_output,
+    _internal_error_fields,
     _live_function_declarations,
     _provider_error_fields,
     _status_code,
@@ -65,6 +67,36 @@ class GeminiLiveSession:
         self._resume_seen = 0
         self._resume_stored = 0
         self._used_ids: set[str] = set()
+        # Issue #242: per-turn phase waterfall (milliseconds between boundaries). Segments
+        # finalize as each phase completes, so a failure or timeout line still shows what
+        # elapsed and how long the still-open segment has been running.
+        self._turn_ms: dict[str, float] = {}
+        self._turn_started = 0.0
+        self._seg_start = 0.0
+
+    def _start_timings(self) -> None:
+        """Reset the per-turn waterfall (#242); also called at command submission so a
+        stall before the worker picks the command up stays measurable."""
+        self._turn_ms = {}
+        now = time.monotonic()
+        self._turn_started = now
+        self._seg_start = now
+
+    def _close_timing(self, name: str) -> None:
+        now = time.monotonic()
+        self._turn_ms[name] = round((now - self._seg_start) * 1000, 2)
+        self._seg_start = now
+
+    def _timing_fields(self, *, active: bool = False) -> dict[str, object]:
+        """Completed phase segments; with ``active``, also the partial duration of the
+        still-open segment so a timeout attributes to the phase that was running."""
+        fields: dict[str, object] = dict(self._turn_ms)
+        if active:
+            fields["active_ms"] = round((time.monotonic() - self._seg_start) * 1000, 2)
+        return fields
+
+    def _elapsed_ms(self) -> float:
+        return round((time.monotonic() - self._turn_started) * 1000, 2)
 
     def _config(self, system: str, *, resume: bool = True) -> dict:
         return {
@@ -300,6 +332,7 @@ class GeminiLiveSession:
 
     async def _turn(self, messages: list[dict[str, str]]) -> list[ToolAction]:
         self._phase = "prepare"
+        self._start_timings()
         system = messages[0]["content"]
         # Issue #241: a fresh session has no prior instruction to churn; the
         # guard keeps the first turn from logging a bogus system_changed
@@ -343,6 +376,7 @@ class GeminiLiveSession:
                     continue
             if self._rotate:
                 await self._drop(forget=self._handle is None, reason="go_away_rotate")
+        self._close_timing("prepare_ms")
         # Connection attempts stay bounded -- a stale resume may cold-retry once inside
         # _connect -- and all of them happen before any input has been sent.
         if not self.request_fits(messages):
@@ -350,13 +384,16 @@ class GeminiLiveSession:
         if self._connection is None:
             self._phase = "connect"
             await self._connect()
+            self._close_timing("connect_ms")
         self.last_usage = {}
         self._phase = "send_input"
         # A previous completed turn's checkpoint cannot prove this turn was consumed.
         self._invalidate_handle("pre_send")
         await self._connection.send_realtime_input(text=messages[-1]["content"])
+        self._close_timing("send_ms")
         actions: list[ToolAction] = []
         native_output = False
+        awaiting_first_event = True
         seen = set(self._used_ids)
         ack_size = 0
         while True:
@@ -364,6 +401,9 @@ class GeminiLiveSession:
             event = await self._events.get()
             if isinstance(event, Exception):
                 raise event
+            if awaiting_first_event:
+                self._close_timing("first_event_ms")
+                awaiting_first_event = False
             complete = self._metadata(event)
             native_output |= _has_native_output(event)
             tool_call = getattr(event, "tool_call", None)
@@ -394,7 +434,7 @@ class GeminiLiveSession:
                 await self._connection.send_tool_response(function_responses=responses)
                 actions.extend(proposed)
             if complete:
-                _check_live_output(actions, native_output)
+                _check_live_output(actions, native_output, self.owner)
                 self._used_ids = seen
                 self._retained += (
                     input_size + self.owner.budget.output_tokens + ack_size + 128
@@ -408,11 +448,14 @@ class GeminiLiveSession:
                         + self.last_usage.get("tool_use_prompt_token_count", 0)
                         + self.last_usage.get("thoughts_token_count", 0) + ack_size + 128
                     )
+                self._close_timing("complete_ms")
                 diagnostics.record(
                     "INFO", diagnostics.FROM, diagnostics.LLM,
                     tool_call="provider.live_turn", result="success",
                     action_count=len(actions),
                     usage="available" if self.last_usage else "unavailable",
+                    elapsed_ms=self._elapsed_ms(),
+                    **self._timing_fields(),
                     **self.last_usage,
                 )
                 return actions
@@ -428,15 +471,21 @@ class GeminiLiveSession:
                 try:
                     actions = await self._turn(messages)
                 except Exception as exc:  # noqa: BLE001 - SDK failures must fail closed.
-                    diagnostics.record(
-                        "ERROR" if not isinstance(exc, ProviderTimeoutError) else "WARN",
-                        diagnostics.FROM, diagnostics.LLM,
-                        tool_call="provider.session",
-                        phase=self._phase, result="provider_error",
-                        error_type=type(exc).__name__, status=_status_code(exc),
-                        elapsed_ms=round((time.monotonic() - started) * 1000, 2),
-                        **_provider_error_fields(exc),
-                    )
+                    # Issue #242 (#236 Q4): narration-only turns already logged their one
+                    # WARN-with-counter via _check_live_output; skip the ERROR twin so that
+                    # handled class of turn is not double-counted in production logs.
+                    if not isinstance(exc, NativeOutputError):
+                        diagnostics.record(
+                            "ERROR" if not isinstance(exc, ProviderTimeoutError) else "WARN",
+                            diagnostics.FROM, diagnostics.LLM,
+                            tool_call="provider.session",
+                            phase=self._phase, result="provider_error",
+                            error_type=type(exc).__name__, status=_status_code(exc),
+                            elapsed_ms=round((time.monotonic() - started) * 1000, 2),
+                            **self._timing_fields(active=True),
+                            **_provider_error_fields(exc),
+                            **_internal_error_fields(exc),
+                        )
                     # Issue #236 relaxation: only a clean transport break after input was
                     # sent may keep the checkpoint; everything else forgets as before.
                     retain = isinstance(exc, _TransportBreak) and self._checkpoint_retainable()
@@ -473,6 +522,7 @@ class GeminiLiveSession:
                 key: value for key, value in (diagnostics.context.get() or {}).items()
                 if key in {"request_id", "round_id", "tick_id"}
             }
+            self._start_timings()
             try:
                 async with asyncio.timeout(self.owner.timeout_seconds):
                     await self._commands.put((
@@ -492,6 +542,7 @@ class GeminiLiveSession:
                     tool_call="provider.session",
                     phase=self._phase, result=outcome, error_type=type(exc).__name__,
                     timeout_ms=round(self.owner.timeout_seconds * 1000),
+                    **self._timing_fields(active=True),
                 )
                 # Issue #236: a provider timeout keeps a post-send checkpoint for the next
                 # tick to resume; cancellation and shutdown still discard stale work.

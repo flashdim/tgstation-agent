@@ -73,6 +73,10 @@ class ContextBudgetError(ProviderError):
     """The current request cannot fit without discarding authoritative input."""
 
 
+class NativeOutputError(ProviderError):
+    """The Live API replied with narration or media but no executable tool call (#242)."""
+
+
 def _positive_integer_from_environment(name: str, default: int) -> int:
     try:
         value = int(os.getenv(name, str(default)))
@@ -551,6 +555,31 @@ def _status_code(exc: Exception) -> int | None:
     return value if type(value) is int and 100 <= value <= 599 else None
 
 
+def _safe_log_text(message: object) -> str | None:
+    """Canonicalize a message for logging: sanitized, printable, single-line, truncated."""
+    safe = diagnostics.sanitize(message)
+    if not isinstance(safe, str):
+        return None
+    safe = "".join(char for char in safe if char.isprintable())
+    safe = " ".join(safe.split())[:180]
+    return safe or None
+
+
+def _internal_error_fields(exc: BaseException) -> dict[str, str]:
+    """Issue #242: log the message of agent-authored failures so same-``error_type``
+    failures (empty tool call vs duplicate call IDs vs context budget vs connection loss)
+    are classifiable from one production line without reading code.
+
+    Only ``ProviderError``-family exceptions qualify -- their messages are static strings
+    built from validated sizes and IDs. Foreign SDK exceptions are never stringified here;
+    those keep surfacing through their structured fields (type name, HTTP status).
+    """
+    if not isinstance(exc, ProviderError):
+        return {}
+    message = _safe_log_text(str(exc))
+    return {"error_message": message} if message else {}
+
+
 def _provider_error_fields(exc: Exception) -> dict[str, str]:
     """Extract only short, structured provider error fields; never stringify exceptions."""
     body = getattr(exc, "response_json", None)
@@ -573,12 +602,9 @@ def _provider_error_fields(exc: Exception) -> dict[str, str]:
     if isinstance(provider_code, str) and re.fullmatch(r"[A-Za-z0-9_.:/-]{1,64}", provider_code):
         fields["provider_code"] = provider_code
     if isinstance(message, str):
-        safe_message = diagnostics.sanitize(message)
-        if isinstance(safe_message, str):
-            safe_message = "".join(char for char in safe_message if char.isprintable())
-            safe_message = " ".join(safe_message.split())[:180]
-            if safe_message:
-                fields["error_summary"] = safe_message
+        safe_message = _safe_log_text(message)
+        if safe_message is not None:
+            fields["error_summary"] = safe_message
     return fields
 
 
@@ -613,14 +639,24 @@ def _has_native_output(event) -> bool:
     )
 
 
-def _check_live_output(actions: list[ToolAction], native_output: bool) -> None:
+def _check_live_output(actions: list[ToolAction], native_output: bool, owner) -> None:
+    """Issue #236 Q4 / #242: narration-only turns are already accounted for by the
+    usage-based retention path, so they log ONE WARN carrying a running counter instead of
+    the old WARN-plus-ERROR double-log, then fail the turn closed via NativeOutputError.
+    The session runner suppresses its ERROR twin for this class specifically.
+
+    A turn that produced neither validated actions nor any native output still fails closed
+    (an empty response is a real failure), and native output accompanying valid tool calls
+    keeps the validated actions as-is.
+    """
     if native_output and not actions:
+        owner.native_output_count += 1
         diagnostics.record(
             "WARN", diagnostics.FROM, diagnostics.LLM,
             tool_call="provider.live_output", provider="gemini_live",
-            result="native_output",
+            result="native_output", count=owner.native_output_count,
         )
-        raise ProviderError("Live API returned native output without executable tools")
+        raise NativeOutputError("Live API returned native output without executable tools")
 
 
 class GeminiLiveProvider:
@@ -666,6 +702,9 @@ class GeminiLiveProvider:
             raise ProviderConfigurationError(
                 "Live compression requires 0 < target < trigger < context minus output reserve"
             )
+        # Issue #242 (#236 Q4): running count of narration-only turns logged since this
+        # provider started, so the single native-output WARN can show its own frequency.
+        self.native_output_count = 0
 
     @classmethod
     def from_environment(cls) -> GeminiLiveProvider:
@@ -782,7 +821,7 @@ class GeminiLiveProvider:
                             break
                     else:
                         raise ProviderError("Live API ended without a complete response")
-                    _check_live_output(actions, native_output)
+                    _check_live_output(actions, native_output, self)
         except BaseException as exc:
             cancelled = isinstance(exc, asyncio.CancelledError)
             outcome = "cancelled" if cancelled else "provider_error"
@@ -795,6 +834,7 @@ class GeminiLiveProvider:
                 error_type=type(exc).__name__, status=status,
                 elapsed_ms=round((time.monotonic() - started) * 1000, 2),
                 **(_provider_error_fields(exc) if isinstance(exc, Exception) else {}),
+                **_internal_error_fields(exc),
             )
             diagnostics.raw(
                 diagnostics.FROM, diagnostics.LLM,
