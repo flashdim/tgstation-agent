@@ -1405,3 +1405,49 @@ def test_native_output_logs_one_warn_with_counter_and_no_error_twin(
     # The old WARN-plus-ERROR double-log must be gone for this handled class.
     assert "provider_error" not in output, f"ERROR twin leaked: {output}"
     assert "private narration" not in output
+
+
+# ---------------------------------------------------------------------------
+# Issue #245: shape-only size fields for token-accounting diagnostics.
+# ---------------------------------------------------------------------------
+
+
+def test_live_turn_success_logs_request_bytes(install_sdk, capsys, monkeypatch):
+    monkeypatch.setenv("LOG_LEVEL", "INFO")
+    install_sdk({"turns": [{"events": [complete()]}]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        try:
+            await session.generate(messages())
+        finally:
+            await session.aclose()
+
+    asyncio.run(run())
+    output = capsys.readouterr().out
+    line = next(line for line in output.splitlines()
+                if "provider.live_turn" in line and 'result="success"' in line)
+    expected = len(json.dumps("current observation", ensure_ascii=True))
+    assert f"request_bytes={expected}" in line, line
+    # Shape-only contract: the message text itself must never ride along.
+    assert "current observation" not in output
+
+
+def test_connect_logs_system_instruction_bytes(install_sdk, capsys, monkeypatch):
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    install_sdk({"turns": [{"events": [complete()]}]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        try:
+            await session.generate(messages())
+        finally:
+            await session.aclose()
+
+    asyncio.run(run())
+    output = capsys.readouterr().out
+    line = next(line for line in output.splitlines() if 'phase="connect"' in line)
+    # system_bytes counts the raw instruction string (no serialization wrapper).
+    expected = len("current laws")
+    assert f"system_bytes={expected}" in line, line
+    assert "current laws" not in output

@@ -146,6 +146,11 @@ Reported prompt/output usage informs the retained-context safety estimate. When 
 the estimate grows conservatively from serialized input, reserved output and tool replies; it does not
 assume compression saved anything. Reaching the remaining context safety cap causes a cold rotation,
 not replay of the full history. This may discard remote context earlier than the provider would.
+Two size fields support token-accounting diagnostics (#245), shape-only and never content: a
+successful `provider.live_turn` line reports `request_bytes`, the serialized user message actually
+sent that turn, and
+`provider.session` connect lines report `system_bytes`, the system instruction at connect time;
+neither ever logs content.
 
 Resumption handles are private, bounded, in-memory state, never diagnostics. At safe turn boundaries,
 a GoAway or idle connection loss may cause a single reconnect with the latest resumable handle. A sent
