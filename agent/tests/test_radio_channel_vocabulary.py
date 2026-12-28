@@ -120,7 +120,7 @@ def test_correction_quotes_the_suppressed_channel():
 
 
 def test_correction_strips_unsafe_characters_from_echo():
-    raw = _prompt(_tick(tick_id=2), radio_correction='Bad<>\>&"Channel')
+    raw = _prompt(_tick(tick_id=2), radio_correction=r'Bad<>\>&"Channel')
     assert "used channel 'BadChannel'" in raw
 
 
