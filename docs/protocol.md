@@ -171,6 +171,10 @@ this file, the schemas, and the matching DM issues.
   dispatchers drop them as `unknown_type`. Newer DM sends the status echoes to agents that reject
   unknown request keys, so stop sending them before rolling the agent back; existing senders can
   omit all four.
+- `radio_channels` (#252) is additive optional like those echoes but in the other direction: TG's
+  serializer support should deploy before the DM starts sending it, because an older agent rejects
+  unknown request keys with `422`. Senders may omit it; the agent then keeps its pre-#252 behavior
+  and TG remains the sole referee for channel names.
 
 ## Limits
 
@@ -178,6 +182,7 @@ this file, the schemas, and the matching DM issues.
 |---|---|---|
 | Request body | 64 KiB | agent (`413`), DM must cap before sending |
 | `events` per tick | 50 (oldest dropped, count in `dropped_events`) | DM buffer |
+| `radio_channels` vocabulary (#252) | 32 entries max; each name 1–64 Unicode code points, empty string rejected (`422`) | agent |
 | `snapshot.entities` | 60 (`truncated: true` if cut) | DM |
 | `photos` per tick | 32 (most recent kept; refs unique) | DM caps; agent rejects more (`422`) |
 | `camera.destinations` and `camera.destinations_delta` | bounded by the 64 KiB request body | agent; DM must cap before sending |
@@ -202,8 +207,10 @@ this file, the schemas, and the matching DM issues.
 | DM request timeout | Configurable, default 10 s | DM; must exceed the agent generation deadline with transport margin |
 
 The 500-character limit applies only to the fields listed above, not every string. The agent does not
-set per-field limits on names, jobs, channels, area labels, or entity state strings in v1; the request
-body limit still bounds them. The TG serializer separately sanitizes and truncates camera area,
+set per-field limits on names, jobs, crew speech channels, area labels, or entity state strings in v1;
+the request body limit still bounds them. Radio vocabulary is capped separately (#252): `radio_channels`
+carries at most 32 entries and each entry -- like `say_radio.channel` -- is 1–64 Unicode code points.
+The TG serializer separately sanitizes and truncates camera area,
 destination names and areas, and snapshot entity names and jobs to 128 Unicode code points.
 Non-null reference fields (`ref`, `camera_ref`, `target_ref`, `mob_ref`, `door_ref`) must contain
 1–64 characters.
@@ -240,6 +247,7 @@ answers. See the [persistent Live session reference](technical.md#persistent-gem
        "area": "Engineering Foyer"},
       {"ref": "[0x2000790]", "kind": "area", "name": "Engineering", "area": "Engineering"}
     ], "destinations_truncated": false},
+  "radio_channels": ["Common", "Command", "Engineering"],
   "events": [
     {"type": "radio", "time": 1830.5, "source": "John Doe", "speaker_ref": "[0x1234]", "job": "Captain",
      "channel": "Command", "text": "AI, open the vault."},
@@ -285,6 +293,11 @@ answers. See the [persistent Live session reference](technical.md#persistent-gem
 Rules:
 
 - `laws` is the full current lawset every tick. The agent puts it in the system prompt only.
+- `radio_channels` (#252) is an optional nullable list of channel names the game currently accepts for
+  `say_radio`, exactly as TG's acceptance check compares them; `Common` appears only while the AI radio
+  is tuned to the common frequency. The agent restates the vocabulary in its prompt directives and drops
+  `say_radio` proposals carrying any other channel before dispatch, so `invalid_channel` never reaches TG.
+  Null or absent disables agent-side channel enforcement; an empty list means no channel is usable.
 - `status.name` is the AI's current in-game name, including after a rename. It is an untrusted
   observation, HTML-escaped in the agent's user message; the latest status supersedes earlier names.
 - `station_name` is an optional top-level string in v1. DM reads the current `GLOB.station_name`
@@ -540,7 +553,7 @@ actions in order, validating each one independently; a failed action does not st
 
 | `type` | Arguments | Notes |
 |---|---|---|
-| `say_radio` | `channel`, `message` | channel must be one the AI headset supports |
+| `say_radio` | `channel`, `message` | channel must exactly match a value in the tick's `radio_channels`; unlisted values are dropped agent-side before dispatch |
 | `ai_announcement` | `message` | strict global rate limit |
 | `state_laws` | none | invoke the game's State Laws behavior using the current game-owned laws and settings |
 | `crew_manifest` | none | request the current Crew Manifest UI data; the result arrives in a later tick |

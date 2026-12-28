@@ -229,7 +229,11 @@ def test_output_limit_is_a_retryable_provider_failure():
 # Recalibrated for agent#206: with the record-write actions the live full-request
 # estimate is ~24.4k bytes, moving the safe-rotation window to roughly [30380,
 # 33662); 32000 sits inside it with headroom for both providers' schema growth.
-CALIBRATED_CONTEXT_TOKENS = 32000
+# Recalibrated for agent#252 (radio-channel vocabulary directives and bounded
+# say_radio channels, +304 bytes of serialized schema): the openai tool schema
+# estimates at 26127 bytes, so the ceiling needs context >= 32151; 32400 sits
+# inside the same window with headroom for both providers' schema growth.
+CALIBRATED_CONTEXT_TOKENS = 32400
 CALIBRATED_TRIGGER_TOKENS = 5000
 CALIBRATED_OUTPUT_TOKENS = 1024
 

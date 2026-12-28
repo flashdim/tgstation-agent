@@ -2178,6 +2178,26 @@
       "description": "Photos stored on the AI's silicon camera, newest-cap applied by the game; null when none are attached",
       "title": "Photos"
     },
+    "radio_channels": {
+      "anyOf": [
+        {
+          "items": {
+            "description": "A channel name exactly as TG's say_radio acceptance check compares it",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Radio channels the game currently accepts for say_radio, exactly as TG's acceptance check compares them; null when unreported (#252)",
+      "title": "Radio Channels"
+    },
     "round_id": {
       "anyOf": [
         {
