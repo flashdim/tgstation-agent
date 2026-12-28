@@ -226,6 +226,37 @@ replays share a bounded in-memory response cache; conflicts and stale IDs return
 ensure exactly-once game execution or deduplicate restored events sent under a new tick ID. See
 [protocol replay behavior](docs/protocol.md#tick-replay-behavior) for reset, failure and eviction details.
 
+### Quota-aware pacing and failure backoff
+
+Live rounds on the free tier can be silently throttled: turns die mid-stream as transport drops
+with no HTTP 429, while console TPM gauges pinball against the limit line (issue #257). Two
+optional guards turn that sawtooth into logged, declined work instead of wasted quota:
+
+- **TPM pacer** (`LLM_TPM_BUDGET`, `LLM_TPM_WINDOW_SECONDS`, default 48,000 tokens/60s).
+  Before each generation the agent reserves the session's last measured `prompt_token_count`
+  into a rolling one-minute window; a turn that would push projected usage past the budget is
+  declined without calling the provider. Gemini documents 65,000 input TPM for `gemini-4-live`
+  on the free tier, but observed enforcement has run lower (~52K) with silent drops above it,
+  so the default is conservative and tunable. Turns before a session's first usage report pass
+  through unreserved rather than guessing, and an empty window always admits one oversized turn
+  so pacing slows an oversized context instead of deadlocking the agent. Reservations are not
+  settled against post-call usage; at current prompt sizes that second-order error is ignored.
+  Declines log `generation.paced_skip` (`result=tpm_budget`) and return the tick's existing
+  degraded response shape with error kind `paced_skip`, so input retention and retry marking
+  behave exactly like any other failed generation. The OpenAI-compatible path does not report
+  usage, so pacing there is inert until it tracks `prompt_token_count`.
+- **Failure breaker** (`LLM_BREAKER_THRESHOLD`, `LLM_BREAKER_BASE_SECONDS`,
+  `LLM_BREAKER_MAX_SECONDS`; default 3 failures, 10s base, 120s cap). After that many
+  consecutive `provider_error`, `provider_timeout`, or `generation_deadline` outcomes the agent
+  declines further generations for a cooldown that doubles per extra consecutive failure, then
+  lets one probe through; success resets the streak. Local `context_budget_exceeded` outcomes do
+  not count — they are a sizing problem, not provider distress. Opening logs a WARN
+  `quota.breaker`; cooldown declines log `generation.paced_skip` with `result=breaker_cooldown`.
+
+Both are wired at startup (`agent.pacing` boot line records the active configuration) and can be
+disabled independently by setting their budget/threshold to `0`. They pace *sending*; they do not
+reduce per-turn context size, which is what issues #237/#238 address.
+
 ## Diagnostics and privacy
 
 The `LOG_LEVEL` environment variable controls application logging (default `INFO`:

@@ -14,6 +14,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app import diagnostics, traffic_report
+from app.pacing import pacing_from_environment
 from app.protocol import MAX_PAYLOAD_BYTES, ResetRequest, ResetResponse, TickRequest, TickResponse
 from app.provider import (
     DEFAULT_TIMEOUT_SECONDS,
@@ -279,6 +280,7 @@ def create_service() -> AgentService:
         if "live" in provider.model.lower():
             # Live model names always use the Gemini Live websocket transport.
             provider = GeminiLiveProvider.from_environment()
+        pacer, breaker = pacing_from_environment()
     except ProviderConfigurationError as exc:
         diagnostics.record(
             "ERROR", diagnostics.LOCAL, diagnostics.AGENT,
@@ -291,7 +293,19 @@ def create_service() -> AgentService:
             detail=f"LLM provider is not configured: {exc}",
         ) from exc
     _log_boot(provider)
-    return AgentService(provider, generation_deadline_seconds=deadline)
+    if pacer is not None or breaker is not None:
+        diagnostics.record(
+            "INFO", diagnostics.LOCAL, diagnostics.AGENT,
+            tool_call="agent.pacing", message="quota pacing configured",
+            tpm_budget_tokens=pacer.budget_tokens if pacer is not None else 0,
+            tpm_window_seconds=pacer.window_seconds if pacer is not None else 0,
+            breaker_threshold=breaker.threshold if breaker is not None else 0,
+            breaker_base_seconds=breaker.base_seconds if breaker is not None else 0,
+            breaker_max_seconds=breaker.max_seconds if breaker is not None else 0,
+        )
+    return AgentService(
+        provider, generation_deadline_seconds=deadline, pacer=pacer, breaker=breaker
+    )
 
 
 @app.get("/health")
