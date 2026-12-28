@@ -1,0 +1,284 @@
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+from pydantic import TypeAdapter
+
+from app.pacing import (
+    DEFAULT_BREAKER_BASE_SECONDS,
+    DEFAULT_BREAKER_MAX_SECONDS,
+    DEFAULT_BREAKER_THRESHOLD,
+    DEFAULT_TPM_BUDGET,
+    DEFAULT_TPM_WINDOW_SECONDS,
+    FailureBreaker,
+    TpmPacer,
+    measured_prompt_tokens,
+    pacing_from_environment,
+)
+from app.protocol import Action, TickRequest
+from app.provider import ProviderConfigurationError, ProviderError
+from app.service import AgentService, SessionStore
+
+ADAPTER = TypeAdapter(Action)
+RADIO = {"type": "say_radio", "channel": "Common", "message": "A new message"}
+PACING_ENV = (
+    "LLM_TPM_BUDGET",
+    "LLM_TPM_WINDOW_SECONDS",
+    "LLM_BREAKER_THRESHOLD",
+    "LLM_BREAKER_BASE_SECONDS",
+    "LLM_BREAKER_MAX_SECONDS",
+)
+
+
+def tick(number, **changes):
+    return TickRequest.model_validate({
+        "tick_id": number,
+        "round_id": "pacing-test",
+        "laws": [],
+        "status": {"name": "AI", "health": 100, "max_health": 100, "power": "normal"},
+        # Distinct camera per tick: identical context would short-circuit at
+        # TickDiff.should_skip before the pacing gate is ever reached.
+        "camera": {"area": "Bridge", "x": number, "y": 2, "z": 1},
+        **changes,
+    })
+
+
+class FakeClock:
+    def __init__(self, start=1000.0):
+        self.now = start
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
+
+
+class Provider:
+    """Minimal action provider with optional measured usage and failure injection."""
+
+    def __init__(self, prompt_tokens=None, failures=0):
+        self.last_usage = {"prompt_token_count": prompt_tokens} if prompt_tokens else {}
+        self.failures = failures
+        self.calls = 0
+
+    async def generate(self, messages):
+        self.calls += 1
+        if self.calls <= self.failures:
+            raise ProviderError("synthetic failure")
+        return [ADAPTER.validate_python(RADIO)]
+
+
+@pytest.fixture(autouse=True)
+def clean_pacing_env(monkeypatch):
+    for name in PACING_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+
+# --- TpmPacer -------------------------------------------------------------
+
+
+def test_pacer_admits_until_window_full_and_never_overbooks_on_decline():
+    pacer = TpmPacer(budget_tokens=100, clock=FakeClock())
+    assert pacer.admit(60)
+    assert pacer.used() == 60
+    assert not pacer.admit(50)  # 60+50 exceeds budget: declined, nothing reserved
+    assert pacer.used() == 60
+    assert pacer.admit(40)  # exactly at budget still fits
+    assert pacer.used() == 100
+    assert not pacer.admit(1)
+
+
+def test_pacer_window_rolls_and_frees_capacity():
+    clock = FakeClock()
+    pacer = TpmPacer(budget_tokens=100, window_seconds=60, clock=clock)
+    assert pacer.admit(90)
+    clock.advance(59.9)
+    assert not pacer.admit(20)
+    clock.advance(0.2)  # the reservation just aged out of the window
+    assert pacer.used() == 0
+    assert pacer.admit(20)
+
+
+def test_pacer_empty_window_admits_oversized_turn_to_avoid_deadlock():
+    pacer = TpmPacer(budget_tokens=10, clock=FakeClock())
+    assert pacer.admit(500)  # liveness guard: one oversized turn per window
+    assert not pacer.admit(500)
+
+
+def test_pacer_rejects_bad_configuration():
+    with pytest.raises(ValueError):
+        TpmPacer(budget_tokens=0)
+    with pytest.raises(ValueError):
+        TpmPacer(window_seconds=0)
+
+
+# --- FailureBreaker ---------------------------------------------------------
+
+
+def test_breaker_opens_at_threshold_then_doubles_up_to_cap():
+    clock = FakeClock()
+    breaker = FailureBreaker(threshold=2, base_seconds=10, max_seconds=45, clock=clock)
+    assert breaker.note_failure() is None  # below threshold
+    assert breaker.cooldown_remaining() == 0
+    assert breaker.note_failure() == 10  # opens with the base cooldown
+    assert breaker.cooldown_remaining() == 10
+    clock.advance(10)
+    assert breaker.note_failure() == 20
+    clock.advance(20)
+    assert breaker.note_failure() == 40
+    clock.advance(40)
+    assert breaker.note_failure() == 45  # capped
+
+
+def test_breaker_success_resets_streak():
+    breaker = FailureBreaker(threshold=2, clock=FakeClock())
+    breaker.note_failure()
+    breaker.note_success()
+    assert breaker.consecutive == 0
+    assert breaker.cooldown_remaining() == 0
+    assert breaker.note_failure() is None  # streak restarted
+
+
+def test_breaker_excludes_local_context_errors_from_its_streak():
+    assert "context_budget_exceeded" not in FailureBreaker.FAILURE_OUTCOMES
+    for outcome in ("provider_error", "provider_timeout", "generation_deadline"):
+        assert outcome in FailureBreaker.FAILURE_OUTCOMES
+
+
+def test_breaker_rejects_bad_configuration():
+    with pytest.raises(ValueError):
+        FailureBreaker(threshold=0)
+    with pytest.raises(ValueError):
+        FailureBreaker(base_seconds=30, max_seconds=10)
+
+
+# --- measured usage + environment wiring -------------------------------------
+
+
+@pytest.mark.parametrize("provider,expected", [
+    (object(), None),
+    (SimpleNamespace(last_usage={}), None),
+    (SimpleNamespace(last_usage={"prompt_token_count": 0}), None),
+    (SimpleNamespace(last_usage={"prompt_token_count": "x"}), None),
+    (SimpleNamespace(last_usage={"cached_content_token_count": 9}), None),
+    (SimpleNamespace(last_usage={"prompt_token_count": 42}), 42),
+])
+def test_measured_prompt_tokens(provider, expected):
+    assert measured_prompt_tokens(provider) == expected
+
+
+def test_pacing_defaults_from_environment():
+    pacer, breaker = pacing_from_environment()
+    assert pacer.budget_tokens == DEFAULT_TPM_BUDGET
+    assert pacer.window_seconds == DEFAULT_TPM_WINDOW_SECONDS
+    assert breaker.threshold == DEFAULT_BREAKER_THRESHOLD
+    assert breaker.base_seconds == DEFAULT_BREAKER_BASE_SECONDS
+    assert breaker.max_seconds == DEFAULT_BREAKER_MAX_SECONDS
+
+
+def test_zero_budget_disables_pacer_and_zero_threshold_disables_breaker(monkeypatch):
+    monkeypatch.setenv("LLM_TPM_BUDGET", "0")
+    pacer, breaker = pacing_from_environment()
+    assert pacer is None and breaker is not None
+    monkeypatch.delenv("LLM_TPM_BUDGET")
+    monkeypatch.setenv("LLM_BREAKER_THRESHOLD", "0")
+    pacer, breaker = pacing_from_environment()
+    assert pacer is not None and breaker is None
+
+
+@pytest.mark.parametrize("name", ["LLM_TPM_BUDGET", "LLM_BREAKER_THRESHOLD"])
+def test_invalid_pacing_config_fails_loudly_at_startup(monkeypatch, name):
+    monkeypatch.setenv(name, "lots")
+    with pytest.raises(ProviderConfigurationError):
+        pacing_from_environment()
+
+
+def test_negative_pacing_budget_rejected(monkeypatch):
+    monkeypatch.setenv("LLM_TPM_BUDGET", "-1")
+    with pytest.raises(ProviderConfigurationError):
+        pacing_from_environment()
+
+
+# --- service integration ------------------------------------------------------
+
+
+def paced_run(ticks, provider, pacer=None, breaker=None):
+    service = AgentService(provider, pacer=pacer, breaker=breaker)
+    sessions = SessionStore()
+
+    async def scenario():
+        return [await service.process_tick(item, sessions) for item in ticks]
+
+    responses = asyncio.run(scenario())
+    return provider, sessions, responses
+
+
+def test_pacer_declines_second_oversized_turn_before_it_reaches_the_provider():
+    provider, sessions, responses = paced_run(
+        [tick(1), tick(2)],
+        Provider(prompt_tokens=60),
+        pacer=TpmPacer(budget_tokens=100, clock=FakeClock()),
+    )
+    first, second = responses
+    assert first.error is None and first.actions[0].model_dump() == RADIO
+    assert provider.calls == 1
+    assert second.error is not None and second.error.kind == "paced_skip"
+    assert not second.actions
+    assert provider.calls == 1  # the declined turn never called generate
+    assert sessions.get("pacing-test").tick_diff.retry_required
+
+
+def test_pacer_capacity_returns_with_the_window(capsys):
+    clock = FakeClock()
+    pacer = TpmPacer(budget_tokens=100, clock=clock)
+    provider = Provider(prompt_tokens=60)
+    service = AgentService(provider, pacer=pacer)
+    sessions = SessionStore()
+
+    async def scenario():
+        admitted = await service.process_tick(tick(1), sessions)  # reserves 60
+        blocked = await service.process_tick(tick(2), sessions)  # 60+60 > 100
+        clock.advance(60)  # the window rolls; capacity returns
+        probe = await service.process_tick(tick(3), sessions)
+        return admitted, blocked, probe
+
+    admitted, blocked, probe = asyncio.run(scenario())
+    assert admitted.error is None and blocked.error.kind == "paced_skip"
+    output = capsys.readouterr().out
+    assert 'result="tpm_budget"' in output and 'budget_tokens=100' in output
+    assert probe.error is None and provider.calls == 2
+
+
+def test_unmeasured_turns_pass_through_without_reserving():
+    provider, _, responses = paced_run(
+        [tick(1), tick(2)], Provider(), pacer=TpmPacer(budget_tokens=1, clock=FakeClock())
+    )
+    assert [response.error for response in responses] == [None, None]
+    assert provider.calls == 2
+
+
+def test_breaker_paces_until_cooldown_expires_then_allows_one_probe(capsys):
+    clock = FakeClock()
+    breaker = FailureBreaker(threshold=2, base_seconds=10, max_seconds=120, clock=clock)
+    provider = Provider(failures=99)  # every call fails
+    service = AgentService(provider, breaker=breaker)
+    sessions = SessionStore()
+
+    async def scenario():
+        outcomes = []
+        for number in (1, 2, 3):
+            response = await service.process_tick(tick(number), sessions)
+            outcomes.append(response.error.kind if response.error else None)
+        calls_at_cooldown = provider.calls
+        clock.advance(10.01)  # cooldown expires; next tick probes the provider again
+        response = await service.process_tick(tick(4), sessions)
+        outcomes.append(response.error.kind if response.error else None)
+        return outcomes, calls_at_cooldown
+
+    outcomes, calls_at_cooldown = asyncio.run(scenario())
+    assert outcomes == ["provider_error", "provider_error", "paced_skip", "provider_error"]
+    assert calls_at_cooldown == 2  # tick 3 was declined before generate
+    output = capsys.readouterr().out
+    assert "quota.breaker" in output and "backoff_seconds=10.0" in output
+    assert 'result="breaker_cooldown"' in output

@@ -1064,6 +1064,7 @@ class TickError(_Model):
     kind: Literal[
         "context_budget_exceeded",
         "generation_deadline",
+        "paced_skip",
         "provider_timeout",
         "provider_error",
     ]

@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass, field
 
 from app import diagnostics
 from app.ledger import ResponseLedger
+from app.pacing import FailureBreaker, TpmPacer, measured_prompt_tokens
 from app.personality import PersonalityProfile, profile_for_round
 from app.protocol import (
     MAX_EVENTS,
@@ -190,15 +191,27 @@ class SessionStore:
             await asyncio.gather(*self._cleanup_tasks)
 
 
+class _PacedSkip(Exception):
+    """Internal signal: quota pacing (#257) declined this generation, not the provider."""
+
+    def __init__(self, details: dict[str, object]):
+        super().__init__("paced_skip")
+        self.details = details
+
+
 class AgentService:
     def __init__(
         self,
         provider: ActionProvider,
         generation_deadline_seconds: float = GENERATION_DEADLINE_SECONDS,
         personality_seed: bytes | None = None,
+        pacer: TpmPacer | None = None,
+        breaker: FailureBreaker | None = None,
     ):
         self.provider = provider
         self.generation_deadline_seconds = generation_deadline_seconds
+        self.pacer = pacer
+        self.breaker = breaker
         self._personality_seed = (
             secrets.token_bytes(32) if personality_seed is None else personality_seed
         )
@@ -404,6 +417,9 @@ class AgentService:
                     if session.provider is None and factory is not None:
                         session.provider = factory()
                     provider = session.provider if factory is not None else self.provider
+                    paced = self._paced_skip(provider)
+                    if paced is not None:
+                        raise _PacedSkip(paced)
                     fits = getattr(provider, "request_fits", None)
                     evicted = 0
                     if fits is not None:
@@ -476,6 +492,15 @@ class AgentService:
                     async with asyncio.timeout(self.generation_deadline_seconds):
                         actions = await provider.generate(messages)
                         generated_action_count = len(actions)
+                except _PacedSkip as paced:
+                    outcome = "paced_skip"
+                    actions = []
+                    diagnostics.record(
+                        "INFO", diagnostics.LOCAL, diagnostics.AGENT,
+                        tool_call="generation.paced_skip",
+                        round_id=payload.round_id, tick_id=payload.tick_id,
+                        **paced.details,
+                    )
                 except ContextBudgetError:
                     outcome = "context_budget_exceeded"
                     actions = []
@@ -644,6 +669,21 @@ class AgentService:
                                 session.action_communication_sources.pop(
                                     (result.response_tick_id, result.action_index), None
                                 )
+                if self.breaker is not None and outcome != "paced_skip":
+                    if outcome == "success":
+                        self.breaker.note_success()
+                    elif outcome in FailureBreaker.FAILURE_OUTCOMES:
+                        backoff = self.breaker.note_failure()
+                        if (
+                            backoff is not None
+                            and self.breaker.consecutive == self.breaker.threshold
+                        ):
+                            diagnostics.record(
+                                "WARN", diagnostics.LOCAL, diagnostics.AGENT,
+                                tool_call="quota.breaker", result="opened",
+                                consecutive_failures=self.breaker.consecutive,
+                                backoff_seconds=round(backoff, 1),
+                            )
                 if outcome == "success":
                     if actions:
                         summary_result = "proposed"
@@ -666,7 +706,7 @@ class AgentService:
                 diagnostics.record(
                     "WARN" if outcome == "context_budget_exceeded"
                     else "ERROR" if outcome in {"provider_error", "unknown_error"}
-                    else "INFO" if outcome == "success"
+                    else "INFO" if outcome in {"success", "paced_skip"}
                     else "WARN",
                     diagnostics.TO, diagnostics.TGS,
                     tool_call="generation.result",
@@ -854,6 +894,38 @@ class AgentService:
                 )
 
         session.summary_task = asyncio.create_task(update())
+
+    def _paced_skip(self, provider: object) -> dict[str, object] | None:
+        """Quota-admission decision for one generation (#257).
+
+        Returns diagnostic details when this tick must be paced instead of sent
+        to the provider; ``None`` means proceed (reserving the admission window
+        when the turn's cost is known).
+        """
+        if self.breaker is not None:
+            remaining = self.breaker.cooldown_remaining()
+            if remaining > 0:
+                return {
+                    "result": "breaker_cooldown",
+                    "cooldown_remaining_s": round(remaining, 1),
+                    "consecutive_failures": self.breaker.consecutive,
+                }
+        if self.pacer is None:
+            return None
+        estimated = measured_prompt_tokens(provider)
+        if estimated is None:
+            # No measured usage yet (session start): pass through unreserved
+            # rather than guessing from byte counts; the first completed turn
+            # anchors the window.
+            return None
+        if not self.pacer.admit(estimated):
+            return {
+                "result": "tpm_budget",
+                "estimated_tokens": estimated,
+                "window_used_tokens": self.pacer.used(),
+                "budget_tokens": self.pacer.budget_tokens,
+            }
+        return None
 
     def _retain_failed_inputs(self, payload: TickRequest, session: RoundSession) -> None:
         events = [
