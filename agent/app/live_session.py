@@ -234,6 +234,9 @@ class GeminiLiveSession:
             tool_call="provider.session", phase="connect",
             result="resumed" if self._handle else "cold_start",
             resume_seen=self._resume_seen, resume_stored=self._resume_stored,
+            # Issue #245: system-instruction size at connect -- shape-only evidence
+            # for what makes up the cold-start token floor.
+            system_bytes=len(self._system or ""),
         )
         self._reader = asyncio.create_task(self._read())
 
@@ -340,7 +343,11 @@ class GeminiLiveSession:
         if self._system is not None and self._system != system:
             await self._drop(reason="system_changed")
         self._system = system
-        input_size = len(json.dumps(messages[-1]["content"], ensure_ascii=True)) + 128
+        # Issue #245: shape-only size diagnostics. content_bytes is the serialized
+        # user message this turn actually sends; it is reported alongside usage so
+        # send size can be correlated with prompt-token deltas without logging content.
+        content_bytes = len(json.dumps(messages[-1]["content"], ensure_ascii=True))
+        input_size = content_bytes + 128
         if (
             self._retained + self.owner.budget.estimate(self._request(messages), 2)
             + self.owner.budget.output_tokens > self.owner.budget.context_tokens
@@ -455,6 +462,7 @@ class GeminiLiveSession:
                     action_count=len(actions),
                     usage="available" if self.last_usage else "unavailable",
                     elapsed_ms=self._elapsed_ms(),
+                    request_bytes=content_bytes,
                     **self._timing_fields(),
                     **self.last_usage,
                 )
