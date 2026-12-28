@@ -258,7 +258,10 @@ def _function_tools() -> list[dict[str, object]]:
             description = (
                 "Speak to crew over an available, authorized radio channel, including ordinary "
                 "conversation and answers to questions. Native model text/audio is not delivered "
-                "to the game; use this tool for radio replies."
+                "to the game; use this tool for radio replies. The channel must exactly match one "
+                "of this tick's radio_channels values (see current_tick_directives); 'Default', "
+                "'None' and frequency numbers are never valid, and 'Common' counts only when the "
+                "game lists it."
             )
         elif action_type == "ai_announcement":
             description = (
@@ -436,7 +439,8 @@ def _function_tools() -> list[dict[str, object]]:
         elif action_type == "set_auto_announce_channel":
             description = (
                 "Set which radio channel the Automated Announcement System posts to, using an "
-                "exact name ('Default', 'None', or a department/channel name)."
+                "exact name ('Default', 'None', or a department/channel name). This vocabulary is "
+                "announcement-only; say_radio channels come from this tick's radio_channels."
             )
         elif action_type == "set_core_display":
             description = (

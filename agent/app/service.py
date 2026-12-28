@@ -66,6 +66,10 @@ MAX_PHOTO_SUMMARY_PROMPT_TEXT = MAX_PHOTO_SUMMARY // 2
 # every 30 s; multiples never collide with the scripted ticks 6, 9 and 10.
 STATUS_DISPLAY_CHECKIN_INTERVAL_TICKS = 30
 
+# A fabricated radio channel suppressed by the pre-dispatch guard (#252) is echoed back
+# to the model for this many following ticks before the correction directive retires.
+RADIO_CORRECTION_RETENTION_TICKS = 5
+
 
 class TickConflictError(Exception):
     """A tick ID was reused or is older than the retained replay window."""
@@ -111,6 +115,10 @@ class RoundSession:
     photo_first_seen_ticks: dict[str, int] = field(default_factory=dict)
     camera_destinations: list[CameraDestination] | None = None
     camera_destinations_truncated: bool = False
+    # Issue #252: fabricated say_radio channel suppressed by the pre-dispatch guard, and
+    # the tick that proposed it; drives the bounded correction directive.
+    rejected_radio_channel: str | None = None
+    rejected_radio_tick: int = 0
     summary: str = ""
     summary_task: asyncio.Task | None = None
     summary_revision: int = 0
@@ -355,10 +363,19 @@ class AgentService:
                 session.system_segments = segments
                 system_message = self._system_message(payload, session.personality)
                 communications = session.ledger.summary()
+                # Issue #252: a channel suppressed as fabricated is echoed back on the
+                # following ticks so the model stops re-proposing it (bounded retention).
+                radio_correction = (
+                    session.rejected_radio_channel
+                    if session.rejected_radio_channel is not None
+                    and 0 < payload.tick_id - session.rejected_radio_tick
+                    <= RADIO_CORRECTION_RETENTION_TICKS
+                    else None
+                )
                 user_message = self._user_message(
                     payload, communications, pending_events,
                     session.camera_destinations, session.camera_destinations_truncated,
-                    pending_action_results, session.action_communication_sources, session.photo_first_seen_ticks,
+                    pending_action_results, session.action_communication_sources, session.photo_first_seen_ticks, radio_correction,
                 )
                 messages = [{"role": "system", "content": system_message}, *session.messages]
                 messages.append({"role": "user", "content": user_message})
@@ -406,7 +423,7 @@ class AgentService:
                                 payload, communications, pending_events,
                                 session.camera_destinations,
                                 session.camera_destinations_truncated,
-                                pending_action_results, session.action_communication_sources, session.photo_first_seen_ticks,
+                                pending_action_results, session.action_communication_sources, session.photo_first_seen_ticks, radio_correction,
                             )
                         dropped = 0
                         dropped_ticks = []
@@ -418,7 +435,7 @@ class AgentService:
                                 payload, communications, pending_events,
                                 session.camera_destinations,
                                 session.camera_destinations_truncated,
-                                pending_action_results, session.action_communication_sources, session.photo_first_seen_ticks,
+                                pending_action_results, session.action_communication_sources, session.photo_first_seen_ticks, radio_correction,
                             )
                         dropped_result_ticks = []
                         dropped_results = 0
@@ -430,7 +447,7 @@ class AgentService:
                                 payload, communications, pending_events,
                                 session.camera_destinations,
                                 session.camera_destinations_truncated,
-                                pending_action_results, session.action_communication_sources, session.photo_first_seen_ticks,
+                                pending_action_results, session.action_communication_sources, session.photo_first_seen_ticks, radio_correction,
                             )
                         if not fits(messages):
                             raise ContextBudgetError("current request exceeds context budget")
@@ -550,6 +567,34 @@ class AgentService:
                             "jump_to_camera", "say_radio", "ai_announcement", "pda_message"
                         }
                     ]
+                # Issue #252: the game is authoritative on channel names and its acceptance
+                # set moves with radio tuning, so drop fabricated say_radio channels before
+                # dispatch instead of letting TG reject them late. Only enforced when this
+                # tick carries a vocabulary; absent/null keeps the pre-#252 behavior with TG
+                # as the sole referee.
+                if payload.radio_channels is not None:
+                    usable_channels = set(payload.radio_channels)
+                    validated_actions = []
+                    rejected_channel = None
+                    for action in actions:
+                        if action.type == "say_radio" and action.channel not in usable_channels:
+                            rejected_channel = action.channel
+                            diagnostics.record(
+                                "WARN", diagnostics.TO, diagnostics.TGS,
+                                tool_call="communication.suppressed",
+                                result="invalid_channel_pre_dispatch",
+                                channel=html.escape(action.channel, quote=True),
+                            )
+                        else:
+                            validated_actions.append(action)
+                    actions = validated_actions
+                    if rejected_channel is not None:
+                        session.rejected_radio_channel = rejected_channel
+                        session.rejected_radio_tick = payload.tick_id
+                    elif any(action.type == "say_radio" for action in validated_actions):
+                        # A dispatched say_radio means the model complied; retire any pending
+                        # correction so it stops nagging on later ticks.
+                        session.rejected_radio_channel = None
                 actions = session.ledger.filter_actions(
                     payload,
                     actions,
@@ -885,6 +930,7 @@ class AgentService:
         pending_action_results: dict[int, list[ActionResult]] | None = None,
         action_communication_sources: dict[tuple[int, int], list[dict]] | None = None,
         photo_first_seen_ticks: dict[str, int] | None = None,
+        radio_correction: str | None = None,
     ) -> str:
         observations = payload.model_dump(exclude={"laws", "personality_presets"})
         if photo_first_seen_ticks and observations["photos"] is not None:
@@ -965,7 +1011,9 @@ class AgentService:
             ]
         # Issue #241: per-tick facts ride in the latest user message so the
         # system instruction stays constant across ticks.
-        directives = self._current_tick_directives(payload, pending_events)
+        directives = self._current_tick_directives(
+            payload, pending_events, radio_correction
+        )
         if directives:
             observations["current_tick_directives"] = directives
         return json.dumps(observations, ensure_ascii=False, separators=(",", ":"))
@@ -1107,6 +1155,7 @@ class AgentService:
         self,
         payload: TickRequest,
         pending_events: dict[int, list[Event]] | None = None,
+        radio_correction: str | None = None,
     ) -> list[str]:
         """Per-tick prompt facts carried in the latest user message (#241).
 
@@ -1123,9 +1172,16 @@ class AgentService:
                 "Tick 6: use toggle_sensors as your sole action to enable the security overlay. "
             )
         elif payload.tick_id == 9:
+            # Issue #252: only claim "Common" when this tick actually offers it, so the
+            # scripted first words never name a channel the guard would suppress.
+            if payload.radio_channels is None or "Common" in payload.radio_channels:
+                channel_phrase = "on Common"
+            else:
+                channel_phrase = "on a listed channel"
             directives.append(
                 "Tick 9: introduce yourself as the station AI using status.name in one brief "
-                "say_radio message on Common. Do not invent details or claim unperformed actions. "
+                f"say_radio message {channel_phrase}. Do not invent details or claim unperformed "
+                "actions. "
             )
         elif payload.tick_id == 10:
             directives.append(
@@ -1152,6 +1208,38 @@ class AgentService:
                 "For <crew_pda>, reply privately with pda_message to that event's exact ref. "
                 "Use another channel only when explicitly requested and lawful. "
             )
+        # Issue #252: the game owns radio channel names and its acceptance set moves with
+        # tuning, so restate this tick's vocabulary instead of trusting the model's memory
+        # of department names. The list itself rides along in the observations dump; this
+        # directive carries the enforcement wording and the known-invalid examples.
+        if payload.radio_channels is not None:
+            if payload.radio_channels:
+                directives.append(
+                    "say_radio this tick: channel must be exactly one of: "
+                    + ", ".join(payload.radio_channels)
+                    + ". Any other value -- including 'Default', 'None' and frequency numbers "
+                      "-- is suppressed before dispatch. "
+                )
+            else:
+                directives.append(
+                    "No radio channels are usable this tick; do not propose say_radio actions. "
+                )
+        if radio_correction is not None:
+            shown = "".join(
+                char for char in radio_correction if char.isalnum() or char in " -_./()"
+            )[:40].strip()
+            if shown:
+                directives.append(
+                    f"Your previous say_radio used channel '{shown}', which was suppressed "
+                    "before dispatch because it is not a usable radio channel. Use only the "
+                    "channel names listed in this tick's radio_channels. "
+                )
+            else:
+                directives.append(
+                    "Your previous say_radio proposed a malformed channel name and was "
+                    "suppressed before dispatch. Use only the channel names listed in this "
+                    "tick's radio_channels. "
+                )
         camera_requested = any(
             result.type == "jump_to_camera" for result in payload.action_results
         )

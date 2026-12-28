@@ -1037,8 +1037,13 @@ def test_long_conversation_uses_reported_compressed_usage_without_rotation(insta
         # added must re-derive this window (and likely bump both files together).
         # 32000 is still small enough that a regression to byte-counting instead of
         # reported usage rotates well inside these 20 turns.
+        # Recalibrated for flashdim/tgstation-agent#252 (radio-channel vocabulary:
+        # +304 bytes of serialized schema): the live full-request estimate now
+        # measures 25996 with the same input, so sending needs >= 32020; 32400
+        # keeps ~380 of headroom and still matches test_context_budget.py's
+        # calibrated context value.
         session = GeminiLiveProvider(
-            api_key="test-key", budget=RequestBudget(32000, 1024),
+            api_key="test-key", budget=RequestBudget(32400, 1024),
             compression_trigger_tokens=5000, compression_target_tokens=2000,
         ).create_session()
         for _ in range(20):

@@ -311,6 +311,8 @@
       "additionalProperties": false,
       "properties": {
         "channel": {
+          "maxLength": 64,
+          "minLength": 1,
           "title": "Channel",
           "type": "string"
         },

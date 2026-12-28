@@ -37,12 +37,16 @@ def test_seeded_replay_is_reproducible_and_distinguishes_outcomes(live):
         assert first["outcomes"]["quiet"] > 0
         assert first["outcomes"]["provider_error"] == 2
         assert first["injected_outcomes"] == {
+            "fabricated_channel_suppressed": 1,
             "malformed_rejected": 1, "provider_failure_observed": 1
         }
         assert first["proposed_actions"] == 3
         assert first["observed_results"] == {"ok": 1, "failed": 1,
                                              "unmatched": 0, "missing": 1}
-        assert first["properties"]["law_checks"] == 13
+        # 15 (was 13): ticks 14 and 15 are now processed instead of skipped because
+        # tick_diff hashes the radio vocabulary (issue #252) -- tick 14 carries it and
+        # tick 15 differs from tick 14's baseline.
+        assert first["properties"]["law_checks"] == 15
         assert first["properties"]["injection_checks"] == 1
         assert all(value == 0 for key, value in first["properties"].items()
                    if key.endswith(("failures", "accepted")))
@@ -100,7 +104,10 @@ def test_five_minute_round_at_default_cadence():
     report = asyncio.run(run_replay(scenario))
     assert scenario.ticks * scenario.cadence_seconds == 5 * 60
     assert report["executed"] == 5 * 60
-    assert report["cases"]["quiet"] == 5 * 60 - 12
+    assert report["cases"]["quiet"] == 5 * 60 - 13
     assert report["incomplete"] == report["missing_outcomes"] == 0
-    assert report["request"]["max_history_pairs"] == 10
+    # 12 (was 10): ticks 14/15 are no longer skipped after tick_diff started
+    # hashing the radio vocabulary (issue #252), so the observed history window
+    # now reaches the MAX_HISTORY_TURNS cap instead of topping out at 10.
+    assert report["request"]["max_history_pairs"] == 12
     assert report["properties"]["reset_failures"] == 0

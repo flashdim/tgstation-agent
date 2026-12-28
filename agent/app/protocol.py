@@ -26,6 +26,14 @@ MAX_RECORD_ITEMS = 10
 MAX_PAYLOAD_BYTES = 64 * 1024
 MAX_STATUS_LINE_LENGTH = 40
 CALL_SHUTTLE_REASON_MIN_LENGTH = 12
+# Issue #252: the per-tick radio vocabulary the TG serializer accepts for say_radio; each
+# entry is bounded like a status line, and lists are capped to keep prompt/dump cost stable.
+MAX_RADIO_CHANNEL_LENGTH = 64
+MAX_RADIO_CHANNELS = 32
+RadioChannel = Annotated[str, Field(
+    min_length=1, max_length=MAX_RADIO_CHANNEL_LENGTH,
+    description="A channel name exactly as TG's say_radio acceptance check compares it",
+)]
 MAX_DISPLAY_OPTION_LENGTH = 64
 
 Text = Annotated[str, Field(max_length=MAX_TEXT)]
@@ -681,6 +689,11 @@ class TickRequest(_Model):
     laws: list[Law]
     status: Status
     camera: Camera
+    radio_channels: list[RadioChannel] | None = Field(
+        default=None, max_length=MAX_RADIO_CHANNELS,
+        description="Radio channels the game currently accepts for say_radio, exactly as "
+                    "TG's acceptance check compares them; null when unreported (#252)",
+    )
     photos: list[StoredPhoto] | None = Field(
         default=None,
         max_length=MAX_STORED_PHOTOS,
@@ -717,7 +730,9 @@ class TickRequest(_Model):
 
 class SayRadio(_Model):
     type: Literal["say_radio"]
-    channel: str
+    # Bounded like the other display options (#252): the game, not the model, owns the
+    # accepted channel names, and an unbounded echo of a fabricated one is prompt-injection bait.
+    channel: DisplayOption
     message: Text
 
 
