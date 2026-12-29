@@ -245,7 +245,17 @@ optional guards turn that sawtooth into logged, declined work instead of wasted 
   so pacing slows an oversized context instead of deadlocking the agent, and each admission is
   re-priced (settled) against the turn's measured post-call usage once it completes, so a
   growing context does not drift under-counted; failed turns keep their estimate, which may
-  still have consumed quota. Declines log `generation.paced_skip` (`result=tpm_budget`) and return the tick's existing
+  still have consumed quota.
+  `LLM_TPM_RESERVE_MODE` (`marginal`, default; or `net`) picks what one admitted turn reserves
+  (#259). Marginal books only the input growth the turn adds over the session's previously
+  measured context — the observed growth of the last completed turn, with a one-time
+  full-context charge on the session's first reserved turn; net keeps reserving the full
+  measured prompt every turn. Production evidence drove the default: steady-state TPM gauges
+  read ~10-25K while single billed turns reported 38-60K net-of-cached, and the cumulative
+  reservation throttled the agent to ~one turn per minute far below any observed enforcement
+  line. If enforcement is ever observed to bill cumulatively (gauges pinning at the budget
+  under marginal pacing), `net` restores the conservative upper bound without a redeploy.
+  Declines log `generation.paced_skip` (`result=tpm_budget`) and return the tick's existing
   degraded response shape with error kind `paced_skip`, so input retention and retry marking
   behave exactly like any other failed generation. The OpenAI-compatible path does not report
   usage, so pacing there is inert until it tracks `prompt_token_count`.
