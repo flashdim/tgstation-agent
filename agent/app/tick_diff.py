@@ -32,10 +32,6 @@ class TickDiff:
             "laws": [law.model_dump(mode="json") for law in tick.laws],
             "status": tick.status.model_dump(mode="json"),
             "station_name": tick.station_name,
-            # Issue #252: the per-tick radio vocabulary is part of the model context
-            # (the standing directive quotes it), so a changed channel list means new
-            # information and must force regeneration instead of an unchanged skip.
-            "radio_channels": sorted(tick.radio_channels or ()),
             "camera": {
                 "area": tick.camera.area,
                 "camera_ref": tick.camera.camera_ref,
@@ -57,14 +53,6 @@ class TickDiff:
                 "entities": entities,
                 "truncated": tick.snapshot.truncated if tick.snapshot is not None else False,
             },
-            "photos": (
-                [
-                    {"ref": photo.ref, "name": photo.name}
-                    for photo in sorted(tick.photos or (), key=lambda item: item.ref)
-                ]
-                if tick.photos is not None
-                else None
-            ),
         }
         encoded = json.dumps(context, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
         return hashlib.sha256(encoded.encode("utf-8")).digest()

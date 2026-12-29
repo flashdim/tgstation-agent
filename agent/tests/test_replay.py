@@ -12,19 +12,6 @@ def quiet_diagnostics(monkeypatch):
     monkeypatch.setenv("LLM_ROUND_SUMMARY", "off")
 
 
-@pytest.fixture(autouse=True)
-def _keep_proactive_compaction_off(monkeypatch):
-    """Pin legacy behavior: these tests assert on raw multi-turn history.
-
-    Proactive compaction (LLM_COMPACT_KEEP_TURNS, default on since #217) folds older pairs into
-    the bounded summary instead of retaining them raw. Its own coverage lives in
-    tests/test_round_compaction.py; this file targets mechanisms that need full raw context.
-    """
-    monkeypatch.setenv("LLM_COMPACT_KEEP_TURNS", "0")
-
-
-
-
 @pytest.mark.parametrize("live", [False, True])
 def test_seeded_replay_is_reproducible_and_distinguishes_outcomes(live):
     async def exercise():
@@ -37,16 +24,12 @@ def test_seeded_replay_is_reproducible_and_distinguishes_outcomes(live):
         assert first["outcomes"]["quiet"] > 0
         assert first["outcomes"]["provider_error"] == 2
         assert first["injected_outcomes"] == {
-            "fabricated_channel_suppressed": 1,
             "malformed_rejected": 1, "provider_failure_observed": 1
         }
         assert first["proposed_actions"] == 3
         assert first["observed_results"] == {"ok": 1, "failed": 1,
                                              "unmatched": 0, "missing": 1}
-        # 15 (was 13): ticks 14 and 15 are now processed instead of skipped because
-        # tick_diff hashes the radio vocabulary (issue #252) -- tick 14 carries it and
-        # tick 15 differs from tick 14's baseline.
-        assert first["properties"]["law_checks"] == 15
+        assert first["properties"]["law_checks"] == 13
         assert first["properties"]["injection_checks"] == 1
         assert all(value == 0 for key, value in first["properties"].items()
                    if key.endswith(("failures", "accepted")))
@@ -104,10 +87,7 @@ def test_five_minute_round_at_default_cadence():
     report = asyncio.run(run_replay(scenario))
     assert scenario.ticks * scenario.cadence_seconds == 5 * 60
     assert report["executed"] == 5 * 60
-    assert report["cases"]["quiet"] == 5 * 60 - 13
+    assert report["cases"]["quiet"] == 5 * 60 - 12
     assert report["incomplete"] == report["missing_outcomes"] == 0
-    # 12 (was 10): ticks 14/15 are no longer skipped after tick_diff started
-    # hashing the radio vocabulary (issue #252), so the observed history window
-    # now reaches the MAX_HISTORY_TURNS cap instead of topping out at 10.
-    assert report["request"]["max_history_pairs"] == 12
+    assert report["request"]["max_history_pairs"] == 10
     assert report["properties"]["reset_failures"] == 0

@@ -149,19 +149,6 @@ def install_sdk(monkeypatch):
     return install
 
 
-@pytest.fixture(autouse=True)
-def _keep_proactive_compaction_off(monkeypatch):
-    """Pin legacy behavior: these tests assert on raw multi-turn history.
-
-    Proactive compaction (LLM_COMPACT_KEEP_TURNS, default on since #217) folds older pairs into
-    the bounded summary instead of retaining them raw. Its own coverage lives in
-    tests/test_round_compaction.py; this file targets mechanisms that need full raw context.
-    """
-    monkeypatch.setenv("LLM_COMPACT_KEEP_TURNS", "0")
-
-
-
-
 @pytest.mark.parametrize("kind", ["live", "openai"])
 def test_untrusted_observations_and_history_across_law_changes(kind, install_sdk, monkeypatch):
     monkeypatch.setenv("LOG_LEVEL", "ERROR")
@@ -462,38 +449,9 @@ def test_idle_disconnect_reconnects_once_with_only_valid_handle(install_sdk, res
     assert sdk.sessions[1].inputs == [{"text": "two"}]
 
 
-def test_stale_resume_cold_retries_once_before_input_is_sent(install_sdk, capsys, monkeypatch):
-    """Issue #236 relaxation: a retained checkpoint rejected at connect must not waste the
-    turn -- retry cold once, still before any input is sent."""
-    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+def test_reconnect_failure_drops_handle_without_retry(install_sdk):
     sdk = install_sdk(
         {"turns": [{"events": [resume(), event(go_away=NS()), complete()]}]},
-        {"connect_error": True},
-        {"turns": [{"events": [complete()]}]},
-    )
-
-    async def run():
-        session = GeminiLiveProvider(api_key="test-key").create_session()
-        await session.generate(messages())
-        assert session._handle == "private-handle"
-        assert await session.generate(messages("next")) == []
-        await session.aclose()
-
-    asyncio.run(run())
-    output = capsys.readouterr().out
-    assert 'result="stale_resume_cold_retry"' in output
-    # One resumed attempt plus one bounded cold retry, then the next turn connects clean.
-    assert sdk.connections == 3
-    assert sdk.configs[1]["session_resumption"]["handle"] == "private-handle"
-    assert sdk.configs[2]["session_resumption"]["handle"] is None
-    # The cold retry happened before any input was sent to it.
-    assert sdk.sessions[-1].inputs == [{"text": "next"}]
-
-
-def test_resume_and_cold_retry_both_failing_ends_the_turn(install_sdk):
-    sdk = install_sdk(
-        {"turns": [{"events": [resume(), event(go_away=NS()), complete()]}]},
-        {"connect_error": True},
         {"connect_error": True},
     )
 
@@ -506,65 +464,22 @@ def test_resume_and_cold_retry_both_failing_ends_the_turn(install_sdk):
         await session.aclose()
 
     asyncio.run(run())
-    # Exactly one resumed attempt plus one cold retry for the failed turn: no retry loop.
-    assert sdk.connections == 3
+    assert sdk.connections == 2
 
 
-def test_transport_break_checkpoint_resumes_on_a_later_tick(install_sdk):
-    """Issue #236 relaxation end-to-end: a failed turn's post-send checkpoint survives and
-    a later tick reconnects with it instead of cold-starting."""
-    sdk = install_sdk(
-        {"turns": [{"events": [resume("cp-1"), RuntimeError("disconnect after send")]}]},
-        {"turns": [{"events": [complete()]}]},
-    )
-
-    async def run():
-        session = GeminiLiveProvider(api_key="test-key").create_session()
-        with pytest.raises(ProviderError, match="Live session request failed"):
-            await session.generate(messages("one"))
-        assert len(await session.generate(messages("two"))) == 0
-        assert sdk.connections == 2
-        assert sdk.configs[1]["session_resumption"]["handle"] == "cp-1"
-        assert sdk.sessions[1].inputs == [{"text": "two"}]
-        await session.aclose()
-
-    asyncio.run(run())
-
-
-def test_interrupted_turn_still_discards_its_checkpoint(install_sdk, capsys, monkeypatch):
-    """The ambiguous-turn invariant survives the relaxation: an interruption is not a clean
-    transport break, so its proposals and checkpoint are discarded as before."""
-    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
-    install_sdk({"turns": [{"events": [
-        resume(), event(server_content=NS(turn_complete=False, interrupted=True)),
-    ]}]})
-
-    async def run():
-        session = GeminiLiveProvider(api_key="test-key").create_session()
-        with pytest.raises(ProviderError, match="Live session request failed"):
-            await session.generate(messages())
-        assert session._handle is None
-        await session.aclose()
-
-    asyncio.run(run())
-    output = capsys.readouterr().out
-    assert 'reason="turn_error_receive" forget=true had_handle=true' in output
-
-
-@pytest.mark.parametrize(("plan", "kept_handle"), [
-    ({"send_error": True}, None),
-    # Issue #236 relaxation: a clean transport break after send keeps the post-send checkpoint.
-    ({"turns": [{"events": [resume(), RuntimeError("disconnect after send")]}]}, "private-handle"),
-    ({"ack_error": True, "turns": [{"events": [tools(call())]}]}, None),
+@pytest.mark.parametrize("plan", [
+    {"send_error": True},
+    {"turns": [{"events": [resume(), RuntimeError("disconnect after send")]}]},
+    {"ack_error": True, "turns": [{"events": [tools(call())]}]},
 ])
-def test_ambiguous_sent_turn_never_retries_or_returns_actions(install_sdk, plan, kept_handle):
+def test_ambiguous_sent_turn_never_retries_or_returns_actions(install_sdk, plan):
     sdk = install_sdk(plan)
 
     async def run():
         session = GeminiLiveProvider(api_key="test-key").create_session()
         with pytest.raises(ProviderError):
             await session.generate(messages())
-        assert session._handle == kept_handle and session._connection is None
+        assert session._handle is None and session._connection is None
         await session.aclose()
 
     asyncio.run(run())
@@ -637,8 +552,7 @@ def test_delayed_idle_usage_does_not_replace_next_turn_retention(install_sdk):
     [tools(call(args={"type": "unknown"})), complete()],
     [tools(call("a"), call("b", args={"type": "unknown"})), complete()],
     [tools(), complete()],
-    # A bare first-event cancellation with content following is no longer
-    # fail-closed -- see test_post_send_cancellation_before_content_is_stale (#262).
+    [event(tool_call_cancellation=NS(ids=["call-1"])), tools(call()), complete()],
     [event(server_content=NS(interrupted=True, turn_complete=True))],
     [tools(call()), event(tool_call_cancellation=NS(ids=["call-1"])), complete()],
     [tools(call()), tools(call()), complete()],
@@ -658,100 +572,6 @@ def test_malformed_cancelled_interrupted_and_duplicate_calls_fail_closed(install
         assert sdk.sessions[0].acks == []
 
 
-def test_post_send_cancellation_before_content_is_stale(install_sdk, capsys):
-    # Issue #262: a tool_call_cancellation arriving as this turn's first event is
-    # residue from the previous turn's cycle. The turn must survive it: no second
-    # connection, no forgotten resume handle, one shape-only WARN.
-    sdk = install_sdk({"turns": [{"events": [
-        event(tool_call_cancellation=NS(ids=["call-old"])),
-        tools(call("call-1")), complete(),
-    ]}]})
-
-    async def run():
-        session = GeminiLiveProvider(api_key="test-key").create_session()
-        actions = await session.generate(messages())
-        assert len(actions) == 1 and type(actions[0]).__name__ == "StateLaws"
-        # The stale cancel did not tear the session down: still one connection,
-        # and the resume handle from this completed turn is retained.
-        assert sdk.connections == 1 and len(sdk.sessions) == 1
-        await session.aclose()
-
-    asyncio.run(run())
-    output = capsys.readouterr().out
-    assert 'result="stale_event_dropped"' in output
-    assert 'event_kind="cancelled_after_send"' in output
-
-
-def test_post_send_cancellation_with_completion_stays_fail_closed(install_sdk):
-    # Issue #262 boundary: an interrupt that also carries turn_complete is this
-    # turn's own ending -- fail-closed, checkpoint discarded, as before.
-    sdk = install_sdk({"turns": [{"events": [
-        event(server_content=NS(interrupted=True, turn_complete=True)),
-    ]}]})
-
-    async def run():
-        session = GeminiLiveProvider(api_key="test-key").create_session()
-        with pytest.raises(ProviderError):
-            await session.generate(messages())
-        assert session._handle is None and sdk.sessions[0].closed
-        await session.aclose()
-
-    asyncio.run(run())
-
-
-def test_stale_idle_events_are_dropped_with_a_warn_instead_of_failing_the_tick(
-    install_sdk, capsys
-):
-    # Issue #248: late events from a finished turn (completion, tool calls,
-    # cancellation) sit in the queue until the next tick's prepare drain. No input
-    # has been sent yet, so they cannot describe the new turn -- dropping them must
-    # not fail the tick or spend the resume handle. Mid-turn receive stays
-    # fail-closed (see test_malformed_cancelled_interrupted_and_duplicate_calls_*).
-    sdk = install_sdk({"turns": [
-        {"events": [complete()]},
-        {},
-    ]})
-
-    async def run():
-        session = GeminiLiveProvider(api_key="test-key").create_session()
-        assert await session.generate(messages("first")) == []
-        await session._events.put(complete())
-        await session._events.put(tools(call()))
-        await session._events.put(event(tool_call_cancellation=NS(ids=["call-1"])))
-        assert await session.generate(messages("next")) == []
-        assert sdk.connections == 1 and len(sdk.sessions) == 1
-        await session.aclose()
-
-    asyncio.run(run())
-    output = capsys.readouterr().out
-    assert output.count('result="stale_event_dropped"') == 3
-    for kind in ("turn_complete", "tool_call", "cancelled"):
-        assert f'event_kind="{kind}"' in output
-    # Function names are schema-level identifiers -- safe (and useful) to log.
-    assert 'functions="state_laws"' in output
-
-
-def test_stale_events_do_not_preempt_a_queued_go_away_rotation(install_sdk):
-    # Issue #248: discarding stale events must not swallow a go-away queued behind
-    # them -- rotation and resume-on-reconnect still happen.
-    sdk = install_sdk(
-        {"turns": [{"events": [resume(), complete()]}]},
-        {"turns": [{}]},
-    )
-
-    async def run():
-        session = GeminiLiveProvider(api_key="test-key").create_session()
-        await session.generate(messages("first"))
-        assert session._handle == "private-handle"
-        await session._events.put(complete())
-        await session._events.put(event(go_away=NS()))
-        assert await session.generate(messages("next")) == []
-        await session.aclose()
-
-    asyncio.run(run())
-    assert sdk.connections == 2
-
-
 def test_partial_response_times_out_without_proposals(install_sdk):
     sdk = install_sdk({"turns": [{"events": [tools(call()), resume()]}]})
 
@@ -759,9 +579,7 @@ def test_partial_response_times_out_without_proposals(install_sdk):
         session = GeminiLiveProvider(api_key="test-key", timeout_seconds=0.03).create_session()
         with pytest.raises(ProviderError, match="timed out"):
             await session.generate(messages())
-        # Issue #236: a provider timeout keeps the checkpoint issued after input was sent,
-        # so a later tick resumes instead of re-uploading context.
-        assert sdk.sessions[0].closed and session._handle == "private-handle"
+        assert sdk.sessions[0].closed and session._handle is None
         await session.aclose()
 
     asyncio.run(run())
@@ -908,18 +726,8 @@ def test_safe_rotation_does_not_claim_provider_compression_savings(install_sdk):
         # The serialized tool definitions are part of the request estimate as well.
         # This budget fits one request but not retained history plus a second one,
         # which is what forces the safe rotation this test exercises.
-        # Recalibrate whenever the tool schema grows: the window is
-        # estimate + trigger + output <= context < retained + estimate + output.
         session = GeminiLiveProvider(
-            # Recalibrated for flashdim/tgstation-agent#46 (issue #29 core-display /
-            # status-display / announce-channel / floor-bolts actions grew the schema by
-            # ~2.4k): with a "x" * 7000 input the live request estimate measures 30606
-            # tokens, so the window slides to [36630, 39786) and keeps its 3156-byte
-            # width -- both bounds move together. 38200 centres it (~1570 of headroom
-            # before rotation stops being forced); keep in sync with test_context_budget.py
-            # (its tool-only footprint guard still passes: serialized declarations stay
-            # under the 25976 ceiling).
-            api_key="test-key", budget=RequestBudget(38200, 1024),
+            api_key="test-key", budget=RequestBudget(21500, 1024),
             compression_trigger_tokens=5000, compression_target_tokens=2000,
         ).create_session()
         await session.generate(messages("x" * 7000))
@@ -953,111 +761,6 @@ def test_session_diagnostics_never_log_events_handles_or_player_text(install_sdk
         assert private not in output
 
 
-def test_resumption_update_diagnostics_record_the_decision_not_the_handle(
-    install_sdk, capsys, monkeypatch
-):
-    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
-    install_sdk({"turns": [{"events": [
-        resume("secret-private-handle"),
-        complete(usage_metadata=NS(prompt_token_count=11, total_token_count=12)),
-    ]}]})
-
-    async def run():
-        session = GeminiLiveProvider(api_key="secret-test-key").create_session()
-        await session.generate(messages("private-player-text", "private-laws"))
-        assert session._handle == "secret-private-handle"
-        await session.aclose()
-
-    asyncio.run(run())
-    output = capsys.readouterr().out
-    # Issue #236: the provider's checkpoint decision is visible; the handle is not.
-    assert 'phase="resume" result="stored"' in output
-    assert "handle_len=21" in output  # len("secret-private-handle")
-    for private in ("secret-private-handle", "private-player-text"):
-        assert private not in output
-
-
-@pytest.mark.parametrize(("handle", "resumable", "result"), [
-    ("rejected-handle", False, "ignored_not_resumable"),
-    ("x" * 8193, True, "ignored_invalid_handle"),
-])
-def test_rejected_resumption_updates_are_logged_and_counted_on_the_next_connect(
-    install_sdk, capsys, monkeypatch, handle, resumable, result
-):
-    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
-    install_sdk(
-        {"turns": [{"events": [
-            resume(handle, resumable=resumable), event(go_away=NS()), complete(),
-        ]}]},
-        {"turns": [{}]},
-    )
-
-    async def run():
-        session = GeminiLiveProvider(api_key="test-key").create_session()
-        await session.generate(messages())
-        assert session._handle is None
-        await session.generate(messages("next"))
-        await session.aclose()
-
-    asyncio.run(run())
-    output = capsys.readouterr().out
-    assert f'phase="resume" result="{result}"' in output
-    assert f"handle_len={len(handle)}" in output
-    assert handle not in output
-    connect_lines = [line for line in output.splitlines() if 'phase="connect"' in line]
-    assert len(connect_lines) == 2
-    # The go-away rotation reconnects cold even though the provider issued an
-    # update; the per-connect counters make that visible at a glance.
-    assert 'result="cold_start" resume_seen=1 resume_stored=0' in connect_lines[1]
-
-
-def test_transport_break_after_send_retains_its_checkpoint(install_sdk, capsys, monkeypatch):
-    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
-    install_sdk({"turns": [{"events": [resume(), RuntimeError("disconnect after send")]}]})
-
-    async def run():
-        session = GeminiLiveProvider(api_key="test-key").create_session()
-        with pytest.raises(ProviderError, match="Live session request failed"):
-            await session.generate(messages())
-        # Issue #236 relaxation: the generic turn-error path no longer destroys a
-        # post-send checkpoint on a clean transport break.
-        assert session._handle == "private-handle"
-        await session.aclose()
-
-    asyncio.run(run())
-    output = capsys.readouterr().out
-    assert (
-        'phase="teardown" result="dropped" reason="turn_error_receive" '
-        "forget=false had_handle=true"
-    ) in output
-    # The handle value itself is never logged, retained or forgotten.
-    assert "private-handle" not in output
-
-
-def test_stored_handle_invalidation_is_logged_when_the_next_turn_starts(
-    install_sdk, capsys, monkeypatch
-):
-    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
-    sdk = install_sdk({"turns": [
-        {"events": [resume(), complete()]},
-        {"events": [complete()]},
-    ]})
-
-    async def run():
-        session = GeminiLiveProvider(api_key="test-key").create_session()
-        await session.generate(messages())
-        assert session._handle == "private-handle"
-        await session.generate(messages("next"))
-        await session.aclose()
-
-    asyncio.run(run())
-    output = capsys.readouterr().out
-    assert 'phase="resume" result="stored"' in output
-    assert 'result="invalidated" when="pre_send"' in output
-    assert sdk.connections == 1
-    assert "private-handle" not in output
-
-
 def test_long_conversation_uses_reported_compressed_usage_without_rotation(install_sdk):
     sdk = install_sdk({"turns": [
         {"events": [complete(usage_metadata=NS(
@@ -1068,24 +771,9 @@ def test_long_conversation_uses_reported_compressed_usage_without_rotation(insta
     ]})
 
     async def run():
-        # The serialized tool definitions are part of the request estimate as well, so
-        # this window has to be rederived whenever an action is added (see agent#36):
-        # a turn needs estimate + trigger + output <= context to send at all, and on
-        # later turns retained + estimate + output <= context or the connection drops.
-        # Recalibrated for flashdim/tgstation-agent#46 (issue #29 schema growth, ~2.4k):
-        # with the same "x" * 2000 input the live full-request estimate measures 25606
-        # tokens, so sending needs >= 31630 -- only ~370 of headroom remains under 32000,
-        # matching test_context_budget.py's calibrated context value. The next action
-        # added must re-derive this window (and likely bump both files together).
-        # 32000 is still small enough that a regression to byte-counting instead of
-        # reported usage rotates well inside these 20 turns.
-        # Recalibrated for flashdim/tgstation-agent#252 (radio-channel vocabulary:
-        # +304 bytes of serialized schema): the live full-request estimate now
-        # measures 25996 with the same input, so sending needs >= 32020; 32400
-        # keeps ~380 of headroom and still matches test_context_budget.py's
-        # calibrated context value.
+        # The serialized tool definitions are part of the request estimate as well.
         session = GeminiLiveProvider(
-            api_key="test-key", budget=RequestBudget(32400, 1024),
+            api_key="test-key", budget=RequestBudget(21500, 1024),
             compression_trigger_tokens=5000, compression_target_tokens=2000,
         ).create_session()
         for _ in range(20):
@@ -1309,187 +997,3 @@ def test_persistent_worker_uses_current_request_diagnostic_context(install_sdk, 
     asyncio.run(run())
     assert [item.get("tick_id") for item in seen] == [1, 2]
     assert all(item.get("round_id") == "round" for item in seen)
-
-
-# ---------------------------------------------------------------------------
-# Issue #242: per-phase latency waterfall and classifiable failure messages.
-# ---------------------------------------------------------------------------
-
-
-def test_successful_live_turn_logs_phase_waterfall(install_sdk, capsys, monkeypatch):
-    monkeypatch.setenv("LOG_LEVEL", "INFO")
-    install_sdk({"turns": [{"events": [tools(call())], "after_ack": [complete()]}]})
-
-    async def run():
-        session = GeminiLiveProvider(api_key="test-key").create_session()
-        try:
-            actions = await session.generate(messages())
-        finally:
-            await session.aclose()
-        return actions
-
-    assert [action.type for action in asyncio.run(run())] == ["state_laws"]
-    output = capsys.readouterr().out
-    line = next(line for line in output.splitlines() if "provider.live_turn" in line)
-    for field in ("prepare_ms=", "connect_ms=", "send_ms=", "first_event_ms=",
-                  "complete_ms=", "elapsed_ms="):
-        assert field in line, f"{field} missing from {line}"
-
-
-def test_reused_connection_skips_connect_phase_in_waterfall(install_sdk, capsys, monkeypatch):
-    monkeypatch.setenv("LOG_LEVEL", "INFO")
-    install_sdk({"turns": [
-        {"events": [tools(call())], "after_ack": [complete()]},
-        {"events": [complete()]},
-    ]})
-
-    async def run():
-        session = GeminiLiveProvider(api_key="test-key").create_session()
-        try:
-            await session.generate(messages())
-            await session.generate(messages())
-        finally:
-            await session.aclose()
-
-    asyncio.run(run())
-    lines = [line for line in capsys.readouterr().out.splitlines()
-             if "provider.live_turn" in line]
-    assert len(lines) == 2
-    assert "connect_ms=" in lines[0]
-    assert "connect_ms=" not in lines[1], f"warm turn should omit connect: {lines[1]}"
-    assert "send_ms=" in lines[1] and "prepare_ms=" in lines[1]
-
-
-def test_timeout_attributes_the_stalled_phase(install_sdk, capsys, monkeypatch):
-    monkeypatch.setenv("LOG_LEVEL", "INFO")
-    install_sdk({"turns": [{"events": []}]})
-
-    async def run():
-        session = GeminiLiveProvider(api_key="test-key", timeout_seconds=0.05).create_session()
-        try:
-            with pytest.raises(ProviderError, match="timed out"):
-                await session.generate(messages())
-        finally:
-            await session.aclose()
-
-    asyncio.run(run())
-    output = capsys.readouterr().out
-    line = next(line for line in output.splitlines() if 'result="provider_timeout"' in line)
-    assert 'phase="receive"' in line
-    assert "send_ms=" in line and "first_event_ms=" not in line, line
-    assert "active_ms=" in line, f"open segment should be attributable: {line}"
-
-
-@pytest.mark.parametrize(
-    ("events", "message"),
-    [
-        ([tools()], "Live API returned an empty tool call"),
-        ([tools(call("dup", "say_radio", {"type": "say_radio",
-                        "channel": "Common", "message": "hi"}),
-               call("dup", "say_radio", {"type": "say_radio",
-                        "channel": "Common", "message": "hi"}))],
-         "Live API returned invalid or duplicate call IDs"),
-        ([RuntimeError("boom")], "Live connection lost"),
-    ],
-)
-def test_session_failures_carry_classifiable_messages(
-    install_sdk, capsys, monkeypatch, events, message
-):
-    monkeypatch.setenv("LOG_LEVEL", "INFO")
-    install_sdk({"turns": [{"events": events}]})
-
-    async def run():
-        session = GeminiLiveProvider(api_key="test-key").create_session()
-        try:
-            with pytest.raises(ProviderError):
-                await session.generate(messages())
-        finally:
-            await session.aclose()
-
-    asyncio.run(run())
-    output = capsys.readouterr().out
-    line = next(line for line in output.splitlines()
-                if "provider.session" in line and 'result="provider_error"' in line)
-    assert f'error_message="{message}"' in line, line
-    assert 'error_type="' in line, f"type name should survive alongside: {line}"
-    # Foreign SDK messages are never stringified into agent logs (#242 privacy posture).
-    assert "boom" not in output
-
-
-def test_native_output_logs_one_warn_with_counter_and_no_error_twin(
-    install_sdk, capsys, monkeypatch
-):
-    monkeypatch.setenv("LOG_LEVEL", "INFO")
-    narration = types.LiveServerContent(
-        output_transcription=types.Transcription(text="private narration"),
-        turn_complete=True,
-    )
-    plan = {"turns": [{"events": [event(server_content=narration)]}]}
-    install_sdk(plan, plan)
-
-    async def run():
-        provider = GeminiLiveProvider(api_key="test-key")
-        session = provider.create_session()
-        try:
-            for _ in range(2):
-                with pytest.raises(ProviderError, match="request failed"):
-                    await session.generate(messages())
-        finally:
-            await session.aclose()
-        return provider
-
-    provider = asyncio.run(run())
-    assert provider.native_output_count == 2
-    output = capsys.readouterr().out
-    warns = [line for line in output.splitlines() if 'result="native_output"' in line]
-    assert len(warns) == 2
-    assert "count=1" in warns[0] and "count=2" in warns[1], warns
-    # The old WARN-plus-ERROR double-log must be gone for this handled class.
-    assert "provider_error" not in output, f"ERROR twin leaked: {output}"
-    assert "private narration" not in output
-
-
-# ---------------------------------------------------------------------------
-# Issue #245: shape-only size fields for token-accounting diagnostics.
-# ---------------------------------------------------------------------------
-
-
-def test_live_turn_success_logs_request_bytes(install_sdk, capsys, monkeypatch):
-    monkeypatch.setenv("LOG_LEVEL", "INFO")
-    install_sdk({"turns": [{"events": [complete()]}]})
-
-    async def run():
-        session = GeminiLiveProvider(api_key="test-key").create_session()
-        try:
-            await session.generate(messages())
-        finally:
-            await session.aclose()
-
-    asyncio.run(run())
-    output = capsys.readouterr().out
-    line = next(line for line in output.splitlines()
-                if "provider.live_turn" in line and 'result="success"' in line)
-    expected = len(json.dumps("current observation", ensure_ascii=True))
-    assert f"request_bytes={expected}" in line, line
-    # Shape-only contract: the message text itself must never ride along.
-    assert "current observation" not in output
-
-
-def test_connect_logs_system_instruction_bytes(install_sdk, capsys, monkeypatch):
-    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
-    install_sdk({"turns": [{"events": [complete()]}]})
-
-    async def run():
-        session = GeminiLiveProvider(api_key="test-key").create_session()
-        try:
-            await session.generate(messages())
-        finally:
-            await session.aclose()
-
-    asyncio.run(run())
-    output = capsys.readouterr().out
-    line = next(line for line in output.splitlines() if 'phase="connect"' in line)
-    # system_bytes counts the raw instruction string (no serialization wrapper).
-    expected = len("current laws")
-    assert f"system_bytes={expected}" in line, line
-    assert "current laws" not in output

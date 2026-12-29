@@ -38,10 +38,8 @@ compression does not replace these request and output limits.
 By default, successful ticks schedule a local, asynchronous **extractive**, not model-generated,
 summary of successfully committed user observations as complete history pairs are evicted by the
 12-turn cap or request budget. It records tick ID, camera area, AI health and power, and up to four
-alert/system event texts per observation. Radio/speech event texts, pending failed events, and
-laws are never selected; with proactive compaction enabled (below), records may instead carry
-compacted proposals (type, channel, short message text, refs) and result outcome flags from the
-dropped turns. Alert/system text and
+alert/system event texts per observation. Crew radio/speech, player and entity names, action
+proposals, action results, pending failed events, and laws are not selected. Alert/system text and
 area can nevertheless contain sensitive or player-controlled information: do not assume the summary
 is anonymized. Event text and area are length-limited and escaped, and the entire summary is escaped
 again in the current user observation under `older_untrusted_summary`. It is never a system message,
@@ -75,16 +73,6 @@ summary content. For safe inspection, use those diagnostics at the default `LOG_
 redaction, so restrict access and retention and do not share them. No summary-inspection endpoint or
 durable storage is provided.
 
-**Proactive compaction** (`LLM_COMPACT_KEEP_TURNS`, default `4`; set to `0` or an invalid value
-to disable) keeps only that many recent
-observation turns raw per round and folds older complete pairs into the same bounded summary at
-retention time, synchronously and deterministically instead of waiting for budget eviction. That
-path bypasses the 16,384-byte input ceiling and busy-job skips, never awaits a summarizer or model,
-and stays capped at 2,048 serialized bytes with oldest records dropped first; escaping, untrusted
-provenance and staleness caveats above apply unchanged. A `context.compaction` diagnostic reports
-compacted turns and summary size without content. The knob is independent of `LLM_ROUND_SUMMARY`,
-which still governs the asynchronous budget-eviction summaries described here.
-
 Set `LLM_ROUND_SUMMARY=off` before startup to disable collection and injection. If changed in a
 running process, the next tick for each round clears its local summary and invalidates its job.
 Targeted `/reset` clears that round; global `/reset` and shutdown clear all rounds, cancel jobs and
@@ -109,11 +97,7 @@ the model. A failed generation forces a retry on the next tick. Skips are report
 
 Current laws are setup-time system instructions. This implementation does **not** assume an in-session
 instruction-update API: any system-instruction change, including an empty lawset, discards the old
-connection and resumption handle before generation. To keep that cold start rare (#241), the system
-instruction is a per-round constant apart from law edits and personality: scheduled-behavior hints, the
-PDA-reply policy and the camera-destination policy ride in `current_tick_directives` inside the latest
-user message instead, scoped to that tick by an explicit trust carve-out. Build-time attribution
-(`prompt.system_segments`) logs which dynamic segment changed when the instruction does. Cold starts do not replay old conversation history.
+connection and resumption handle before generation. Cold starts do not replay old conversation history.
 The current observation, current laws and bounded communication ledger remain available; older
 conversational context may be lost. Tool replies acknowledge validated proposals as **not executed**.
 Actions are published only after turn completion; the game still validates and executes them.
@@ -146,19 +130,10 @@ Reported prompt/output usage informs the retained-context safety estimate. When 
 the estimate grows conservatively from serialized input, reserved output and tool replies; it does not
 assume compression saved anything. Reaching the remaining context safety cap causes a cold rotation,
 not replay of the full history. This may discard remote context earlier than the provider would.
-Two size fields support token-accounting diagnostics (#245), shape-only and never content: a
-successful `provider.live_turn` line reports `request_bytes`, the serialized user message actually
-sent that turn, and
-`provider.session` connect lines report `system_bytes`, the system instruction at connect time;
-neither ever logs content.
 
 Resumption handles are private, bounded, in-memory state, never diagnostics. At safe turn boundaries,
-a GoAway or idle connection loss may cause a single reconnect with the latest resumable handle. A sent
-turn that fails on a clean transport break keeps the checkpoint the provider issued after its input was
-sent, so a later tick resumes that context instead of re-uploading history; a retained checkpoint
-rejected at connect triggers one bounded cold retry before the turn fails. A provider timeout keeps a
-post-send checkpoint under the same rule; cancellation and shutdown still discard stale work. An
-interrupted or protocol-invalid turn is still not automatically replayed or resumed: its proposals are
+a GoAway or idle connection loss may cause a single reconnect with the latest resumable handle.
+An interrupted or ambiguous sent turn is not automatically replayed or resumed: its proposals are
 discarded and the connection/handle cleared. A failed reconnect returns empty actions; a later tick or
 explicit retry may cold-start. Recovery stays within the provider timeout and total generation deadline.
 HTTP waiter cancellation does not cancel shared generation, but reset, generation cancellation and
@@ -199,22 +174,17 @@ endpoint reachable from the container. When switching an existing `.env` to a cu
 clear or replace the Gemini fallback explicitly; a fallback must be supported by that endpoint.
 
 Keep **provider timeout < agent deadline < DM `AI_AGENT_TIMEOUT_SECONDS`**. With the agent defaults
-of 10s/11s, configure the game timeout to greater than 11s (its current default is 10s).
+of 9s/10s, configure the game timeout to greater than 10s (its current default is 10s).
 The coordinated game default for `AI_AGENT_TICK_INTERVAL_DS` is `10` (1 second), down from `30`.
 This is a delay **after processing a completed response**, not a 1-second generation deadline or
 start-to-start period. The single-in-flight lock and roughly 1-second subsystem polling granularity
 still apply; explicit game configuration overrides the default. Lower intervals increase request
 frequency and cost. Do not shorten provider timeouts to compensate for slow inference.
-The OpenAI-compatible provider additionally retries transient failures (connection errors, HTTP 5xx)
-up to `LLM_TRANSIENT_RETRIES` times (default 1; `0` disables), attempting each retry only while the
-remaining generation-deadline budget allows and capping its per-request timeout accordingly. With
-`LLM_FALLBACK_TRANSIENT=on`, exhausted transient retries may also switch to the fallback model once.
-Fallback is attempted once after an explicit HTTP/API 429 in all cases; Gemini Live performs no
-same-model retries. Both providers share the original generation deadline across attempts. Gemini
-Live also shares its provider timeout across attempts; the OpenAI-compatible provider applies its
-timeout to each request. Fallback is not a switch to a local server, and may also be rate limited.
-Provider errors log exception type/status plus a bounded, sanitized summary and structured
-provider code when the SDK exposes them; raw exception text and
+Fallback is attempted once only after an explicit HTTP/API 429. Both providers share the original
+generation deadline across attempts. Gemini Live also shares its provider timeout across attempts;
+the OpenAI-compatible provider applies its timeout to each request. Fallback is not a switch to a
+local server, and may also be rate limited. Provider errors log exception type/status plus a bounded,
+sanitized summary and structured provider code when the SDK exposes them; raw exception text and
 response bodies are not logged. Do not enable HTTP debug logging with production credentials.
 
 `POST /tick` and `POST /reset` require `Authorization: Bearer $AGENT_TOKEN`; `GET /health` is public.
@@ -226,51 +196,6 @@ replays share a bounded in-memory response cache; conflicts and stale IDs return
 ensure exactly-once game execution or deduplicate restored events sent under a new tick ID. See
 [protocol replay behavior](docs/protocol.md#tick-replay-behavior) for reset, failure and eviction details.
 
-### Quota-aware pacing and failure backoff
-
-Live rounds on the free tier can be silently throttled: turns die mid-stream as transport drops
-with no HTTP 429, while console TPM gauges pinball against the limit line (issue #257). Two
-optional guards turn that sawtooth into logged, declined work instead of wasted quota:
-
-- **TPM pacer** (`LLM_TPM_BUDGET`, `LLM_TPM_WINDOW_SECONDS`, default 48,000 tokens/60s).
-  Before each generation the agent reserves the session's last measured input cost —
-  `prompt_token_count` minus `cached_content_token_count` (issue #259: production TPM gauges
-  read well below raw prompt figures on turns reporting cached content, so reserving the raw
-  number overbooks the window and declines turns with real headroom) — into a rolling
-  one-minute window; a turn that would push projected usage past the budget is declined
-  without calling the provider. Gemini documents 65,000 input TPM for `gemini-4-live`
-  on the free tier, but observed enforcement has run lower (~52K) with silent drops above it,
-  so the default is conservative and tunable. Turns before a session's first usage report pass
-  through unreserved rather than guessing, an empty window always admits one oversized turn
-  so pacing slows an oversized context instead of deadlocking the agent, and each admission is
-  re-priced (settled) against the turn's measured post-call usage once it completes, so a
-  growing context does not drift under-counted; failed turns keep their estimate, which may
-  still have consumed quota.
-  `LLM_TPM_RESERVE_MODE` (`marginal`, default; or `net`) picks what one admitted turn reserves
-  (#259). Marginal books only the input growth the turn adds over the session's previously
-  measured context — the observed growth of the last completed turn, with a one-time
-  full-context charge on the session's first reserved turn; net keeps reserving the full
-  measured prompt every turn. Production evidence drove the default: steady-state TPM gauges
-  read ~10-25K while single billed turns reported 38-60K net-of-cached, and the cumulative
-  reservation throttled the agent to ~one turn per minute far below any observed enforcement
-  line. If enforcement is ever observed to bill cumulatively (gauges pinning at the budget
-  under marginal pacing), `net` restores the conservative upper bound without a redeploy.
-  Declines log `generation.paced_skip` (`result=tpm_budget`) and return the tick's existing
-  degraded response shape with error kind `paced_skip`, so input retention and retry marking
-  behave exactly like any other failed generation. The OpenAI-compatible path does not report
-  usage, so pacing there is inert until it tracks `prompt_token_count`.
-- **Failure breaker** (`LLM_BREAKER_THRESHOLD`, `LLM_BREAKER_BASE_SECONDS`,
-  `LLM_BREAKER_MAX_SECONDS`; default 3 failures, 10s base, 120s cap). After that many
-  consecutive `provider_error`, `provider_timeout`, or `generation_deadline` outcomes the agent
-  declines further generations for a cooldown that doubles per extra consecutive failure, then
-  lets one probe through; success resets the streak. Local `context_budget_exceeded` outcomes do
-  not count — they are a sizing problem, not provider distress. Opening logs a WARN
-  `quota.breaker`; cooldown declines log `generation.paced_skip` with `result=breaker_cooldown`.
-
-Both are wired at startup (`agent.pacing` boot line records the active configuration) and can be
-disabled independently by setting their budget/threshold to `0`. They pace *sending*; they do not
-reduce per-turn context size, which is what issues #237/#238 address.
-
 ## Diagnostics and privacy
 
 The `LOG_LEVEL` environment variable controls application logging (default `INFO`:
@@ -279,10 +204,7 @@ The `LOG_LEVEL` environment variable controls application logging (default `INFO
 indirection toward or from the game server (`TGS`) or the LLM provider (`LLM`), and `-- (AGENT)`
 marks agent-internal events. `WARN` adds provider fallback switches and timeouts; `ERROR` restricts
 output to startup failures, provider or TGS unavailability, and crashes; `DEBUG` additionally emits
-raw JSON request/response bodies. On successful startup, an `agent.boot` line records the provider,
-model and endpoint, followed by an `agent.tools` line that lists every exposed tool name (sorted, as
-indexed `tool_NN` fields) plus the count and serialized schema size — a capability check that needs no
-tick traffic or DEBUG output. API keys and secret-looking fields are sanitized as `[REDACTED]`,
+raw JSON request/response bodies. API keys and secret-looking fields are sanitized as `[REDACTED]`,
 but `DEBUG` can still contain player text. Recreate the container after changing `.env`.
 
 Set `LLM_TRAFFIC_REPORT=on` to additionally print a readable, single-line report for each validated
@@ -322,13 +244,8 @@ examples, and fields vary by event. A completed tick with no proposed actions ca
 success; an empty action list alone does not distinguish that from a timeout or other failure.
 Standalone Gemini Live calls emit `provider.phase` summary records for setup, history/input sends and
 receive. Persistent round sessions emit metadata-only lifecycle/turn records; they never log raw SDK
-events or resumption handles. At `DEBUG` level those records also expose the resumption handle
-lifecycle: every checkpoint decision the provider issues (`phase="resume"`: stored, not resumable or
-invalid, with the handle length only), deliberate invalidations, a stale-resume cold retry at connect,
-each connection teardown with its trigger and whether it destroyed or retained a stored handle
-(`phase="teardown"`), and per-session counters of updates seen and stored on every connect line. This distinguishes a provider that never issues
-resumable handles from one whose handles are dropped locally. Usage values, where supplied, describe
-actual provider counts rather than local budget estimates.
+events or resumption handles. Usage values, where supplied, describe actual provider counts rather
+than local budget estimates.
 
 Detailed mode may include request, prompt, response, and provider diagnostic data. Sanitization and
 redaction are defense-in-depth and cannot guarantee that sensitive player content will be removed.
@@ -353,9 +270,7 @@ docker compose logs -f tgstation-agent
 ```
 
 Correlated provider attempt and result records can help investigate provider behavior; fallback is
-attempted once after an explicit HTTP/API 429 and within the generation deadline. Bounded same-model
-retries of transient failures emit `provider.retry` records with a coarse error class, retry number,
-backoff sleep, and remaining budget, or a `skipped` reason when no retry fit within it. A
+attempted once only after an explicit HTTP/API 429 and within the generation deadline. A
 model-proposed action is not proof that the agent accepted it, that the game server accepted it, or
 that it was delivered/executed in-game. Check the corresponding agent and game-server outcomes
 before drawing conclusions. A quiet successful tick (no proposed actions) is distinct from an error
@@ -487,7 +402,7 @@ you want to reclaim its disk space; `docker compose down` does not delete it.
 **CPU results are experimental, not real-time defaults.** In an earlier 4-vCPU GitHub runner sample,
 Gemini took 0.5–0.8s. These are tiny samples, not compliance or long-round benchmarks.
 The CPU probes explicitly use 180s request / 185s generation budgets, which are unsuitable for the
-game's default 10 s HTTP timeout. For isolated CPU experiments, set those agent values explicitly;
+game's default 10s HTTP timeout. For isolated CPU experiments, set those agent values explicitly;
 before any in-game use, measure realistic context and set a longer game timeout too.
 Do not increase production budgets just to make a smoke test pass.
 
@@ -512,12 +427,9 @@ below and from actual game execution.
 
 `/health` checks the HTTP process, not provider configuration, model readiness or tool calling.
 The opt-in test below sends synthetic data through `/tick` and requires a valid, nonempty
-`say_radio` action on Common. It never executes a game action. Three samples run by default and
-each sample gets up to two independent rolls (`TGAGENT_PROBE_SAMPLES`,
-`TGAGENT_PROBE_ROLLS_PER_SAMPLE`); the probe passes on a strict majority of samples, so one
-transient miss does not redden CI while systematic failures still do (#220). Each Live roll sends
-retained history; each local roll sends one. Samples use separate round IDs, so this is not a
-long-round test.
+`say_radio` action on Common. It never executes a game action. Each Live attempt sends two ticks in
+the same round to exercise retained history; each local attempt sends one. Attempts use separate
+round IDs, so this is not a long-round test.
 
 ```bash
 cd agent
@@ -527,7 +439,7 @@ cd agent
 TGAGENT_LIVE_LLM=1 TGAGENT_PROBE_PROVIDER=gemini-live pytest -q -s --log-cli-level=WARNING tests/test_live_llm.py
 ```
 
-The tests do not load `.env` automatically. With no timeout overrides they use production 10s/11s
+The tests do not load `.env` automatically. With no timeout overrides they use production 9s/10s
 budgets; slower isolated CPU runs must explicitly export their longer values.
 The **LLM integration probes** workflow validates cloud/CPU/GPU Compose configurations, downloads and
 cache failures. It starts CPU models through the actual Compose profile and separately probes the

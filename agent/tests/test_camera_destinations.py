@@ -95,10 +95,7 @@ def test_jump_uses_current_destination_and_defers_communications(ref):
     assert json.loads(provider.calls[0][-1]["content"])["camera"]["destinations"] == [
         {"ref": item["ref"], "name": item["name"]} for item in DESTINATIONS
     ]
-    # Issue #241: the camera policy rides in current_tick_directives (user
-    # message), not the system instruction.
-    directives = json.loads(provider.calls[0][-1]["content"])["current_tick_directives"]
-    assert any("Wait for subsequent camera and snapshot perception" in d for d in directives)
+    assert "Wait for subsequent camera and snapshot perception" in provider.calls[0][0]["content"]
 
 
 def test_omitted_destinations_reuse_the_retained_list():
@@ -188,11 +185,9 @@ def test_later_perception_and_result_are_passed_to_model(ok):
     assert observation["camera"]["area"] == ("Foyer" if ok else "AI Chamber")
     assert observation["action_results"] == [result]
     assert bool(observation["snapshot"]["entities"]) is ok
-    # Issue #241: camera-policy guidance lives in the user-message directives.
-    directives = json.loads(provider.calls[1][-1]["content"])["current_tick_directives"]
-    assert any("A failed, missing, delayed, or conflicting result does not prove a switch" in d
-               for d in directives)
-    assert any("Use the latest perception" in d for d in directives)
+    prompt = provider.calls[1][0]["content"]
+    assert "A failed, missing, delayed, or conflicting result does not prove a switch" in prompt
+    assert "Use the latest perception" in prompt
 
 
 def test_removed_destination_is_not_reused_from_history():
