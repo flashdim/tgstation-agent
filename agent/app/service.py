@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, field
 
 from app import diagnostics
 from app.ledger import ResponseLedger
-from app.pacing import FailureBreaker, TpmPacer, measured_prompt_tokens
+from app.pacing import Admission, FailureBreaker, TpmPacer, estimated_turn_tokens
 from app.personality import PersonalityProfile, profile_for_round
 from app.protocol import (
     MAX_EVENTS,
@@ -417,7 +417,7 @@ class AgentService:
                     if session.provider is None and factory is not None:
                         session.provider = factory()
                     provider = session.provider if factory is not None else self.provider
-                    paced = self._paced_skip(provider)
+                    paced, reservation = self._paced_skip(provider)
                     if paced is not None:
                         raise _PacedSkip(paced)
                     fits = getattr(provider, "request_fits", None)
@@ -491,6 +491,10 @@ class AgentService:
                         session.ledger.followup_pending = True
                     async with asyncio.timeout(self.generation_deadline_seconds):
                         actions = await provider.generate(messages)
+                        # Re-price the admission with the turn's real measured
+                        # cost now that usage is in (#259); failures keep their
+                        # estimate, which may still have consumed quota.
+                        self._settle_admission(reservation, provider)
                         generated_action_count = len(actions)
                 except _PacedSkip as paced:
                     outcome = "paced_skip"
@@ -895,12 +899,13 @@ class AgentService:
 
         session.summary_task = asyncio.create_task(update())
 
-    def _paced_skip(self, provider: object) -> dict[str, object] | None:
-        """Quota-admission decision for one generation (#257).
+    def _paced_skip(self, provider: object) -> tuple[dict[str, object] | None, Admission | None]:
+        """Quota-admission decision for one generation (#257, refined by #259).
 
-        Returns diagnostic details when this tick must be paced instead of sent
-        to the provider; ``None`` means proceed (reserving the admission window
-        when the turn's cost is known).
+        Returns ``(details, reservation)``: a non-``None`` ``details`` means this
+        tick must be paced instead of sent to the provider; otherwise the turn may
+        proceed and ``reservation`` is its window entry (settle it via
+        :meth:`_settle_admission` once the call reports real usage).
         """
         if self.breaker is not None:
             remaining = self.breaker.cooldown_remaining()
@@ -909,23 +914,32 @@ class AgentService:
                     "result": "breaker_cooldown",
                     "cooldown_remaining_s": round(remaining, 1),
                     "consecutive_failures": self.breaker.consecutive,
-                }
+                }, None
         if self.pacer is None:
-            return None
-        estimated = measured_prompt_tokens(provider)
+            return None, None
+        estimated = estimated_turn_tokens(provider)
         if estimated is None:
             # No measured usage yet (session start): pass through unreserved
             # rather than guessing from byte counts; the first completed turn
             # anchors the window.
-            return None
-        if not self.pacer.admit(estimated):
+            return None, None
+        reservation = self.pacer.admit(estimated)
+        if reservation is None:
             return {
                 "result": "tpm_budget",
                 "estimated_tokens": estimated,
                 "window_used_tokens": self.pacer.used(),
                 "budget_tokens": self.pacer.budget_tokens,
-            }
-        return None
+            }, None
+        return None, reservation
+
+    def _settle_admission(self, reservation: Admission | None, provider: object) -> None:
+        """Re-price an admitted turn against its measured post-call cost (#259)."""
+        if reservation is None or self.pacer is None:
+            return
+        actual = estimated_turn_tokens(provider)
+        if actual is not None:
+            self.pacer.settle(reservation, actual)
 
     def _retain_failed_inputs(self, payload: TickRequest, session: RoundSession) -> None:
         events = [

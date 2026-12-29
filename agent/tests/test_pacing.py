@@ -12,7 +12,7 @@ from app.pacing import (
     DEFAULT_TPM_WINDOW_SECONDS,
     FailureBreaker,
     TpmPacer,
-    measured_prompt_tokens,
+    estimated_turn_tokens,
     pacing_from_environment,
 )
 from app.protocol import Action, TickRequest
@@ -113,6 +113,30 @@ def test_pacer_rejects_bad_configuration():
         TpmPacer(window_seconds=0)
 
 
+def test_pacer_settle_reprices_a_reservation_after_the_call():
+    pacer = TpmPacer(budget_tokens=100, clock=FakeClock())
+    first = pacer.admit(60)
+    pacer.settle(first, 20)  # the turn cost far less than estimated (#259)
+    assert pacer.used() == 20
+    assert pacer.admit(80) is not None  # would have failed against the stale 60
+
+
+def test_pacer_settle_ignores_invalid_and_stale_admissions():
+    clock = FakeClock()
+    pacer = TpmPacer(budget_tokens=100, window_seconds=60, clock=clock)
+    stale = pacer.admit(90)
+    clock.advance(61)  # the entry ages out of the window
+    pacer.settle(stale, 5)  # detached entry: harmless no-op
+    assert pacer.used() == 0
+    pacer.settle(None, 10)
+    current = pacer.admit(30)
+    pacer.settle(current, -4)  # negative measurement ignored
+    pacer.settle(current, True)  # bools are not measurements
+    assert pacer.used() == 30
+    pacer.settle(current, 50)
+    assert pacer.used() == 50
+
+
 # --- FailureBreaker ---------------------------------------------------------
 
 
@@ -163,9 +187,25 @@ def test_breaker_rejects_bad_configuration():
     (SimpleNamespace(last_usage={"prompt_token_count": "x"}), None),
     (SimpleNamespace(last_usage={"cached_content_token_count": 9}), None),
     (SimpleNamespace(last_usage={"prompt_token_count": 42}), 42),
+    # #259: cached content is not billed against TPM at full weight, so
+    # reservations go in net of it.
+    (
+        SimpleNamespace(
+            last_usage={"prompt_token_count": 56858, "cached_content_token_count": 14336}
+        ),
+        42522,
+    ),
+    # An unusable cached count falls back to the full prompt.
+    (SimpleNamespace(last_usage={"prompt_token_count": 50, "cached_content_token_count": -5}), 50),
+    (
+        SimpleNamespace(last_usage={"prompt_token_count": 50, "cached_content_token_count": "x"}),
+        50,
+    ),
+    # Fully cached content still reserves one token-worth of accounting floor.
+    (SimpleNamespace(last_usage={"prompt_token_count": 50, "cached_content_token_count": 50}), 0),
 ])
-def test_measured_prompt_tokens(provider, expected):
-    assert measured_prompt_tokens(provider) == expected
+def test_estimated_turn_tokens(provider, expected):
+    assert estimated_turn_tokens(provider) == expected
 
 
 def test_pacing_defaults_from_environment():
@@ -256,6 +296,40 @@ def test_unmeasured_turns_pass_through_without_reserving():
     )
     assert [response.error for response in responses] == [None, None]
     assert provider.calls == 2
+
+
+class SettlingProvider(Provider):
+    """Reports cached-content usage after each call, like a live session (#259)."""
+
+    def __init__(self):
+        super().__init__(prompt_tokens=60)
+        self.usage_by_call = [
+            {"prompt_token_count": 80, "cached_content_token_count": 60},  # net 20
+            {"prompt_token_count": 95, "cached_content_token_count": 76},  # net 19
+        ]
+
+    async def generate(self, messages):
+        if self.calls < len(self.usage_by_call):
+            self.last_usage = self.usage_by_call[self.calls]
+        return await super().generate(messages)
+
+
+def test_admissions_settle_to_measured_cost_so_growth_does_not_overbook():
+    pacer = TpmPacer(budget_tokens=100, clock=FakeClock())
+    provider = SettlingProvider()  # estimated 60; measures net 20, then net 19
+    service = AgentService(provider, pacer=pacer)
+    sessions = SessionStore()
+
+    async def scenario():
+        first = await service.process_tick(tick(1), sessions)  # reserves 60, settles to 20
+        # Against a stale raw window (60 + 80 > 100) the second turn would be
+        # declined; net reservations and settlement admit it.
+        return first, await service.process_tick(tick(2), sessions)
+
+    first, second = asyncio.run(scenario())
+    assert first.error is None and second.error is None
+    assert provider.calls == 2
+    assert pacer.used() == 39  # settled costs: 20 + 19
 
 
 def test_breaker_paces_until_cooldown_expires_then_allows_one_probe(capsys):

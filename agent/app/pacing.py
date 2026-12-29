@@ -8,8 +8,10 @@ feeding that sawtooth by declining generations the provider would likely drop.
 Two independent, optional components (``None`` disables each):
 
 - :class:`TpmPacer` - a rolling one-minute admission window over *measured*
-  input tokens. Each admitted turn reserves its estimated cost; turns that
-  would push the window past ``budget_tokens`` are declined instead of sent.
+  input tokens, reserved net of cached content and settled against each
+  turn's post-call usage (issue #259). Each admitted turn reserves its
+  estimated cost; turns that would push the window past ``budget_tokens``
+  are declined instead of sent.
   Gemini documents 65,000 input TPM for ``gemini-4-live`` on the free tier
   (aistudio rate-limit docs, confirmed 2026-12-28), but the production
   dashboard's limit line reads ~52-58K and bursts above it are dropped rather
@@ -22,11 +24,14 @@ Two independent, optional components (``None`` disables each):
   (``base_seconds``, doubling per extra consecutive failure, capped at
   ``max_seconds``) instead of spending quota on a doomed call every tick.
 
-Estimates come from the Live session's last reported ``prompt_token_count``
-(context moves little between turns), so a turn before a session's first usage
-report passes through unreserved rather than guessing from byte counts. The
-reservation is not settled against the real post-call usage; at current prompt
-sizes relative to the budget this second-order error is not worth the state.
+Estimates come from the Live session's last reported usage (context moves
+little between turns): the measured prompt minus ``cached_content_token_count``,
+because production TPM gauges have read well below raw ``prompt_token_count`` on
+every turn reporting cached content (issue #259). A turn before a session's first
+usage report passes through unreserved rather than guessing from byte counts, and
+each admission is re-priced against the turn's real measured cost when it
+completes, so a growing context does not drift under-counted. Failed turns keep
+their estimate: they may still have consumed quota.
 """
 
 import math
@@ -34,6 +39,7 @@ import os
 import time
 from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from app.provider import (
     ProviderConfigurationError,
@@ -50,14 +56,39 @@ DEFAULT_BREAKER_BASE_SECONDS = 10.0
 DEFAULT_BREAKER_MAX_SECONDS = 120.0
 
 
-def measured_prompt_tokens(provider: object) -> int | None:
-    """Last reported prompt size of a Live session provider, when available."""
-    usage = getattr(provider, "last_usage", None)
-    if isinstance(usage, dict):
-        value = usage.get("prompt_token_count")
-        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-            return value
+def _non_negative_usage_field(usage: dict, name: str) -> int | None:
+    value = usage.get(name)
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
     return None
+
+
+def estimated_turn_tokens(provider: object) -> int | None:
+    """Pacer cost estimate for the next turn of a Live session provider.
+
+    The measured prompt minus cached content (#259): production TPM gauges read
+    well below raw ``prompt_token_count`` on turns reporting a
+    ``cached_content_token_count``, so reserving the raw figure overbooks the
+    window by 2-18K tokens per turn and declines turns with real headroom. An
+    absent or unusable cached count falls back to the full prompt; no usable
+    prompt returns ``None`` (the unreserved pass-through at session start).
+    """
+    usage = getattr(provider, "last_usage", None)
+    if not isinstance(usage, dict):
+        return None
+    prompt = _non_negative_usage_field(usage, "prompt_token_count")
+    if not prompt:
+        return None
+    cached = _non_negative_usage_field(usage, "cached_content_token_count") or 0
+    return max(prompt - cached, 0)
+
+
+@dataclass
+class Admission:
+    """One reserved window entry; :meth:`TpmPacer.settle` re-prices it (#259)."""
+
+    at: float
+    tokens: int
 
 
 class TpmPacer:
@@ -74,29 +105,48 @@ class TpmPacer:
         self.budget_tokens = budget_tokens
         self.window_seconds = window_seconds
         self._clock = clock
-        self._admissions: deque[tuple[float, int]] = deque()
+        self._admissions: deque[Admission] = deque()
 
     def used(self) -> int:
         """Tokens reserved inside the current window (entries outside it drop)."""
-        return sum(tokens for _, tokens in self._window())
+        return sum(item.tokens for item in self._window())
 
-    def admit(self, estimated_tokens: int) -> bool:
+    def admit(self, estimated_tokens: int) -> Admission | None:
         """Reserve ``estimated_tokens`` unless the window would exceed budget.
 
         Declines without reserving when the turn must be paced. An empty window
         always admits so oversized turns are slowed to one per window instead
-        of starving forever.
+        of starving forever. The returned :class:`Admission` is the turn's
+        window entry; hand it to :meth:`settle` once the real cost is known.
         """
         now = self._clock()
         entries = self._window(now)
-        if entries and sum(tokens for _, tokens in entries) + estimated_tokens > self.budget_tokens:
-            return False
-        self._admissions.append((now, estimated_tokens))
-        return True
+        if entries and sum(item.tokens for item in entries) + estimated_tokens > self.budget_tokens:
+            return None
+        admission = Admission(at=now, tokens=estimated_tokens)
+        self._admissions.append(admission)
+        return admission
 
-    def _window(self, now: float | None = None) -> list[tuple[float, int]]:
+    def settle(self, admission: Admission | None, measured_tokens: int) -> None:
+        """Re-price a reservation with the turn's real measured cost (#259).
+
+        Settlements for admissions that already aged out of the window are
+        harmless no-ops: the entry is detached from the deque and can no longer
+        affect any admission decision. Non-integer or negative measurements are
+        ignored rather than zeroing a reservation on garbage; failed turns never
+        settle and keep their (conservative) estimate.
+        """
+        if admission is None:
+            return
+        if isinstance(measured_tokens, bool) or not isinstance(measured_tokens, int):
+            return
+        if measured_tokens < 0:
+            return
+        admission.tokens = measured_tokens
+
+    def _window(self, now: float | None = None) -> list[Admission]:
         now = self._clock() if now is None else now
-        while self._admissions and now - self._admissions[0][0] >= self.window_seconds:
+        while self._admissions and now - self._admissions[0].at >= self.window_seconds:
             self._admissions.popleft()
         return list(self._admissions)
 
