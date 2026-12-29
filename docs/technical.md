@@ -232,15 +232,17 @@ Live rounds on the free tier can be silently throttled: turns die mid-stream as 
 with no HTTP 429, while console TPM gauges pinball against the limit line (issue #257). Two
 optional guards turn that sawtooth into logged, declined work instead of wasted quota:
 
-- **TPM pacer** (`LLM_TPM_BUDGET`, `LLM_TPM_WINDOW_SECONDS`, default 48,000 tokens/60s).
+- **TPM pacer** (`LLM_TPM_BUDGET`, `LLM_TPM_WINDOW_SECONDS`, default 87,000 tokens/60s).
   Before each generation the agent reserves the session's last measured input cost —
   `prompt_token_count` minus `cached_content_token_count` (issue #259: production TPM gauges
   read well below raw prompt figures on turns reporting cached content, so reserving the raw
-  number overbooks the window and declines turns with real headroom) — into a rolling
-  one-minute window; a turn that would push projected usage past the budget is declined
-  without calling the provider. Gemini documents 65,000 input TPM for `gemini-4-live`
-  on the free tier, but observed enforcement has run lower (~52K) with silent drops above it,
-  so the default is conservative and tunable. Turns before a session's first usage report pass
+  number overbooks the window and declines turns with real headroom), scaled by
+  `LLM_TPM_BILLING_RATIO` — into a rolling one-minute window; a turn that would push
+  projected usage past the budget is declined without calling the provider. Gemini documents
+  65,000 input TPM for `gemini-4-live` on the free tier, but observed enforcement has run lower
+  (~52-60K) with silent drops above it; because reservations now scale with the billing ratio,
+  the default window is higher than the documented ceiling — calibrated 2026-12-29 against a
+  live round-start meteor storm, where 87,000 capped bursts without dropping steady-state turns. Turns before a session's first usage report pass
   through unreserved rather than guessing, an empty window always admits one oversized turn
   so pacing slows an oversized context instead of deadlocking the agent, and each admission is
   re-priced (settled) against the turn's measured post-call usage once it completes, so a
@@ -248,7 +250,7 @@ optional guards turn that sawtooth into logged, declined work instead of wasted 
   still have consumed quota.
   `LLM_TPM_RESERVE_MODE` (`marginal`, default; or `net`) picks what one admitted turn reserves
   (#259). Marginal reserves each turn's measured net-of-cached prompt scaled by
-  `LLM_TPM_BILLING_RATIO` (default 0.5, #266) — the console's TPM meter has read well below the
+  `LLM_TPM_BILLING_RATIO` (default 0.4, #266) — the console's TPM meter has read well below the
   reported usage fields on every round so far (~18K peak for ~40-50K-net cached turns; even two
   admitted turns in one minute peaked at 18K), consistent with Google counting input after its own
   compression/dedup. An earlier growth-based marginal prediction (#261) was superseded: cache-hit
@@ -257,7 +259,11 @@ optional guards turn that sawtooth into logged, declined work instead of wasted 
   in both directions. Net mode keeps reserving the full measured prompt every turn with the ratio
   ignored — the conservative escape hatch if enforcement is ever observed to bill as the raw usage
   fields suggest (set `LLM_TPM_BILLING_RATIO=1.0` for the same effect while keeping marginal's
-  downward settlement). Tune the ratio from console evidence; it is an env-only knob.
+  downward settlement). Tune the ratio from console evidence; it is an env-only knob. The current
+  calibration trail (2026-12-29): 0.5 over-reserved steady turns to ~1 turn/min; 0.25 under-reserved
+  cold-cache round-start turns (net ~39-49K reserved as ~10-12K) and invited mid-stream drops for a
+  few minutes until the breaker cooled; 0.4 reserves those turns near true billed cost and held a
+  30-turns/min storm peak without provider errors.
   Declines log `generation.paced_skip` (`result=tpm_budget`) and return the tick's existing
   degraded response shape with error kind `paced_skip`, so input retention and retry marking
   behave exactly like any other failed generation. The OpenAI-compatible path does not report
