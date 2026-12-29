@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass, field
 from app import diagnostics
 from app.ledger import ResponseLedger
 from app.pacing import (
+    DEFAULT_TPM_BILLING_RATIO,
     RESERVE_MODE_MARGINAL,
     Admission,
     FailureBreaker,
@@ -130,9 +131,7 @@ class RoundSession:
     summary_task: asyncio.Task | None = None
     summary_revision: int = 0
     tick_diff: TickDiff = field(default_factory=TickDiff)
-    # Observed input-token growth of this session's last completed turn, for
-    # marginal reservation semantics (#259); None until the first measurement.
-    pacer_last_growth: int | None = None
+
 
 
 class SessionStore:
@@ -217,14 +216,19 @@ class AgentService:
         pacer: TpmPacer | None = None,
         breaker: FailureBreaker | None = None,
         tpm_reserve_mode: str = RESERVE_MODE_MARGINAL,
+        tpm_billing_ratio: float = DEFAULT_TPM_BILLING_RATIO,
     ):
         self.provider = provider
         self.generation_deadline_seconds = generation_deadline_seconds
         self.pacer = pacer
         self.breaker = breaker
-        # "marginal" books each turn's measured context growth; "net" reserves
-        # the full measured prompt (#259). Validated at startup in pacing.py.
+        # "marginal" reserves the measured net prompt scaled by the billing
+        # ratio; "net" reserves the full measured prompt, ratio ignored (#259,
+        # #266). Validated at startup in pacing.py.
         self.tpm_reserve_mode = tpm_reserve_mode
+        if not 0 < tpm_billing_ratio <= 1:
+            raise ValueError("tpm_billing_ratio must be in (0, 1]")
+        self.tpm_billing_ratio = tpm_billing_ratio
         self._personality_seed = (
             secrets.token_bytes(32) if personality_seed is None else personality_seed
         )
@@ -430,7 +434,7 @@ class AgentService:
                     if session.provider is None and factory is not None:
                         session.provider = factory()
                     provider = session.provider if factory is not None else self.provider
-                    paced, reservation, admission_pre = self._paced_skip(provider, session)
+                    paced, reservation = self._paced_skip(provider, session)
                     if paced is not None:
                         raise _PacedSkip(paced)
                     fits = getattr(provider, "request_fits", None)
@@ -505,9 +509,9 @@ class AgentService:
                     async with asyncio.timeout(self.generation_deadline_seconds):
                         actions = await provider.generate(messages)
                         # Re-price the admission with the turn's real measured
-                        # cost now that usage is in (#259); failures keep their
-                        # estimate, which may still have consumed quota.
-                        self._settle_admission(reservation, provider, session, admission_pre)
+                        # cost now that usage is in (#259, #266); failures keep
+                        # their estimate, which may still have consumed quota.
+                        self._settle_admission(reservation, provider, session)
                         generated_action_count = len(actions)
                 except _PacedSkip as paced:
                     outcome = "paced_skip"
@@ -914,20 +918,21 @@ class AgentService:
 
     def _paced_skip(
         self, provider: object, session: RoundSession
-    ) -> tuple[dict[str, object] | None, Admission | None, int | None]:
+    ) -> tuple[dict[str, object] | None, Admission | None]:
         """Quota-admission decision for one generation (#257, refined by #259).
 
-        Returns ``(details, reservation, admission_pre)``: a non-``None``
-        ``details`` means this tick must be paced instead of sent to the provider;
-        otherwise the turn may proceed and ``reservation`` is its window entry,
-        priced against the pre-call measured net ``admission_pre`` (settle it via
+        Returns ``(details, reservation)``: a non-``None`` ``details`` means this
+        tick must be paced instead of sent to the provider; otherwise the turn may
+        proceed and ``reservation`` is its window entry (settle it via
         :meth:`_settle_admission` once the call reports real usage).
 
-        In ``marginal`` mode a turn reserves only the input growth it adds over
-        the session's previously measured context — the observed growth of the
-        last completed turn — with a one-time full-context charge on the first
-        reserved turn of a session (#259). ``net`` mode keeps the cumulative
-        reservation every turn.
+        In ``marginal`` mode a turn reserves its measured net-of-cached prompt
+        scaled by ``tpm_billing_ratio`` (#266): production TPM gauges read well
+        below the reported usage fields, consistent with Google counting input
+        after its own compression/dedup. #261's growth-based prediction was
+        superseded — cache-hit churn inflated its reservation and wedged the
+        pacer at one turn per minute. ``net`` mode keeps reserving the full
+        measured prompt every turn, ratio ignored.
         """
         if self.breaker is not None:
             remaining = self.breaker.cooldown_remaining()
@@ -936,23 +941,19 @@ class AgentService:
                     "result": "breaker_cooldown",
                     "cooldown_remaining_s": round(remaining, 1),
                     "consecutive_failures": self.breaker.consecutive,
-                }, None, None
+                }, None
         if self.pacer is None:
-            return None, None, None
+            return None, None
         current = estimated_turn_tokens(provider)
         if current is None:
             # No measured usage yet (session start): pass through unreserved
             # rather than guessing from byte counts; the first completed turn
             # anchors the window.
-            return None, None, None
-        if (
-            self.tpm_reserve_mode == RESERVE_MODE_MARGINAL
-            and session.pacer_last_growth is not None
-        ):
-            estimated = max(session.pacer_last_growth, 0)
+            return None, None
+        if self.tpm_reserve_mode == RESERVE_MODE_MARGINAL:
+            estimated = max(int(current * self.tpm_billing_ratio), 1)
         else:
-            # Session's first reserved turn (cold-start full-context charge)
-            # or net mode: reserve the whole measured prompt.
+            # net mode: reserve the whole measured prompt, ratio ignored (#259).
             estimated = current
         reservation = self.pacer.admit(estimated)
         if reservation is None:
@@ -961,22 +962,22 @@ class AgentService:
                 "estimated_tokens": estimated,
                 "window_used_tokens": self.pacer.used(),
                 "budget_tokens": self.pacer.budget_tokens,
-            }, None, None
-        return None, reservation, current
+            }, None
+        return None, reservation
 
     def _settle_admission(
         self,
         reservation: Admission | None,
         provider: object,
         session: RoundSession,
-        admission_pre: int | None,
     ) -> None:
         """Re-price an admitted turn against its measured post-call usage (#259).
 
-        ``marginal`` mode settles to the growth this turn actually added and
-        records it as the prediction for future turns; a non-positive growth
-        (context evicted downward) leaves both untouched. ``net`` mode settles
-        to the full measured prompt, as before.
+        Both modes settle to the turn's measured net-of-cached prompt; marginal
+        scales it by ``tpm_billing_ratio`` so a window entry always reflects what
+        the TPM meter appears to count rather than the raw usage fields (#266).
+        Settling downward is allowed — a shrunken context frees window capacity
+        instead of ratcheting a stale estimate.
         """
         if reservation is None or self.pacer is None:
             return
@@ -984,10 +985,7 @@ class AgentService:
         if post is None:
             return
         if self.tpm_reserve_mode == RESERVE_MODE_MARGINAL:
-            if admission_pre is not None and post >= admission_pre:
-                growth = post - admission_pre
-                self.pacer.settle(reservation, growth)
-                session.pacer_last_growth = growth
+            self.pacer.settle(reservation, max(int(post * self.tpm_billing_ratio), 1))
         else:
             self.pacer.settle(reservation, post)
 

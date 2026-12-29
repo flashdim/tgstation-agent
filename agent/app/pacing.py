@@ -12,15 +12,17 @@ Two independent, optional components (``None`` disables each):
   turn's post-call usage (issue #259). Each admitted turn reserves its
   estimated cost; turns that would push the window past ``budget_tokens``
   are declined instead of sent. Reservation semantics are selectable via
-  ``LLM_TPM_RESERVE_MODE``: ``marginal`` (default) books the *new* input a
-  turn adds over the session's previously measured context — the observed
-  growth of the last completed turn, with a one-time full-context charge on
-  a session's first reserved turn; ``net`` keeps the cumulative semantics
-  (reserve the full net prompt each turn), the conservative upper bound if
-  enforcement ever bills cumulatively. Production gauges reading ~10-25K TPM
-  in steady state while one billed turn reported 38-60K net-of-cached
-  prompted the marginal default: reserving cumulative numbers throttled the
-  agent to ~one turn per minute far below any observed enforcement limit.
+  ``LLM_TPM_RESERVE_MODE``: ``marginal`` (default) reserves each turn's
+  measured net prompt scaled by ``LLM_TPM_BILLING_RATIO`` (#266) — the
+  console's TPM meter has read well below net-of-cached on every round so far
+  (~18K peak for ~40-50K-net cached turns, and even two admitted turns in one
+  minute peaked at 18K), consistent with Google counting input after its own
+  compression/dedup rather than billing the reported usage fields. #261's
+  growth-based prediction was superseded: cache-hit churn (cached counts
+  swinging 2-10K between turns) inflated its reservation prediction and wedged
+  the pacer at one turn per minute. ``net`` keeps the conservative
+  cumulative semantics — reserve the full net prompt each turn, ratio ignored —
+  if enforcement is ever observed to bill as the raw usage fields suggest.
   Gemini documents 65,000 input TPM for ``gemini-4-live`` on the free tier
   (aistudio rate-limit docs, confirmed 2026-12-28), but the production
   dashboard's limit line reads ~52-58K and bursts above it are dropped rather
@@ -62,6 +64,12 @@ RESERVE_MODE_MARGINAL = "marginal"
 RESERVE_MODE_NET = "net"
 RESERVE_MODES = frozenset({RESERVE_MODE_MARGINAL, RESERVE_MODE_NET})
 DEFAULT_TPM_RESERVE_MODE = RESERVE_MODE_MARGINAL
+
+# Operator-calibrated fraction of the measured net-of-cached prompt that
+# Google's TPM meter actually counts (#266): production gauges read ~18K peak
+# for turns whose net-of-cached was 38-48K. Tune from the console; 1.0
+# reproduces the raw-usage reservation, and ``net`` mode ignores this knob.
+DEFAULT_TPM_BILLING_RATIO = 0.5
 
 # Documented gemini-4-live free-tier ceiling is 65,000 input TPM; production
 # dashboards have shown enforcement nearer ~52K (and silent drops above it),
@@ -222,14 +230,16 @@ def _non_negative_integer_from_environment(name: str, default: int) -> int:
     return value
 
 
-def pacing_from_environment() -> tuple[TpmPacer | None, FailureBreaker | None, str]:
+def pacing_from_environment(
+) -> tuple[TpmPacer | None, FailureBreaker | None, str, float]:
     """Build the pacing guards from ``LLM_*`` environment variables (#257).
 
     ``LLM_TPM_BUDGET=0`` disables the TPM pacer and ``LLM_BREAKER_THRESHOLD=0``
     disables the failure breaker. ``LLM_TPM_RESERVE_MODE`` selects the
-    per-turn reservation semantics (``marginal`` or ``net``, #259).
-    Invalid values raise ``ProviderConfigurationError`` at startup, like the
-    other ``LLM_*`` knobs.
+    per-turn reservation semantics (``marginal`` or ``net``, #259) and
+    ``LLM_TPM_BILLING_RATIO`` scales marginal reservations to what the
+    console's TPM meter appears to count (#266). Invalid values raise
+    ``ProviderConfigurationError`` at startup, like the other ``LLM_*`` knobs.
     """
     budget = _non_negative_integer_from_environment("LLM_TPM_BUDGET", DEFAULT_TPM_BUDGET)
     window = duration_from_environment("LLM_TPM_WINDOW_SECONDS", DEFAULT_TPM_WINDOW_SECONDS)
@@ -243,6 +253,17 @@ def pacing_from_environment() -> tuple[TpmPacer | None, FailureBreaker | None, s
         raise ProviderConfigurationError(
             f"LLM_TPM_RESERVE_MODE must be one of {sorted(RESERVE_MODES)}"
         )
+    ratio_text = os.getenv("LLM_TPM_BILLING_RATIO", str(DEFAULT_TPM_BILLING_RATIO)).strip()
+    try:
+        ratio = float(ratio_text)
+    except ValueError:
+        raise ProviderConfigurationError(
+            "LLM_TPM_BILLING_RATIO must be a number in (0, 1]"
+        ) from None
+    if not math.isfinite(ratio) or not 0 < ratio <= 1:
+        raise ProviderConfigurationError(
+            "LLM_TPM_BILLING_RATIO must be a number in (0, 1]"
+        )
     pacer = TpmPacer(budget, window) if budget > 0 else None
     breaker = FailureBreaker(threshold, base, maximum) if threshold > 0 else None
-    return pacer, breaker, mode
+    return pacer, breaker, mode, ratio
