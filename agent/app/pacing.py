@@ -11,7 +11,16 @@ Two independent, optional components (``None`` disables each):
   input tokens, reserved net of cached content and settled against each
   turn's post-call usage (issue #259). Each admitted turn reserves its
   estimated cost; turns that would push the window past ``budget_tokens``
-  are declined instead of sent.
+  are declined instead of sent. Reservation semantics are selectable via
+  ``LLM_TPM_RESERVE_MODE``: ``marginal`` (default) books the *new* input a
+  turn adds over the session's previously measured context — the observed
+  growth of the last completed turn, with a one-time full-context charge on
+  a session's first reserved turn; ``net`` keeps the cumulative semantics
+  (reserve the full net prompt each turn), the conservative upper bound if
+  enforcement ever bills cumulatively. Production gauges reading ~10-25K TPM
+  in steady state while one billed turn reported 38-60K net-of-cached
+  prompted the marginal default: reserving cumulative numbers throttled the
+  agent to ~one turn per minute far below any observed enforcement limit.
   Gemini documents 65,000 input TPM for ``gemini-4-live`` on the free tier
   (aistudio rate-limit docs, confirmed 2026-12-28), but the production
   dashboard's limit line reads ~52-58K and bursts above it are dropped rather
@@ -45,6 +54,14 @@ from app.provider import (
     ProviderConfigurationError,
     duration_from_environment,
 )
+
+# Reservation semantics for one turn's window charge (#259): marginal books
+# the input growth a turn adds (full context once per session); net reserves
+# the full measured net prompt every turn.
+RESERVE_MODE_MARGINAL = "marginal"
+RESERVE_MODE_NET = "net"
+RESERVE_MODES = frozenset({RESERVE_MODE_MARGINAL, RESERVE_MODE_NET})
+DEFAULT_TPM_RESERVE_MODE = RESERVE_MODE_MARGINAL
 
 # Documented gemini-4-live free-tier ceiling is 65,000 input TPM; production
 # dashboards have shown enforcement nearer ~52K (and silent drops above it),
@@ -205,12 +222,14 @@ def _non_negative_integer_from_environment(name: str, default: int) -> int:
     return value
 
 
-def pacing_from_environment() -> tuple[TpmPacer | None, FailureBreaker | None]:
+def pacing_from_environment() -> tuple[TpmPacer | None, FailureBreaker | None, str]:
     """Build the pacing guards from ``LLM_*`` environment variables (#257).
 
     ``LLM_TPM_BUDGET=0`` disables the TPM pacer and ``LLM_BREAKER_THRESHOLD=0``
-    disables the failure breaker. Invalid values raise
-    ``ProviderConfigurationError`` at startup, like the other ``LLM_*`` knobs.
+    disables the failure breaker. ``LLM_TPM_RESERVE_MODE`` selects the
+    per-turn reservation semantics (``marginal`` or ``net``, #259).
+    Invalid values raise ``ProviderConfigurationError`` at startup, like the
+    other ``LLM_*`` knobs.
     """
     budget = _non_negative_integer_from_environment("LLM_TPM_BUDGET", DEFAULT_TPM_BUDGET)
     window = duration_from_environment("LLM_TPM_WINDOW_SECONDS", DEFAULT_TPM_WINDOW_SECONDS)
@@ -219,6 +238,11 @@ def pacing_from_environment() -> tuple[TpmPacer | None, FailureBreaker | None]:
     )
     base = duration_from_environment("LLM_BREAKER_BASE_SECONDS", DEFAULT_BREAKER_BASE_SECONDS)
     maximum = duration_from_environment("LLM_BREAKER_MAX_SECONDS", DEFAULT_BREAKER_MAX_SECONDS)
+    mode = os.getenv("LLM_TPM_RESERVE_MODE", DEFAULT_TPM_RESERVE_MODE).strip().lower()
+    if mode not in RESERVE_MODES:
+        raise ProviderConfigurationError(
+            f"LLM_TPM_RESERVE_MODE must be one of {sorted(RESERVE_MODES)}"
+        )
     pacer = TpmPacer(budget, window) if budget > 0 else None
     breaker = FailureBreaker(threshold, base, maximum) if threshold > 0 else None
-    return pacer, breaker
+    return pacer, breaker, mode

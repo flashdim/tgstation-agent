@@ -9,6 +9,7 @@ from app.pacing import (
     DEFAULT_BREAKER_MAX_SECONDS,
     DEFAULT_BREAKER_THRESHOLD,
     DEFAULT_TPM_BUDGET,
+    DEFAULT_TPM_RESERVE_MODE,
     DEFAULT_TPM_WINDOW_SECONDS,
     FailureBreaker,
     TpmPacer,
@@ -27,6 +28,7 @@ PACING_ENV = (
     "LLM_BREAKER_THRESHOLD",
     "LLM_BREAKER_BASE_SECONDS",
     "LLM_BREAKER_MAX_SECONDS",
+    "LLM_TPM_RESERVE_MODE",
 )
 
 
@@ -209,21 +211,31 @@ def test_estimated_turn_tokens(provider, expected):
 
 
 def test_pacing_defaults_from_environment():
-    pacer, breaker = pacing_from_environment()
+    pacer, breaker, mode = pacing_from_environment()
     assert pacer.budget_tokens == DEFAULT_TPM_BUDGET
     assert pacer.window_seconds == DEFAULT_TPM_WINDOW_SECONDS
     assert breaker.threshold == DEFAULT_BREAKER_THRESHOLD
     assert breaker.base_seconds == DEFAULT_BREAKER_BASE_SECONDS
     assert breaker.max_seconds == DEFAULT_BREAKER_MAX_SECONDS
+    # Marginal reservation is the default (#259); net keeps legacy semantics.
+    assert mode == DEFAULT_TPM_RESERVE_MODE == "marginal"
+
+
+def test_reserve_mode_is_case_insensitive_and_validated(monkeypatch):
+    monkeypatch.setenv("LLM_TPM_RESERVE_MODE", " NET ")
+    assert pacing_from_environment()[2] == "net"
+    monkeypatch.setenv("LLM_TPM_RESERVE_MODE", "cumulative")
+    with pytest.raises(ProviderConfigurationError):
+        pacing_from_environment()
 
 
 def test_zero_budget_disables_pacer_and_zero_threshold_disables_breaker(monkeypatch):
     monkeypatch.setenv("LLM_TPM_BUDGET", "0")
-    pacer, breaker = pacing_from_environment()
+    pacer, breaker, _mode = pacing_from_environment()
     assert pacer is None and breaker is not None
     monkeypatch.delenv("LLM_TPM_BUDGET")
     monkeypatch.setenv("LLM_BREAKER_THRESHOLD", "0")
-    pacer, breaker = pacing_from_environment()
+    pacer, breaker, _mode = pacing_from_environment()
     assert pacer is not None and breaker is None
 
 
@@ -243,8 +255,8 @@ def test_negative_pacing_budget_rejected(monkeypatch):
 # --- service integration ------------------------------------------------------
 
 
-def paced_run(ticks, provider, pacer=None, breaker=None):
-    service = AgentService(provider, pacer=pacer, breaker=breaker)
+def paced_run(ticks, provider, pacer=None, breaker=None, **service_options):
+    service = AgentService(provider, pacer=pacer, breaker=breaker, **service_options)
     sessions = SessionStore()
 
     async def scenario():
@@ -259,6 +271,7 @@ def test_pacer_declines_second_oversized_turn_before_it_reaches_the_provider():
         [tick(1), tick(2)],
         Provider(prompt_tokens=60),
         pacer=TpmPacer(budget_tokens=100, clock=FakeClock()),
+        tpm_reserve_mode="net",
     )
     first, second = responses
     assert first.error is None and first.actions[0].model_dump() == RADIO
@@ -273,7 +286,7 @@ def test_pacer_capacity_returns_with_the_window(capsys):
     clock = FakeClock()
     pacer = TpmPacer(budget_tokens=100, clock=clock)
     provider = Provider(prompt_tokens=60)
-    service = AgentService(provider, pacer=pacer)
+    service = AgentService(provider, pacer=pacer, tpm_reserve_mode="net")
     sessions = SessionStore()
 
     async def scenario():
@@ -317,7 +330,7 @@ class SettlingProvider(Provider):
 def test_admissions_settle_to_measured_cost_so_growth_does_not_overbook():
     pacer = TpmPacer(budget_tokens=100, clock=FakeClock())
     provider = SettlingProvider()  # estimated 60; measures net 20, then net 19
-    service = AgentService(provider, pacer=pacer)
+    service = AgentService(provider, pacer=pacer, tpm_reserve_mode="net")
     sessions = SessionStore()
 
     async def scenario():
@@ -330,6 +343,85 @@ def test_admissions_settle_to_measured_cost_so_growth_does_not_overbook():
     assert first.error is None and second.error is None
     assert provider.calls == 2
     assert pacer.used() == 39  # settled costs: 20 + 19
+
+
+class GrowingProvider(Provider):
+    """Usage that grows by ``step`` tokens per call, like a live round (#259)."""
+
+    def __init__(self, start=1000, step=500):
+        super().__init__(prompt_tokens=start)
+        self.step = step
+
+    async def generate(self, messages):
+        self.last_usage["prompt_token_count"] = max(
+            0, self.last_usage["prompt_token_count"] + self.step
+        )
+        return await super().generate(messages)
+
+
+def test_marginal_mode_books_growth_not_cumulative_context(capsys):
+    pacer = TpmPacer(budget_tokens=2500, clock=FakeClock())
+    provider = GrowingProvider(start=1000, step=500)
+    service = AgentService(provider, pacer=pacer)  # marginal is the default
+    sessions = SessionStore()
+
+    async def scenario():
+        responses = [
+            await service.process_tick(tick(number), sessions) for number in range(1, 8)
+        ]
+        return responses
+
+    responses = asyncio.run(scenario())
+    # t1 pays the one-time full-context charge (1000) but settles to its 500
+    # growth; t2-t5 reserve 500 each (window 2500); t6 is declined while the
+    # settled charges still sit in the window.
+    assert [response.error for response in responses[:5]] == [None] * 5
+    assert responses[5].error is not None and responses[5].error.kind == "paced_skip"
+    assert provider.calls == 5  # under net semantics a single turn fits here
+    assert pacer.used() == 2500
+    assert sessions.get("pacing-test").pacer_last_growth == 500
+    output = capsys.readouterr().out
+    assert 'result="tpm_budget"' in output and "estimated_tokens=500" in output
+
+
+def test_net_mode_still_declines_after_two_full_context_turns():
+    pacer = TpmPacer(budget_tokens=2500, clock=FakeClock())
+    provider = GrowingProvider(start=1000, step=500)
+    service = AgentService(provider, pacer=pacer, tpm_reserve_mode="net")
+    sessions = SessionStore()
+
+    async def scenario():
+        responses = [
+            await service.process_tick(tick(number), sessions) for number in range(1, 5)
+        ]
+        return responses
+
+    responses = asyncio.run(scenario())
+    # t1 reserves the full 1000 and settles to its post-call 1500; t2's
+    # estimate of 1500 no longer fits beside the settled 1500 at all.
+    assert responses[0].error is None
+    assert all(r.error.kind == "paced_skip" for r in responses[1:])
+    assert provider.calls == 1
+
+
+def test_marginal_settlement_ignores_shrinking_context():
+    pacer = TpmPacer(budget_tokens=5000, clock=FakeClock())
+    provider = GrowingProvider(start=2000, step=-400)  # eviction-style shrink
+    service = AgentService(provider, pacer=pacer)
+    sessions = SessionStore()
+
+    async def scenario():
+        first = await service.process_tick(tick(1), sessions)  # reserves 2000 -> shrinks to 1600
+        second = await service.process_tick(tick(2), sessions)  # reserves 1600 -> shrinks to 1200
+        return first, second
+
+    first, second = asyncio.run(scenario())
+    session = sessions.get("pacing-test")
+    assert first.error is None and second.error is None
+    # Negative growth neither settles nor seeds a prediction: both reservations
+    # keep their conservative estimates (2000 + 1600) and no growth is recorded.
+    assert pacer.used() == 3600
+    assert session.pacer_last_growth is None
 
 
 def test_breaker_paces_until_cooldown_expires_then_allows_one_probe(capsys):
