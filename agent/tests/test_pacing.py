@@ -220,8 +220,8 @@ def test_pacing_defaults_from_environment():
     assert breaker.max_seconds == DEFAULT_BREAKER_MAX_SECONDS
     # Marginal reservation is the default (#259); net keeps legacy semantics.
     assert mode == DEFAULT_TPM_RESERVE_MODE == "marginal"
-    # Meter-calibrated billing ratio defaults to half the reported net (#266).
-    assert ratio == DEFAULT_TPM_BILLING_RATIO == 0.5
+    # Meter-calibrated billing ratio, tuned against a live storm round (#266).
+    assert ratio == DEFAULT_TPM_BILLING_RATIO == 0.4
 
 
 def test_reserve_mode_is_case_insensitive_and_validated(monkeypatch):
@@ -375,11 +375,13 @@ class GrowingProvider(Provider):
 
 def test_marginal_mode_reserves_ratio_discounted_net(capsys):
     # Issue #266: each turn reserves its measured net scaled by the billing
-    # ratio (default 0.5) -- neither raw cumulative (net mode) nor a growth
-    # prediction (#261's mechanism, superseded when cache churn wedged it).
+    # ratio -- neither raw cumulative (net mode) nor a growth prediction
+    # (#261's mechanism, superseded when cache churn wedged it). The ratio is
+    # pinned so the arithmetic does not track the tuned default.
     pacer = TpmPacer(budget_tokens=1400, clock=FakeClock())
     provider = GrowingProvider(start=1000, step=500)
-    service = AgentService(provider, pacer=pacer)  # marginal is the default
+    service = AgentService(provider, pacer=pacer,
+                           tpm_billing_ratio=0.5)  # marginal is the default
     sessions = SessionStore()
 
     async def scenario():
@@ -404,7 +406,8 @@ def test_marginal_mode_settles_downward_on_a_shrinking_context():
     # ratcheting a stale (grown) estimate.
     pacer = TpmPacer(budget_tokens=5000, clock=FakeClock())
     provider = GrowingProvider(start=2000, step=-400)  # eviction-style shrink
-    service = AgentService(provider, pacer=pacer)
+    service = AgentService(provider, pacer=pacer,
+                           tpm_billing_ratio=0.5)  # ratio pinned for the arithmetic
     sessions = SessionStore()
 
     async def scenario():

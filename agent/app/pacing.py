@@ -66,15 +66,20 @@ RESERVE_MODES = frozenset({RESERVE_MODE_MARGINAL, RESERVE_MODE_NET})
 DEFAULT_TPM_RESERVE_MODE = RESERVE_MODE_MARGINAL
 
 # Operator-calibrated fraction of the measured net-of-cached prompt that
-# Google's TPM meter actually counts (#266): production gauges read ~18K peak
-# for turns whose net-of-cached was 38-48K. Tune from the console; 1.0
-# reproduces the raw-usage reservation, and ``net`` mode ignores this knob.
-DEFAULT_TPM_BILLING_RATIO = 0.5
+# Google's TPM meter actually counts (#266): calibrated 2026-12-29 against a
+# live round-start storm — 0.25 under-reserved cold-cache turns and invited
+# mid-stream drops, while 0.4 reserves a ~48K-net turn near its true billed
+# cost without throttling the burst. Tune from the console; 1.0 reproduces
+# the raw-usage reservation, and ``net`` mode ignores this knob.
+DEFAULT_TPM_BILLING_RATIO = 0.4
 
 # Documented gemini-4-live free-tier ceiling is 65,000 input TPM; production
-# dashboards have shown enforcement nearer ~52K (and silent drops above it),
-# so default below the observed line and let operators raise it (#257).
-DEFAULT_TPM_BUDGET = 48_000
+# dashboards have shown enforcement nearer ~52-60K (and silent drops above it).
+# Calibrated 2026-12-29: reservations now scale with the billing ratio rather
+# than approximating billed cost, so a higher window is safe — the storm-tested
+# 87,000 caps round-start bursts while leaving steady-state turns ample room
+# (#257, #266). Let operators tune it from the console gauge.
+DEFAULT_TPM_BUDGET = 87_000
 DEFAULT_TPM_WINDOW_SECONDS = 60.0
 DEFAULT_BREAKER_THRESHOLD = 3
 DEFAULT_BREAKER_BASE_SECONDS = 10.0
