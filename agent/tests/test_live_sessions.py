@@ -637,7 +637,8 @@ def test_delayed_idle_usage_does_not_replace_next_turn_retention(install_sdk):
     [tools(call(args={"type": "unknown"})), complete()],
     [tools(call("a"), call("b", args={"type": "unknown"})), complete()],
     [tools(), complete()],
-    [event(tool_call_cancellation=NS(ids=["call-1"])), tools(call()), complete()],
+    # A bare first-event cancellation with content following is no longer
+    # fail-closed -- see test_post_send_cancellation_before_content_is_stale (#262).
     [event(server_content=NS(interrupted=True, turn_complete=True))],
     [tools(call()), event(tool_call_cancellation=NS(ids=["call-1"])), complete()],
     [tools(call()), tools(call()), complete()],
@@ -655,6 +656,47 @@ def test_malformed_cancelled_interrupted_and_duplicate_calls_fail_closed(install
     asyncio.run(run())
     if len(events) == 2 and getattr(events[0], "tool_call", None) is not None:
         assert sdk.sessions[0].acks == []
+
+
+def test_post_send_cancellation_before_content_is_stale(install_sdk, capsys):
+    # Issue #262: a tool_call_cancellation arriving as this turn's first event is
+    # residue from the previous turn's cycle. The turn must survive it: no second
+    # connection, no forgotten resume handle, one shape-only WARN.
+    sdk = install_sdk({"turns": [{"events": [
+        event(tool_call_cancellation=NS(ids=["call-old"])),
+        tools(call("call-1")), complete(),
+    ]}]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        actions = await session.generate(messages())
+        assert len(actions) == 1 and type(actions[0]).__name__ == "StateLaws"
+        # The stale cancel did not tear the session down: still one connection,
+        # and the resume handle from this completed turn is retained.
+        assert sdk.connections == 1 and len(sdk.sessions) == 1
+        await session.aclose()
+
+    asyncio.run(run())
+    output = capsys.readouterr().out
+    assert 'result="stale_event_dropped"' in output
+    assert 'event_kind="cancelled_after_send"' in output
+
+
+def test_post_send_cancellation_with_completion_stays_fail_closed(install_sdk):
+    # Issue #262 boundary: an interrupt that also carries turn_complete is this
+    # turn's own ending -- fail-closed, checkpoint discarded, as before.
+    sdk = install_sdk({"turns": [{"events": [
+        event(server_content=NS(interrupted=True, turn_complete=True)),
+    ]}]})
+
+    async def run():
+        session = GeminiLiveProvider(api_key="test-key").create_session()
+        with pytest.raises(ProviderError):
+            await session.generate(messages())
+        assert session._handle is None and sdk.sessions[0].closed
+        await session.aclose()
+
+    asyncio.run(run())
 
 
 def test_stale_idle_events_are_dropped_with_a_warn_instead_of_failing_the_tick(
