@@ -47,6 +47,19 @@ class ProviderFactory:
         return child
 
 
+@pytest.fixture(autouse=True)
+def _keep_proactive_compaction_off(monkeypatch):
+    """Pin legacy behavior: these tests exercise the async budget-eviction summarizer.
+
+    Proactive compaction (LLM_COMPACT_KEEP_TURNS, default on since #217) folds older pairs
+    synchronously before eviction can schedule reactive summary jobs. Its own coverage lives
+    in tests/test_round_compaction.py.
+    """
+    monkeypatch.setenv("LLM_COMPACT_KEEP_TURNS", "0")
+
+
+
+
 def test_round_provider_reuse_replay_isolation_and_resets():
     async def exercise():
         factory = ProviderFactory()

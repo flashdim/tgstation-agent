@@ -14,6 +14,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app import diagnostics, traffic_report
+from app.pacing import pacing_from_environment
 from app.protocol import MAX_PAYLOAD_BYTES, ResetRequest, ResetResponse, TickRequest, TickResponse
 from app.provider import (
     DEFAULT_TIMEOUT_SECONDS,
@@ -21,6 +22,8 @@ from app.provider import (
     OpenAICompatibleProvider,
     ProviderConfigurationError,
     duration_from_environment,
+    tool_names,
+    tool_schema_bytes,
 )
 from app.service import (
     GENERATION_DEADLINE_SECONDS,
@@ -40,6 +43,14 @@ def _log_boot(provider: GeminiLiveProvider | OpenAICompatibleProvider) -> None:
         fallback_model=provider.fallback_model or "none",
         endpoint=provider.base_url,
         timeout_seconds=provider.timeout_seconds,
+    )
+    names = tool_names()
+    diagnostics.record(
+        "INFO", diagnostics.LOCAL, diagnostics.AGENT,
+        tool_call="agent.tools", message="LLM tool definitions ready",
+        tools=len(names),
+        definitions_bytes=tool_schema_bytes(),
+        **{f"tool_{index:02d}": name for index, name in enumerate(names)},
     )
 
 
@@ -265,10 +276,11 @@ def create_service() -> AgentService:
             raise ProviderConfigurationError(
                 "LLM_TIMEOUT_SECONDS must be shorter than LLM_DEADLINE_SECONDS"
             )
-        provider = OpenAICompatibleProvider.from_environment()
+        provider = OpenAICompatibleProvider.from_environment(deadline_seconds=deadline)
         if "live" in provider.model.lower():
             # Live model names always use the Gemini Live websocket transport.
             provider = GeminiLiveProvider.from_environment()
+        pacer, breaker, tpm_reserve_mode = pacing_from_environment()
     except ProviderConfigurationError as exc:
         diagnostics.record(
             "ERROR", diagnostics.LOCAL, diagnostics.AGENT,
@@ -281,7 +293,21 @@ def create_service() -> AgentService:
             detail=f"LLM provider is not configured: {exc}",
         ) from exc
     _log_boot(provider)
-    return AgentService(provider, generation_deadline_seconds=deadline)
+    if pacer is not None or breaker is not None:
+        diagnostics.record(
+            "INFO", diagnostics.LOCAL, diagnostics.AGENT,
+            tool_call="agent.pacing", message="quota pacing configured",
+            tpm_budget_tokens=pacer.budget_tokens if pacer is not None else 0,
+            tpm_window_seconds=pacer.window_seconds if pacer is not None else 0,
+            tpm_reserve_mode=tpm_reserve_mode,
+            breaker_threshold=breaker.threshold if breaker is not None else 0,
+            breaker_base_seconds=breaker.base_seconds if breaker is not None else 0,
+            breaker_max_seconds=breaker.max_seconds if breaker is not None else 0,
+        )
+    return AgentService(
+        provider, generation_deadline_seconds=deadline, pacer=pacer, breaker=breaker,
+        tpm_reserve_mode=tpm_reserve_mode,
+    )
 
 
 @app.get("/health")
@@ -289,7 +315,7 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/tick", response_model=TickResponse, dependencies=[Depends(require_agent_token)])
+@app.post("/tick", response_model=TickResponse, response_model_exclude_none=True, dependencies=[Depends(require_agent_token)])
 async def tick(payload: TickRequest, request: Request) -> TickResponse:
     if traffic_report.enabled():
         request.state.traffic_payload = payload

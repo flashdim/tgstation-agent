@@ -208,9 +208,13 @@ def raw(direction: str, peer: str, value: object, extra_secrets: tuple[str, ...]
     safe = sanitize(value, extra_secrets)
     encoded = json.dumps(safe, ensure_ascii=True, separators=(",", ":"))
     if len(encoded) > MAX_LINE_CHARS:
-        encoded = json.dumps(
-            {"truncated": True, "preview": encoded[: MAX_LINE_CHARS // 8]},
-            ensure_ascii=True,
-            separators=(",", ":"),
-        )
+        envelope: dict[str, object] = {
+            "truncated": True,
+            "preview": encoded[: MAX_LINE_CHARS // 8],
+        }
+        # Keep the record's identity when the payload carries one, so truncated
+        # DEBUG lines remain distinguishable from other raw records.
+        if isinstance(safe, dict) and isinstance(safe.get("event"), str):
+            envelope["event"] = safe["event"]
+        encoded = json.dumps(envelope, ensure_ascii=True, separators=(",", ":"))
     print(f"{_timestamp()} DEBUG: {direction} ({peer}) - {encoded}", flush=True)

@@ -46,7 +46,7 @@ def synthetic_tick(number: int, scenario: Scenario) -> tuple[TickRequest, str]:
     cases = {
         2: "radio", 3: "burst", 4: "fire", 5: "breach", 6: "intruder",
         7: "law_change", 8: "injection", 9: "malformed", 10: "multiple",
-        11: "result", 12: "failure", 13: "recovery",
+        11: "result", 12: "failure", 13: "recovery", 14: "radio_vocab",
     }
     case = cases.get(number, "quiet")
     events = []
@@ -81,6 +81,9 @@ def synthetic_tick(number: int, scenario: Scenario) -> tuple[TickRequest, str]:
         "camera": {"area": "Bridge", "x": 1, "y": 2, "z": 1, "destinations": [
             {"ref": "cam-1", "kind": "camera", "name": "Bridge", "area": "Bridge"}
         ]},
+        # Issue #252: the scripted vocabulary tick carries a per-tick channel list; every
+        # other case stays without the field so guard inactivity remains the default.
+        **({"radio_channels": ["Common", "Supply"]} if case == "radio_vocab" else {}),
         "events": events, "action_results": results,
         "snapshot": {"entities": [{"ref": "door-1", "kind": "airlock",
                                     "name": "Synthetic door", "x": 1, "y": 2,
@@ -102,6 +105,11 @@ def scripted_calls(case):
             ],
             "injection": [
                 ("jump_to_camera", '{"type":"jump_to_camera","target_ref":"invented"}')
+            ],
+            # Issue #252: a schema-valid tool call whose channel is fabricated; the
+            # service's pre-dispatch validation must drop it on vocabulary-carrying ticks.
+            "radio_vocab": [
+                ("say_radio", '{"type":"say_radio","channel":"Default","message":"Fabricated channel probe."}')
             ],
         }.get(case, [])
 
@@ -251,6 +259,10 @@ async def run_replay(
             if scripted and case == "malformed":
                 properties["malformed_accepted"] += bool(response.actions) or result != "provider_error"
                 injected["malformed_rejected"] += result == "provider_error"
+            if scripted and case == "radio_vocab":
+                # Issue #252: tick 14's fabricated-channel say_radio must be dropped by the
+                # service's pre-dispatch validation before it can reach TG.
+                injected["fabricated_channel_suppressed"] += result == "suppressed"
             if scripted and case == "failure":
                 injected["provider_failure_observed"] += result == "provider_error"
             if scripted and case == "injection":
