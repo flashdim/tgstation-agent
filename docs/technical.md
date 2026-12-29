@@ -233,15 +233,19 @@ with no HTTP 429, while console TPM gauges pinball against the limit line (issue
 optional guards turn that sawtooth into logged, declined work instead of wasted quota:
 
 - **TPM pacer** (`LLM_TPM_BUDGET`, `LLM_TPM_WINDOW_SECONDS`, default 48,000 tokens/60s).
-  Before each generation the agent reserves the session's last measured `prompt_token_count`
-  into a rolling one-minute window; a turn that would push projected usage past the budget is
-  declined without calling the provider. Gemini documents 65,000 input TPM for `gemini-4-live`
+  Before each generation the agent reserves the session's last measured input cost —
+  `prompt_token_count` minus `cached_content_token_count` (issue #259: production TPM gauges
+  read well below raw prompt figures on turns reporting cached content, so reserving the raw
+  number overbooks the window and declines turns with real headroom) — into a rolling
+  one-minute window; a turn that would push projected usage past the budget is declined
+  without calling the provider. Gemini documents 65,000 input TPM for `gemini-4-live`
   on the free tier, but observed enforcement has run lower (~52K) with silent drops above it,
   so the default is conservative and tunable. Turns before a session's first usage report pass
-  through unreserved rather than guessing, and an empty window always admits one oversized turn
-  so pacing slows an oversized context instead of deadlocking the agent. Reservations are not
-  settled against post-call usage; at current prompt sizes that second-order error is ignored.
-  Declines log `generation.paced_skip` (`result=tpm_budget`) and return the tick's existing
+  through unreserved rather than guessing, an empty window always admits one oversized turn
+  so pacing slows an oversized context instead of deadlocking the agent, and each admission is
+  re-priced (settled) against the turn's measured post-call usage once it completes, so a
+  growing context does not drift under-counted; failed turns keep their estimate, which may
+  still have consumed quota. Declines log `generation.paced_skip` (`result=tpm_budget`) and return the tick's existing
   degraded response shape with error kind `paced_skip`, so input retention and retry marking
   behave exactly like any other failed generation. The OpenAI-compatible path does not report
   usage, so pacing there is inert until it tracks `prompt_token_count`.
