@@ -408,10 +408,30 @@ class GeminiLiveSession:
             event = await self._events.get()
             if isinstance(event, Exception):
                 raise event
+            try:
+                complete = self._metadata(event)
+            except ProviderError:
+                # Issue #262 (extends #248's stale-attribution rule into the receive
+                # loop): a cancellation or interrupt arriving as this turn's first
+                # event, without a completion signal of its own, is residue from the
+                # previous turn's cycle -- nothing has been received for this turn,
+                # and re-sending would risk duplicating an input that may already be
+                # in flight. Drop it with a WARN and keep waiting; if nothing follows,
+                # the existing receive timeout fails the turn (as a WARN that retains
+                # the checkpoint, not a fail-closed teardown that forgets it).
+                # A cancel carrying turn_complete really ends this turn, and any
+                # cancel after content has been received stays fail-closed.
+                content = getattr(event, "server_content", None)
+                carries_completion = content is not None and (
+                    getattr(content, "turn_complete", False)
+                )
+                if not awaiting_first_event or carries_completion:
+                    raise
+                self._log_stale_event("cancelled_after_send")
+                continue
             if awaiting_first_event:
                 self._close_timing("first_event_ms")
                 awaiting_first_event = False
-            complete = self._metadata(event)
             native_output |= _has_native_output(event)
             tool_call = getattr(event, "tool_call", None)
             if tool_call is not None:
