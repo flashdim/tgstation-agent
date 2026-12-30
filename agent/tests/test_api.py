@@ -398,6 +398,37 @@ def test_automated_announcements_are_informational_and_preserved_with_crew_reque
     assert events[1]["text"].endswith(">AI, can you help?</crew_radio>")
 
 
+def test_machine_broadcast_events_are_flagged_no_response(client):
+    """job=Machine events (automated announcements) render with a no_response marker (#276)."""
+    test_client, provider = client
+    payload = {
+        **TICK,
+        "events": [
+            {
+                "type": "radio",
+                "time": 1,
+                "source": "The Automated Announcement System",
+                "job": "Machine",
+                "channel": "Supply",
+                "text": "Weather front imminent, find shelter immediately.",
+            },
+            {"type": "radio", "time": 2, "source": "Crew", "job": "Atmospheric Technician", "text": "AI, status?"},
+        ],
+    }
+
+    response = test_client.post("/tick", json=payload, headers={"Authorization": "Bearer " + TOKEN})
+
+    assert response.status_code == 200
+    system = provider.calls[0][0]["content"]
+    assert 'no_response="true" (job Machine) are one-way automated broadcasts' in system
+    events = json.loads(provider.calls[0][-1]["content"])["events"]
+    assert events[0]["text"] == (
+        '<crew_radio speaker="The Automated Announcement System" job="Machine" channel="Supply"'
+        ' no_response="true">Weather front imminent, find shelter immediately.</crew_radio>'
+    )
+    assert "no_response" not in events[1]["text"]
+
+
 def test_law_request_produces_state_laws_action(client):
     test_client, provider = client
 

@@ -114,7 +114,10 @@ def test_eviction_preserves_latest_complete_turns_and_laws(capsys, monkeypatch):
                 high = provider.budget.context_tokens
             else:
                 low = provider.budget.context_tokens + 1
-        provider.budget.context_tokens = high + 512
+        # Headroom above the binary-searched minimum: exactly enough for one retained
+        # old turn but not all of them. Prompt edits shift this window by their byte delta,
+        # so keep a modest buffer rather than tuning to the precise boundary (#276).
+        provider.budget.context_tokens = high + 1024
         assert not provider.request_fits([system, *old, user])
         await service.process_tick(payload, sessions)
         sent = provider.captured[-1]
