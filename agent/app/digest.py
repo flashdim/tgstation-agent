@@ -200,6 +200,117 @@ def _expire(digest: dict, now_tick: int) -> dict:
     return digest
 
 
+def _clean_str(value: object, limit: int) -> str | None:
+    """Model-output string under the extractive escape discipline; None if not a str."""
+    return _clean(value, limit) if isinstance(value, str) else None
+
+
+def _validate_lines(value: object, cap: int) -> list[dict] | None:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        return None
+    lines = []
+    for line in value[-cap:]:
+        if not isinstance(line, dict):
+            return None
+        text = _clean_str(line.get("text"), LINE_TEXT_BYTES)
+        if not isinstance(line.get("t"), int) or text is None:
+            return None
+        entry: dict = {"t": line["t"], "text": text}
+        channel = _clean_str(line.get("ch"), 48)
+        if channel:
+            entry["ch"] = channel
+        lines.append(entry)
+    return lines
+
+
+def _validate_entity(value: object) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    name = _clean_str(value.get("name"), 64)
+    state = [s for s in (value.get("state") or []) if isinstance(s, str)][:4]
+    if name is None:
+        return None
+    return {"name": name, "state": state}
+
+
+def validate_model_digest(raw: object) -> dict | None:
+    """Strict schema validation for model-generated output (#239); None discards.
+
+    Model output is untrusted like any observation text: every string passes the
+    same escaping as extractive records, unknown keys are dropped, caps and entry
+    counts are re-enforced, and ANY structural violation discards the whole result
+    so callers keep the last valid extractive digest. Accepted shape matches the
+    #238 fold output exactly, so the validated digest can replace ``session.digest``
+    and later extractive folds continue from it.
+    """
+    if not isinstance(raw, dict):
+        return None
+    areas_raw, crew_raw = raw.get("areas"), raw.get("crew")
+    if not isinstance(areas_raw, dict) or not isinstance(crew_raw, dict):
+        return None
+    digest: dict = {"areas": {}, "crew": {}}
+    for name, entry in list(areas_raw.items())[-MAX_AREAS:]:
+        if not isinstance(name, str) or not name or not isinstance(entry, dict):
+            return None
+        validated: dict = {"tick": entry.get("tick") if isinstance(entry.get("tick"), int) else 0}
+        lines = _validate_lines(entry.get("lines"), MAX_AREA_LINES)
+        if lines is None:
+            return None
+        if lines:
+            validated["lines"] = lines
+        alerts = entry.get("alerts")
+        if alerts is not None:
+            if not isinstance(alerts, list) or not all(isinstance(a, str) for a in alerts):
+                return None
+            cleaned = [_clean(a, 64) for a in alerts[-MAX_AREA_LINES:]]
+            if any(cleaned):
+                validated["alerts"] = cleaned
+        entities = entry.get("entities")
+        if entities is not None:
+            if not isinstance(entities, list):
+                return None
+            cleaned_entities = []
+            for entity in entities[-MAX_ENTITIES_PER_AREA:]:
+                validated_entity = _validate_entity(entity)
+                if validated_entity is None:
+                    return None
+                cleaned_entities.append(validated_entity)
+            if cleaned_entities:
+                validated["entities"] = cleaned_entities
+        power = _clean_str(entry.get("power"), 32)
+        if power:
+            validated["power"] = power
+        health = entry.get("health")
+        if isinstance(health, (int, float)) and not isinstance(health, bool):
+            validated["health"] = health
+        digest["areas"][name] = validated
+    for ref, entry in list(crew_raw.items())[-MAX_CREW:]:
+        if not isinstance(ref, str) or not ref or not isinstance(entry, dict):
+            return None
+        validated = {"tick": entry.get("tick") if isinstance(entry.get("tick"), int) else 0}
+        lines = _validate_lines(entry.get("lines"), MAX_CREW_LINES)
+        if lines is None:
+            return None
+        if lines:
+            validated["lines"] = lines
+        for key, limit in (("name", 64), ("job", 64), ("area", 128)):
+            value = _clean_str(entry.get(key), limit)
+            if value:
+                validated[key] = value
+        state = entry.get("state")
+        if isinstance(state, list):
+            cleaned = [s for s in state if isinstance(s, str)][:4]
+            if cleaned:
+                validated["state"] = cleaned
+        digest["crew"][ref] = validated
+    return _expire(digest, max(
+        (e.get("tick") or 0 for e in [*digest["areas"].values(), *digest["crew"].values()]),
+        default=0,
+    ))
+
+
 def render_digest(digest: dict) -> str:
     """Bounded JSON record for the older_untrusted_summary channel.
 

@@ -10,11 +10,12 @@ import time
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 
-from app import diagnostics
+from app import diagnostics, summary_model
 from app.digest import (
     empty_digest,
     render_digest,
     update_digest,
+    validate_model_digest,
 )
 from app.ledger import ResponseLedger
 from app.pacing import (
@@ -134,6 +135,12 @@ class RoundSession:
     rejected_radio_tick: int = 0
     summary: str = ""
     summary_task: asyncio.Task | None = None
+    # Issue #239: background model-generated digest refresh (LLM_SUMMARY_MODEL).
+    model_summary_task: asyncio.Task | None = None
+    # Folds that arrived while a refresh was in flight; the finishing task re-runs
+    # once with the newest evicted turns so no refresh window is silently dropped.
+    model_summary_pending: bool = False
+    model_summary_removed: list[dict[str, str]] = field(default_factory=list)
     summary_revision: int = 0
     # Issue #238: bounded per-area/per-crew digest folded from evicted turns;
     # rides the same older_untrusted_summary slot as ``summary`` records.
@@ -171,6 +178,8 @@ class SessionStore:
                 session.summary_revision += 1
                 if session.summary_task is not None:
                     session.summary_task.cancel()
+                if session.model_summary_task is not None:
+                    session.model_summary_task.cancel()
                 removed.append(session)
         if not removed:
             return
@@ -421,11 +430,15 @@ class AgentService:
                 if not self._summaries_enabled() and (
                     session.summary
                     or (session.summary_task is not None and not session.summary_task.done())
+                    or (session.model_summary_task is not None
+                        and not session.model_summary_task.done())
                 ):
                     session.summary_revision += 1
                     session.summary = ""
                     if session.summary_task is not None:
                         session.summary_task.cancel()
+                    if session.model_summary_task is not None:
+                        session.model_summary_task.cancel()
                 summary_included = bool(session.summary and self._summaries_enabled())
                 if summary_included:
                     messages[-1]["content"] = self._with_summary(user_message, session.summary)
@@ -896,12 +909,127 @@ class AgentService:
             return
         session.digest = digest
         session.summary = render_digest(digest)
+        # The summary input changed; invalidate any in-flight model refresh (#239).
+        session.summary_revision += 1
         diagnostics.record(
             "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
             tool_call="context.compaction", compacted_turns=folded, digest="on",
             areas=len(digest.get("areas") or {}), crew=len(digest.get("crew") or {}),
             summary_bytes=len(session.summary.encode("utf-8")),
         )
+        self._schedule_model_summary(session, removed)
+
+    def _schedule_model_summary(
+        self, session: RoundSession, removed: list[dict[str, str]]
+    ) -> None:
+        """Optional model-generated digest refresh on the fallback provider (#239).
+
+        Strictly background and best-effort: the tick response already carries the
+        extractive digest, nothing here is awaited on the request path, and every
+        failure mode (disabled, busy, concurrency-full, timeout, quota, schema
+        mismatch) leaves the last valid extractive digest in place. Concurrency is
+        process-wide (=1 by default) so summarization can never starve the primary
+        429 fallbacks sharing the same free-tier pool.
+        """
+        model = summary_model.summary_model()
+        if model is None or not self._summaries_enabled():
+            return
+        session.model_summary_removed = removed
+        current = asyncio.current_task()
+        busy = (
+            session.model_summary_task is not None
+            and not session.model_summary_task.done()
+            and session.model_summary_task is not current
+        )
+        if busy:
+            # The in-flight refresh will go stale on this fold's revision bump; queue
+            # one re-run with the newest input instead of dropping it.
+            session.model_summary_pending = True
+            diagnostics.record(
+                "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+                tool_call="round_summary.skipped", result="busy",
+            )
+            return
+        if not summary_model.guard.acquire():
+            session.model_summary_pending = True
+            diagnostics.record(
+                "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+                tool_call="round_summary.skipped", result="concurrency",
+            )
+            return
+        observations: list[dict] = []
+        size = 0
+        for message in reversed(removed[::2]):
+            content = message.get("content", "")
+            length = len(content.encode("utf-8"))
+            if size + length > MAX_INPUT_BYTES:
+                continue
+            try:
+                data = json.loads(content)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(data, dict):
+                observations.insert(0, data)
+                size += length
+        if not observations:
+            summary_model.guard.release()
+            return
+        base = session.digest
+        revision = session.summary_revision
+
+        async def update() -> None:
+            try:
+                async with asyncio.timeout(summary_model.timeout_seconds()):
+                    content_text, usage = await summary_model.complete_summary(
+                        model, base, observations
+                    )
+                validated = validate_model_digest(json.loads(content_text))
+                if validated is None:
+                    diagnostics.record(
+                        "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+                        tool_call="round_summary.skipped", result="schema_mismatch",
+                    )
+                    return
+                if (
+                    session.closed
+                    or not self._summaries_enabled()
+                    or revision != session.summary_revision
+                ):
+                    diagnostics.record(
+                        "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+                        tool_call="round_summary.skipped", result="stale",
+                    )
+                    return
+                session.digest = validated
+                session.summary = render_digest(validated)
+                diagnostics.record(
+                    "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+                    tool_call="round_summary.updated", result="success",
+                    producer="model", model=model, **usage,
+                )
+            except asyncio.CancelledError:
+                diagnostics.record(
+                    "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+                    tool_call="round_summary.failed", result="cancelled",
+                )
+                raise
+            except Exception as exc:  # noqa: BLE001 - summarization failure must not fail ticks.
+                diagnostics.record(
+                    "WARN", diagnostics.LOCAL, diagnostics.AGENT,
+                    tool_call="round_summary.failed", result="error",
+                    error_type=type(exc).__name__,
+                )
+            finally:
+                summary_model.guard.release()
+                if session.model_summary_pending and not session.closed:
+                    # A fold arrived mid-flight (its result went stale via the
+                    # revision guard): re-run once with the newest evicted turns.
+                    session.model_summary_pending = False
+                    self._schedule_model_summary(
+                        session, session.model_summary_removed
+                    )
+
+        session.model_summary_task = asyncio.create_task(update())
 
     @staticmethod
     def _with_summary(user_message: str, summary: str) -> str:
