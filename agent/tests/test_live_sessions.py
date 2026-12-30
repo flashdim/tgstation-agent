@@ -919,7 +919,10 @@ def test_safe_rotation_does_not_claim_provider_compression_savings(install_sdk):
             # before rotation stops being forced); keep in sync with test_context_budget.py
             # (its tool-only footprint guard still passes: serialized declarations stay
             # under the 25976 ceiling).
-            api_key="test-key", budget=RequestBudget(38200, 1024),
+            # Recalibrated for flashdim/tgstation-agent#45 (holopad actions + descriptions,
+            # +1.7k tokens): with the same "x" * 7000 input the estimate now measures ~32300,
+            # so the window slides to [38330, 41486); 39500 centres it with ~1170 headroom.
+            api_key="test-key", budget=RequestBudget(39500, 1024),
             compression_trigger_tokens=5000, compression_target_tokens=2000,
         ).create_session()
         await session.generate(messages("x" * 7000))
@@ -1084,8 +1087,12 @@ def test_long_conversation_uses_reported_compressed_usage_without_rotation(insta
         # measures 25996 with the same input, so sending needs >= 32020; 32400
         # keeps ~380 of headroom and still matches test_context_budget.py's
         # calibrated context value.
+        # Recalibrated for flashdim/tgstation-agent#45 (holopad actions + descriptions,
+        # +1.7k tokens): the live full-request estimate with the same input now measures
+        # ~27733 tokens, so sending needs >= 32733; 35000 matches test_context_budget.py's
+        # calibrated context value and keeps ~2267 of headroom.
         session = GeminiLiveProvider(
-            api_key="test-key", budget=RequestBudget(32400, 1024),
+            api_key="test-key", budget=RequestBudget(35000, 1024),
             compression_trigger_tokens=5000, compression_target_tokens=2000,
         ).create_session()
         for _ in range(20):

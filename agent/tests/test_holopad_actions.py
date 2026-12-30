@@ -2,7 +2,7 @@ import asyncio
 
 from pydantic import TypeAdapter, ValidationError
 
-from app.protocol import Action, TickRequest, Event
+from app.protocol import Action, Event, TickRequest
 from app.service import AgentService, SessionStore
 
 ADAPTER = TypeAdapter(Action)
