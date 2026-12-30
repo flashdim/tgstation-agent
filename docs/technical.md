@@ -98,6 +98,22 @@ input-ceiling skips), so facts are not lost when the async summarizer would have
 disabled (`LLM_COMPACT_KEEP_TURNS=0`) keeps the legacy async record summarizer unchanged; set
 `LLM_ROUND_DIGEST=off` to roll the compaction path back to the pre-#238 FIFO shape byte-for-byte.
 
+**Model-generated summary refresh** (`LLM_SUMMARY_MODEL`, default `""` = off; agent#239) optionally
+re-compacts the same digest with a fallback-pool model after each proactive compaction fold. Set it
+to an OpenAI-compatible chat-model name served by `LLM_BASE_URL` (default Gemini, e.g.
+`gemini-3.5-flash-lite` from the separate free-tier quota pool); unset keeps the extractive digest
+byte-for-byte with zero model calls, credentials or network requests. The refresh is strictly
+background: the tick response always carries the extractive digest first, the model result only
+replaces it after strict schema validation (any structural violation, timeout, quota error or stale
+fold discards the whole result and keeps the last valid extractive digest), accepted text passes
+the same escaping and caps as extractive records, and one process-wide call is in flight at a time
+(`LLM_SUMMARY_CONCURRENCY`, default `1`) so summarization can never starve primary 429 fallbacks.
+Folds that arrive mid-refresh queue exactly one re-run with the newest evicted turns. Knobs:
+`LLM_SUMMARY_TIMEOUT_SECONDS` (default 8) and `LLM_SUMMARY_MAX_OUTPUT_TOKENS` (default 512, capped
+at 2048). Outcomes surface as metadata-only `round_summary.updated` (`producer="model"` with usage)
+and `round_summary.skipped`/`failed` diagnostics; nothing here is accounted against the primary
+pacing budget, and summarization traffic counts only against the fallback pool's quota.
+
 Set `LLM_ROUND_SUMMARY=off` before startup to disable collection and injection. If changed in a
 running process, the next tick for each round clears its local summary and invalidates its job.
 Targeted `/reset` clears that round; global `/reset` and shutdown clear all rounds, cancel jobs and
