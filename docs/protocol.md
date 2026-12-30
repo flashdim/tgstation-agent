@@ -343,6 +343,10 @@ Rules:
   characters. Optional `speaker_ref` is an opaque mob ref for the actual speaker on `radio`, `speech`
   or `pda` events. It is omitted for concealed voices and messages without a safely identifiable
   living sender. The agent may pass it to `track_mob`; DM must revalidate it at dispatch.
+- Crew events with `job` = `Machine` (obj-based virtual speakers such as the Automated Announcement
+  System) are one-way automated broadcasts (#276, extends #144). The agent renders them with an
+  additional `no_response="true"` tag attribute and instructs the model to stay informed silently
+  and never reply. This is a prompt-rendering convention only; the wire contract is unchanged.
 - `time` is world time in seconds. `tick_id` is monotonic within a round and echoed back.
 - `ref` values are opaque BYOND `REF()` strings. The agent must only echo refs it received.
 - `pda` is an additive event variant for an incoming PDA direct message. It requires `ref` to contain

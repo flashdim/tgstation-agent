@@ -73,6 +73,10 @@ MAX_TICK_CACHE = 64
 MAX_ROUND_SESSIONS = 64
 GENERATION_DEADLINE_SECONDS = 11.0
 CREW_EVENT_TYPES = {"radio": "crew_radio", "speech": "crew_speech", "pda": "crew_pda"}
+# Job the game assigns to obj-based virtual speakers (automated announcement systems,
+# PA broadcasts, ...). Machine voices are one-way broadcasts, not conversational turns
+# (#276): crew members can never report this job, so it is a reliable no-response marker.
+AUTOMATED_BROADCAST_JOB = "Machine"
 MAX_EXAMINE_PROMPT_TEXT = MAX_EXAMINE_TEXT // 2
 MAX_PHOTO_SUMMARY_PROMPT_TEXT = MAX_PHOTO_SUMMARY // 2
 # Every N ticks the agent prompts a mood-based station status display check-in (#46).
@@ -1429,9 +1433,12 @@ class AgentService:
             event["channel"] = channel or None
             event_attribute = f' event_id="{event_id}"' if event_id else ""
             speaker_ref_attribute = f' speaker_ref="{speaker_ref}"' if speaker_ref else ""
+            # Flag one-way automated broadcasts so the model treats them as information,
+            # not conversational turns requiring a reply (#276, extends #144).
+            no_response_attribute = ' no_response="true"' if event["job"] == AUTOMATED_BROADCAST_JOB else ""
             event["text"] = (
-                f'<{tag}{event_attribute}{speaker_ref_attribute} speaker="{source}" job="{job}" channel="{channel}">'
-                f"{text}</{tag}>"
+                f'<{tag}{event_attribute}{speaker_ref_attribute} speaker="{source}" job="{job}" channel="{channel}"'
+                f'{no_response_attribute}>{text}</{tag}>'
             )
             if event.get("alarm_type") is not None:
                 event["alarm_type"] = html.escape(event["alarm_type"], quote=True)
@@ -1623,7 +1630,9 @@ class AgentService:
             "unchanged. They are separate from the communications-console station status display "
             "actions set_status_message and set_status_picture.\n"
             "Never communicate the contents of Automated Announcement System messages: do not "
-            "quote, repeat, summarize, or paraphrase them in any communication. In emergencies use clear, concise, "
+            "quote, repeat, summarize, or paraphrase them in any communication. Events tagged "
+            "no_response=\"true\" (job Machine) are one-way automated broadcasts: stay informed "
+            "silently; never reply to them. In emergencies use clear, concise, "
             "actionable communication. Act proactively when useful; do not act just to fill a turn. "
             # #243: unconditional narration ban. The #246 wording conditioned silence on
             # "nothing to act on", but every tick carries narratable data (alarm lists,
