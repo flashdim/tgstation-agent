@@ -121,7 +121,7 @@ def user_message(payload):
 
 def system_message(payload):
     has_pda = any(e.type == "pda" for e in payload.events)
-    return service._system_message(payload, personality, pda_messages=has_pda)
+    return service._system_message(payload, personality)
 
 TOOLS_OPENAI = _function_tools()
 TOOLS_LIVE = _live_function_declarations()
@@ -219,6 +219,67 @@ for budget in (131072, 32768):
         if turn in (4, 8, 16, 24):
             out.append(f"t{turn}: raw={raw // 1024}K compacted={comp // 1024}K ({100 * comp // max(raw, 1)}%)")
     print(" ".join(out))
+BUDGET.context_tokens = 131072
+
+print()
+print("=" * 78)
+print(f"STRUCTURED DIGEST (#238) - FLATTENED CURVE over 40 turns, keep latest K={KEEP} raw")
+print("=" * 78)
+import html
+from app.digest import empty_digest, render_digest, update_digest
+
+TURNS = 40
+turn_obs = []
+for turn in range(1, TURNS + 1):
+    profile = hist_profiles[(turn - 1) % 3]
+    p = make_tick(turn, profile)
+    turn_obs.append((p, user_message(p)))
+
+# The service retains a bounded raw window (keep*2 messages) and injects the
+# digest into the latest request only, so per-turn prompt size oscillates with
+# the quiet/typical/heavy tick cycle. The #243-style saturation to watch for is
+# the *retained-history contribution* growing without bound; here that shows up
+# as the digest's marginal bytes over a no-compaction baseline. Flattened =
+# those marginal bytes stay bounded (<= digest cap + escape overhead) at every
+# sampled turn, regardless of round length.
+for budget in (131072, 32768):
+    BUDGET.context_tokens = budget
+    digest = empty_digest()
+    folded = 0
+    msgs, raw_msgs = [], []
+    out = [f"budget {budget:>7}:"]
+    deltas = []
+    for turn, (p, um) in enumerate(turn_obs, start=1):
+        # Oldest turns past the retained window fold into the digest exactly
+        # like service._fold_digest does (from stored wire content, framing included).
+        while folded < turn - KEEP:
+            digest = update_digest(digest, json.loads(turn_obs[folded][1]))
+            folded += 1
+        if folded:
+            obs = json.loads(um)
+            obs["older_untrusted_summary"] = html.escape(render_digest(digest), quote=True)
+            um = json.dumps(obs, ensure_ascii=False, separators=(",", ":"))
+        msgs.append({"role": "user", "content": um})
+        raw_msgs.append({"role": "user", "content": turn_obs[turn - 1][1]})
+        a = {"role": "assistant", "content": '[{"type":"say_radio","channel":"Common","message":"copy"}]'}
+        msgs.append(dict(a)); raw_msgs.append(dict(a))
+        sysm = system_message(make_tick(turn, profile))
+        head = [{"role": "system", "content": sysm}]
+        dig_est = estimate([*head, *msgs[-8:]], TOOLS_OPENAI)
+        raw_est = estimate([*head, *raw_msgs[-8:]], TOOLS_OPENAI)
+        if turn in (4, 8, 16, 24, 32, 40):
+            delta_kb = (dig_est - raw_est) // 1024
+            deltas.append(dig_est - raw_est)
+            out.append(f"t{turn}={dig_est // 1024}K(+{delta_kb}K)")
+    # Escaped digest overhead (html.escape inflates the ~2KB cap with &quot;
+    # sequences); flattened = it rises to a plateau and stays there, no growth
+    # with round length. Pre-warmup samples (nothing folded yet) excluded.
+    active = [d for d in deltas if d > 0]
+    tail = active[-3:]  # saturated plateau; the first sample is the fill ramp
+    flat = (len(tail) == 3 and max(tail) - min(tail) <= 256
+            and max(active) <= 12 * 1024)
+    print(" ".join(out), "| bounded overhead, flattened" if flat else "| NOT FLAT")
+print(f"digest bytes at t{TURNS}: {b(render_digest(digest))} B (cap 2048)")
 BUDGET.context_tokens = 131072
 
 print()

@@ -11,6 +11,11 @@ from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 
 from app import diagnostics
+from app.digest import (
+    empty_digest,
+    render_digest,
+    update_digest,
+)
 from app.ledger import ResponseLedger
 from app.pacing import (
     DEFAULT_TPM_BILLING_RATIO,
@@ -130,6 +135,9 @@ class RoundSession:
     summary: str = ""
     summary_task: asyncio.Task | None = None
     summary_revision: int = 0
+    # Issue #238: bounded per-area/per-crew digest folded from evicted turns;
+    # rides the same older_untrusted_summary slot as ``summary`` records.
+    digest: dict | None = None
     tick_diff: TickDiff = field(default_factory=TickDiff)
 
 
@@ -159,6 +167,7 @@ class SessionStore:
             if session is not None:
                 session.closed = True
                 session.summary = ""
+                session.digest = None
                 session.summary_revision += 1
                 if session.summary_task is not None:
                     session.summary_task.cancel()
@@ -791,6 +800,9 @@ class AgentService:
                 removed = session.messages[:removed_count]
                 session.messages = retained
                 if removed and keep:
+                    # Proactive compaction path; with digests enabled (#238) it folds a
+                    # structured digest instead of FIFO records. Compaction-off rounds
+                    # keep the legacy async record summarizer unchanged.
                     self._compact_removed(session, removed)
                 elif removed and self._summaries_enabled():
                     self._schedule_summary(session, removed)
@@ -806,6 +818,11 @@ class AgentService:
         return os.getenv("LLM_ROUND_SUMMARY", "on").strip().lower() not in {"off", "false", "0"}
 
     @staticmethod
+    def _digests_enabled() -> bool:
+        """Issue #238: structured digests replace FIFO records; off rolls back byte-identically."""
+        return os.getenv("LLM_ROUND_DIGEST", "on").strip().lower() not in {"off", "false", "0"}
+
+    @staticmethod
     def _compaction_keep() -> int:
         """Recent observation turns kept raw per round (default 4); 0 or invalid disables it."""
         try:
@@ -814,12 +831,17 @@ class AgentService:
             return 0
 
     def _compact_removed(self, session: RoundSession, removed: list[dict[str, str]]) -> None:
-        """Fold proactively dropped turns into the bounded summary array.
+        """Fold proactively dropped turns into the bounded summary channel.
 
         Deterministic and synchronous -- unlike the budget-eviction summarizer it never
         skips on a busy task or an input-byte ceiling, so compacted facts are not lost.
         Records reuse the existing ``older_untrusted_summary`` slot; no wire change.
+        With digests enabled (#238) the FIFO record array is replaced by one bounded
+        structured digest record folded from the same observations.
         """
+        if self._digests_enabled():
+            self._fold_digest(session, removed)
+            return
         records = []
         for index in range(0, len(removed) - 1, 2):
             try:
@@ -848,6 +870,36 @@ class AgentService:
         diagnostics.record(
             "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
             tool_call="context.compaction", compacted_turns=len(records),
+            summary_bytes=len(session.summary.encode("utf-8")),
+        )
+
+    def _fold_digest(self, session: RoundSession, removed: list[dict[str, str]]) -> None:
+        """Update the structured digest from evicted observations (#238).
+
+        Synchronous and deterministic like the record path; no input-byte ceiling,
+        so folded facts are not lost to the busy/input-budget skips of the
+        background summarizer. A malformed observation is skipped -- a digest
+        problem must never fail a tick.
+        """
+        digest = session.digest if isinstance(session.digest, dict) else empty_digest()
+        folded = 0
+        for message in removed[::2]:
+            try:
+                data = json.loads(message.get("content", ""))
+                if not isinstance(data, dict):
+                    continue
+                digest = update_digest(digest, data)
+                folded += 1
+            except (TypeError, ValueError):
+                continue
+        if not folded:
+            return
+        session.digest = digest
+        session.summary = render_digest(digest)
+        diagnostics.record(
+            "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+            tool_call="context.compaction", compacted_turns=folded, digest="on",
+            areas=len(digest.get("areas") or {}), crew=len(digest.get("crew") or {}),
             summary_bytes=len(session.summary.encode("utf-8")),
         )
 
