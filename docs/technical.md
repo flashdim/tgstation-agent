@@ -85,6 +85,19 @@ provenance and staleness caveats above apply unchanged. A `context.compaction` d
 compacted turns and summary size without content. The knob is independent of `LLM_ROUND_SUMMARY`,
 which still governs the asynchronous budget-eviction summaries described here.
 
+**Structured digests** (`LLM_ROUND_DIGEST`, default `on`; agent#238) replace the FIFO record array
+on the proactive compaction path with one bounded structured digest folded from the same evicted
+observations: a per-area view (latest observed alerts, power/health, and up to three recent
+event one-liners per area, plus last-seen entity states) and a rolling per-crew view keyed on
+speaker refs (job, last-seen area/tick, up to three trimmed speech lines). Entries expire after 40
+ticks without refresh, crew beyond the eight most recently seen drop out, and the whole digest stays
+within the same 2,048-byte cap as the record array, riding the identical `older_untrusted_summary`
+slot with the same escaping and untrusted-data contract -- all text is extractive and deterministic,
+zero model calls, zero network. Folding is synchronous like the record path (no busy-job or
+input-ceiling skips), so facts are not lost when the async summarizer would have skipped. Compaction
+disabled (`LLM_COMPACT_KEEP_TURNS=0`) keeps the legacy async record summarizer unchanged; set
+`LLM_ROUND_DIGEST=off` to roll the compaction path back to the pre-#238 FIFO shape byte-for-byte.
+
 Set `LLM_ROUND_SUMMARY=off` before startup to disable collection and injection. If changed in a
 running process, the next tick for each round clears its local summary and invalidates its job.
 Targeted `/reset` clears that round; global `/reset` and shutdown clear all rounds, cancel jobs and

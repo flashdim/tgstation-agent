@@ -1,4 +1,9 @@
-"""Proactive bounded round-history compaction (LLM_COMPACT_KEEP_TURNS, agent#217)."""
+"""Proactive bounded round-history compaction (LLM_COMPACT_KEEP_TURNS, agent#217).
+
+These tests pin LLM_ROUND_DIGEST=off: they assert the legacy FIFO record shape.
+Structured-digest coverage (the #238 default) lives in tests/test_round_digest.py,
+including the flag-off equivalence check against this path.
+"""
 
 import asyncio
 import html
@@ -71,6 +76,12 @@ def observation(sent_content):
     summary = data.get("older_untrusted_summary")
     # The injected value is one html.escape over the stored JSON: unescape once, then parse.
     return data, (json.loads(html.unescape(summary)) if summary else None)
+
+
+@pytest.fixture(autouse=True)
+def _legacy_records_not_digests(monkeypatch):
+    """Keep this file on the pre-#238 FIFO record path regardless of the default."""
+    monkeypatch.setenv("LLM_ROUND_DIGEST", "off")
 
 
 @pytest.mark.parametrize("value", ["4", "abc", "-2", "", "0"])
