@@ -773,7 +773,8 @@
             "apc",
             "other",
             "communications",
-            "records_console"
+            "records_console",
+            "holopad"
           ],
           "title": "Kind",
           "type": "string"
@@ -1089,7 +1090,8 @@
             "alert",
             "law_change",
             "action_result",
-            "system"
+            "system",
+            "holopad_call"
           ],
           "title": "Type",
           "type": "string"
