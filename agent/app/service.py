@@ -702,6 +702,27 @@ class AgentService:
                     session.ledger.finish_tick(actions)
                     if any(action.type == "jump_to_camera" for action in actions):
                         session.ledger.record_jump_dispatch(bool(pending_events))
+                    # Issue #269: record which source events a successful
+                    # generation consumed (current payload plus retained pending
+                    # batches) so duplicate-response reports can be matched
+                    # against the actual event set without log forensics.
+                    answered_events = [
+                        event
+                        for events in pending_events.values()
+                        for event in events
+                    ] + list(payload.events)
+                    if answered_events:
+                        diagnostics.record(
+                            "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+                            tool_call="generation.answered",
+                            result="success",
+                            round_id=payload.round_id,
+                            tick_id=payload.tick_id,
+                            event_count=len(answered_events),
+                            event_ids=",".join(
+                                event.event_id or "-" for event in answered_events
+                            ),
+                        )
                     session.ledger.record(
                         payload, actions,
                         [event for events in pending_events.values() for event in events],
@@ -1623,7 +1644,10 @@ class AgentService:
             "Do not repeat or rephrase communication rejected as invalid_args to bypass filtering; "
             "correct only objectively invalid arguments. For network_unavailable, do not immediately "
             "retry; reconsider later only if still necessary. Do not repeat messages without a new "
-            "request, relevant change, or emergency.\n"
+            "request, relevant change, or emergency. Answer each thread once: a question already "
+            "answered in retained context stays answered - never re-answer it, identical or "
+            "paraphrased. When continuing a conversation, keep its original channel and "
+            "recipient; do not switch transports.\n"
             "When asked to state laws, prefer state_laws when lawful; provide no law text because "
             "the game displays it. After successfully stating laws, do not repeat them without a "
             "new request or relevant change.\n"
