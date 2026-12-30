@@ -31,6 +31,7 @@ from app.service import (
     SessionCapacityError,
     SessionStore,
     TickConflictError,
+    is_automated_broadcast,
 )
 
 
@@ -333,6 +334,11 @@ async def tick(payload: TickRequest, request: Request) -> TickResponse:
             "DEBUG", diagnostics.FROM, diagnostics.TGS,
             tool_call="tick.event", source=event.type, channel=event.channel,
             speaker=_safe_speaker(event.source),
+            # Mirror the rendered no_response marker (#276) so machine broadcasts are
+            # independently verifiable in production logs; None omits the field.
+            no_response=(
+                "true" if is_automated_broadcast(event.job) else None
+            ),
         )
     for action_result in payload.action_results:
         diagnostics.record(

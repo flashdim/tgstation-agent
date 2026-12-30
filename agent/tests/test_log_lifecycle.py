@@ -100,6 +100,52 @@ def _keep_proactive_compaction_off(monkeypatch):
 
 
 
+def test_tick_event_log_flags_automated_broadcast(monkeypatch, lines, capsys):
+    class FakeProvider:
+        async def generate(self, messages):
+            return []
+
+    monkeypatch.setenv("AGENT_TOKEN", TOKEN)
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    monkeypatch.setattr(
+        "app.main.create_service", lambda: AgentService(FakeProvider())
+    )
+    app.state.sessions = SessionStore()
+    tick = {
+        **TICK,
+        "tick_id": 2,
+        "events": [
+            {
+                "type": "radio",
+                "time": 1,
+                "source": "The Automated Announcement System",
+                "job": "Machine",
+                "channel": "Supply",
+                "text": "Weather front imminent, find shelter immediately.",
+            },
+            {
+                "type": "radio",
+                "time": 2,
+                "source": "Crew",
+                "job": "Atmospheric Technician",
+                "channel": "Supply",
+                "text": "what front?",
+            },
+        ],
+    }
+    with TestClient(app) as client:
+        response = client.post("/tick", json=tick, headers={"Authorization": f"Bearer {TOKEN}"})
+
+    assert response.status_code == 200
+    lines.read(capsys)
+    event_lines = [
+        item["details"] for item in lines.human if "tick.event" in item["details"]
+    ]
+    assert any('no_response="true"' in details for details in event_lines)
+    # Only the Machine voice carries the marker; crew voices never do.
+    assert sum('no_response="true"' in details for details in event_lines) == 1
+
+
 def test_tick_logs_bounded_event_metadata_and_separate_results(
     monkeypatch, lines, capsys
 ):

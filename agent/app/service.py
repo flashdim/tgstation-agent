@@ -89,6 +89,11 @@ STATUS_DISPLAY_CHECKIN_INTERVAL_TICKS = 30
 RADIO_CORRECTION_RETENTION_TICKS = 5
 
 
+def is_automated_broadcast(job: str | None) -> bool:
+    """True when a voice reports the Machine job (#276): one-way broadcast, no reply."""
+    return job == AUTOMATED_BROADCAST_JOB
+
+
 class TickConflictError(Exception):
     """A tick ID was reused or is older than the retained replay window."""
 
@@ -1435,7 +1440,7 @@ class AgentService:
             speaker_ref_attribute = f' speaker_ref="{speaker_ref}"' if speaker_ref else ""
             # Flag one-way automated broadcasts so the model treats them as information,
             # not conversational turns requiring a reply (#276, extends #144).
-            no_response_attribute = ' no_response="true"' if event["job"] == AUTOMATED_BROADCAST_JOB else ""
+            no_response_attribute = ' no_response="true"' if is_automated_broadcast(event["job"]) else ""
             event["text"] = (
                 f'<{tag}{event_attribute}{speaker_ref_attribute} speaker="{source}" job="{job}" channel="{channel}"'
                 f'{no_response_attribute}>{text}</{tag}>'
