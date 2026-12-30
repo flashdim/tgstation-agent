@@ -457,6 +457,30 @@ def _function_tools() -> list[dict[str, object]]:
                 "name matching your current mood and personality; check-ins prompt you to keep "
                 "it in sync."
             )
+        elif action_type == "call_holopad":
+            description = (
+                "Call a crew member over a holopad using its ref from the latest snapshot.entities "
+                "with kind 'holopad'. The pad must be active and reachable; this initiates a two-way "
+                "voice connection. Use hangup_holopad to end the call when done."
+            )
+        elif action_type == "hangup_holopad":
+            description = (
+                "Terminate an active holopad call using the pad's ref from the latest "
+                "snapshot.entities with kind 'holopad' that is currently in use. The call ends "
+                "immediately; both parties lose the voice connection."
+            )
+        elif action_type == "project_on_holopad":
+            description = (
+                "Activate a holopad's projection display using its ref from the latest "
+                "snapshot.entities with kind 'holopad' that is not already projecting. This turns "
+                "on the pad's holographic display surface; use project_off_holopad to turn it off."
+            )
+        elif action_type == "project_off_holopad":
+            description = (
+                "Deactivate a holopad's projection display using its ref from the latest "
+                "snapshot.entities with kind 'holopad' that is currently projecting. This turns off "
+                "the pad's holographic display surface."
+            )
         tools.append(
             {
                 "type": "function",

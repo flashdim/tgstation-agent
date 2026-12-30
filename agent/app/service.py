@@ -34,10 +34,14 @@ from app.protocol import (
     MAX_PHOTO_SUMMARY,
     ActionResult,
     AddMedicalNote,
+    CallHolopad,
     Camera,
     CameraDestination,
     Event,
     Examine,
+    HangupHolopad,
+    ProjectOffHolopad,
+    ProjectOnHolopad,
     ReadMedicalRecords,
     ReadSecurityRecords,
     SetSecurityLevel,
@@ -605,6 +609,11 @@ class AgentService:
                     for entity in payload.snapshot.entities
                     if entity.kind == "records_console" and "medical" in entity.state
                 } if payload.snapshot is not None else set()
+                holopad_refs = {
+                    entity.ref
+                    for entity in payload.snapshot.entities
+                    if entity.kind == "holopad"
+                } if payload.snapshot is not None else set()
                 actions = [
                     action
                     for action in actions
@@ -630,6 +639,13 @@ class AgentService:
                     and (
                         not isinstance(action, AddMedicalNote)
                         or action.console_ref in medical_records_console_refs
+                    )
+                    and (
+                        not isinstance(
+                            action,
+                            (CallHolopad, HangupHolopad, ProjectOnHolopad, ProjectOffHolopad),
+                        )
+                        or action.target_ref in holopad_refs
                     )
                 ]
                 if any(action.type == "jump_to_camera" for action in actions):

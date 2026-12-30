@@ -216,12 +216,6 @@ class Event(_Model):
         if self.type == "alert" and self.alarm_state is not None:
             if self.alarm_type is None or self.area is None:
                 raise ValueError("structured alarm events require alarm_type and area")
-        if self.type == "holopad_call":
-            # holopad_call is a system event, not crew speech/radio/pda
-            if self.event_id is not None:
-                raise ValueError("event_id is not valid for holopad_call events")
-            if self.speaker_ref is not None:
-                raise ValueError("speaker_ref is not valid for holopad_call events")
         elif any(value is not None for value in alarm_fields):
             raise ValueError("alarm fields are only valid on structured alert events")
         return self
