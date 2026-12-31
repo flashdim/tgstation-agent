@@ -96,6 +96,29 @@
       "title": "CallEmergencyShuttle",
       "type": "object"
     },
+    "CallHolopad": {
+      "additionalProperties": false,
+      "properties": {
+        "target_ref": {
+          "description": "Ref of a holopad entity from the latest snapshot.entities with kind 'holopad'; only pads that are currently active and reachable accept calls",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Target Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "call_holopad",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "target_ref"
+      ],
+      "title": "CallHolopad",
+      "type": "object"
+    },
     "CrewManifest": {
       "additionalProperties": false,
       "properties": {
@@ -172,6 +195,29 @@
       "title": "HackAirlockControl",
       "type": "object"
     },
+    "HangupHolopad": {
+      "additionalProperties": false,
+      "properties": {
+        "target_ref": {
+          "description": "Ref of a holopad entity from the latest snapshot.entities with kind 'holopad' that is currently in use; hangup terminates the active call",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Target Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "hangup_holopad",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "target_ref"
+      ],
+      "title": "HangupHolopad",
+      "type": "object"
+    },
     "JumpToCamera": {
       "additionalProperties": false,
       "properties": {
@@ -236,6 +282,52 @@
         "message"
       ],
       "title": "PdaMessage",
+      "type": "object"
+    },
+    "ProjectOffHolopad": {
+      "additionalProperties": false,
+      "properties": {
+        "target_ref": {
+          "description": "Ref of a holopad entity from the latest snapshot.entities with kind 'holopad' that is currently projecting; deactivates its projection display",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Target Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "project_off_holopad",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "target_ref"
+      ],
+      "title": "ProjectOffHolopad",
+      "type": "object"
+    },
+    "ProjectOnHolopad": {
+      "additionalProperties": false,
+      "properties": {
+        "target_ref": {
+          "description": "Ref of a holopad entity from the latest snapshot.entities with kind 'holopad' that is not already projecting; activates its projection display",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Target Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "project_on_holopad",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "target_ref"
+      ],
+      "title": "ProjectOnHolopad",
       "type": "object"
     },
     "ReadMedicalRecords": {
@@ -892,12 +984,16 @@
             "ai_announcement": "#/$defs/AiAnnouncement",
             "alert_list": "#/$defs/AlertList",
             "call_emergency_shuttle": "#/$defs/CallEmergencyShuttle",
+            "call_holopad": "#/$defs/CallHolopad",
             "crew_manifest": "#/$defs/CrewManifest",
             "crew_monitor": "#/$defs/CrewMonitor",
             "examine": "#/$defs/Examine",
             "hack_airlock_control": "#/$defs/HackAirlockControl",
+            "hangup_holopad": "#/$defs/HangupHolopad",
             "jump_to_camera": "#/$defs/JumpToCamera",
             "pda_message": "#/$defs/PdaMessage",
+            "project_off_holopad": "#/$defs/ProjectOffHolopad",
+            "project_on_holopad": "#/$defs/ProjectOnHolopad",
             "read_medical_records": "#/$defs/ReadMedicalRecords",
             "read_security_records": "#/$defs/ReadSecurityRecords",
             "reset_fire_alarm": "#/$defs/ResetFireAlarm",
@@ -1031,6 +1127,18 @@
           },
           {
             "$ref": "#/$defs/SetAiStatusDisplay"
+          },
+          {
+            "$ref": "#/$defs/CallHolopad"
+          },
+          {
+            "$ref": "#/$defs/HangupHolopad"
+          },
+          {
+            "$ref": "#/$defs/ProjectOnHolopad"
+          },
+          {
+            "$ref": "#/$defs/ProjectOffHolopad"
           }
         ]
       },
