@@ -1016,11 +1016,14 @@ class AddMedicalNote(_Model):
 
 
 
-class CallHolopad(_Model):
-    type: Literal["call_holopad"]
-    target_ref: Ref = Field(
-        description="Ref of a holopad entity from the latest snapshot.entities with "
-                    "kind 'holopad'; only pads that are currently active and reachable accept calls"
+class SpeakViaHolopad(_Model):
+    type: Literal["speak_via_holopad"]
+    message: Text = Field(
+        description="What to say aloud through your active holopad projection, at most 500 "
+                    "characters. Crew near the projected pad see your hologram and hear you, and "
+                    "their nearby speech arrives as speech events. Requires an active "
+                    "self-projection (project_on_holopad first); the game refuses this with "
+                    "not_available when no projection is active"
     )
 
 
@@ -1084,7 +1087,7 @@ Action = Annotated[
     | SetAutoAnnounceChannel
     | SetCoreDisplay
     | SetAiStatusDisplay
-    | CallHolopad
+    | SpeakViaHolopad
     | HangupHolopad
     | ProjectOnHolopad
     | ProjectOffHolopad,

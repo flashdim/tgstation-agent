@@ -911,6 +911,12 @@ def test_safe_rotation_does_not_claim_provider_compression_savings(install_sdk):
         # Recalibrate whenever the tool schema grows: the window is
         # estimate + trigger + output <= context < retained + estimate + output.
         session = GeminiLiveProvider(
+            # Recalibrated for the call_holopad -> speak_via_holopad swap (tgstation#212
+            # follow-up; +329 tokens of serialized schema, identical delta on both
+            # providers): the "x" * 7000 request estimate measures 33754 tokens, sliding
+            # the window to [39778, 42934); 41400 centres it with ~1530 of headroom on both
+            # sides. Note the #45-era 39500 had only 51 tokens of lower-bound headroom left
+            # after unrelated request-shape drift, so schema edits kept tripping this guard.
             # Recalibrated for flashdim/tgstation-agent#46 (issue #29 core-display /
             # status-display / announce-channel / floor-bolts actions grew the schema by
             # ~2.4k): with a "x" * 7000 input the live request estimate measures 30606
@@ -922,7 +928,7 @@ def test_safe_rotation_does_not_claim_provider_compression_savings(install_sdk):
             # Recalibrated for flashdim/tgstation-agent#45 (holopad actions + descriptions,
             # +1.7k tokens): with the same "x" * 7000 input the estimate now measures ~32300,
             # so the window slides to [38330, 41486); 39500 centres it with ~1170 headroom.
-            api_key="test-key", budget=RequestBudget(39500, 1024),
+            api_key="test-key", budget=RequestBudget(41400, 1024),
             compression_trigger_tokens=5000, compression_target_tokens=2000,
         ).create_session()
         await session.generate(messages("x" * 7000))

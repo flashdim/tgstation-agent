@@ -31,10 +31,21 @@ class Provider:
 
 
 def test_holopad_actions_validate():
-    assert ADAPTER.validate_python({"type": "call_holopad", "target_ref": "[0x1234]"}).target_ref == "[0x1234]"
+    assert ADAPTER.validate_python({"type": "speak_via_holopad", "message": "hello"}).message == "hello"
     assert ADAPTER.validate_python({"type": "hangup_holopad", "target_ref": "[0x5678]"}).target_ref == "[0x5678]"
     assert ADAPTER.validate_python({"type": "project_on_holopad", "target_ref": "[0x9abc]"}).target_ref == "[0x9abc]"
     assert ADAPTER.validate_python({"type": "project_off_holopad", "target_ref": "[0xdef0]"}).target_ref == "[0xdef0]"
+
+
+def test_call_holopad_is_removed():
+    # call_holopad shipped in the initial #76 wave and was removed: it only toggled a
+    # projection game-side (never dialed) and duplicated project_on_holopad.
+    try:
+        ADAPTER.validate_python({"type": "call_holopad", "target_ref": "[0x1234]"})
+    except ValidationError:
+        pass
+    else:
+        raise AssertionError("call_holopad should be rejected after removal")
 
 
 def test_holopad_call_event_validates():
@@ -80,7 +91,7 @@ def test_holopad_call_event_rejects_speaker_ref_and_event_id():
 def test_holopad_actions_require_snapshot_ref():
     async def exercise():
         provider = Provider([
-            [{"type": "call_holopad", "target_ref": "[0x1111]"}],
+            [{"type": "project_on_holopad", "target_ref": "[0x1111]"}],
             [{"type": "project_on_holopad", "target_ref": "stale-pad"}],
             [{"type": "hangup_holopad", "target_ref": "never-existed"}],
         ])
@@ -97,7 +108,7 @@ def test_holopad_actions_require_snapshot_ref():
             sessions
         )
         assert len(response1.actions) == 1
-        assert response1.actions[0].type == "call_holopad"
+        assert response1.actions[0].type == "project_on_holopad"
 
         # Tick without matching snapshot ref
         response2 = await service.process_tick(

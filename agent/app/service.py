@@ -34,7 +34,6 @@ from app.protocol import (
     MAX_PHOTO_SUMMARY,
     ActionResult,
     AddMedicalNote,
-    CallHolopad,
     Camera,
     CameraDestination,
     Event,
@@ -640,10 +639,13 @@ class AgentService:
                         not isinstance(action, AddMedicalNote)
                         or action.console_ref in medical_records_console_refs
                     )
+                    # speak_via_holopad carries no target_ref - it targets the AI's active
+                    # projection game-side - so it bypasses snapshot ref validation; TG refuses
+                    # with not_available when no projection is active.
                     and (
                         not isinstance(
                             action,
-                            (CallHolopad, HangupHolopad, ProjectOnHolopad, ProjectOffHolopad),
+                            (HangupHolopad, ProjectOnHolopad, ProjectOffHolopad),
                         )
                         or action.target_ref in holopad_refs
                     )
@@ -1650,7 +1652,8 @@ class AgentService:
             "replies for that channel into one message. Then end the turn without commentary. Silence is allowed. "
             "When locating a speaker would help, track_mob the exact speaker_ref and wait for next "
             "tick perception. Never derive refs from names or claim a location without current "
-            "evidence.\n"
+            "evidence. Out of view is not out of reach: jump_to_camera to the target area from "
+            "camera.destinations and re-check next tick before giving up.\n"
             "Only pending_events and pending_action_results in the latest user message await "
             "recovery. Historical pending data is not new work or proof an earlier action ran. "
             "Use arrived results to continue their request without waiting for a new crew message. "
