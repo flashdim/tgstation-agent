@@ -64,6 +64,42 @@ def test_holopad_call_event_validates():
     assert event.ref == "[0x5678]"
 
 
+def test_holopad_presence_request_event_validates():
+    event = EVENT_ADAPTER.validate_python({
+        "type": "holopad_presence_request",
+        "time": 123.45,
+        "source": "John Doe",
+        "job": "Captain",
+        "text": "John Doe requests your presence at the Morgue.",
+        "ref": "[0x5678]"
+    })
+    assert event.type == "holopad_presence_request"
+    assert event.source == "John Doe"
+    assert event.ref == "[0x5678]"
+    assert "Morgue" in event.text
+
+
+def test_holopad_presence_request_event_rejects_speaker_ref_and_event_id():
+    try:
+        EVENT_ADAPTER.validate_python({
+            "type": "holopad_presence_request",
+            "time": 123.45,
+            "speaker_ref": "[0x9999]"
+        })
+        raise AssertionError("speaker_ref should be rejected on holopad_presence_request")
+    except ValueError:
+        pass
+    try:
+        EVENT_ADAPTER.validate_python({
+            "type": "holopad_presence_request",
+            "time": 123.45,
+            "event_id": "evt-1"
+        })
+        raise AssertionError("event_id should be rejected on holopad_presence_request")
+    except ValueError:
+        pass
+
+
 def test_holopad_call_event_rejects_speaker_ref_and_event_id():
     try:
         EVENT_ADAPTER.validate_python({

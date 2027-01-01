@@ -183,6 +183,12 @@ this file, the schemas, and the matching DM issues.
   Stop emitting the event before rolling back to an older agent. Existing senders can omit the
   event and the new snapshot kind; existing clients tolerate unknown kinds because they are already
   open strings in their parsers.
+- `holopad_presence_request` is an additive event variant like `holopad_call`, raised when a
+  crew member presses "Request AI's Presence" on a holopad. It carries the requesting crew
+  member as `source`/`job`, the pad's ref, and the pad's area name in `text`; the agent is free
+  to ignore it (it is a request, not an obligation). Same rollout rule as `holopad_call`:
+  deploy agents that accept the event before TG starts sending it; older agents reject ticks
+  containing it with `422`. Stop emitting the event before rolling back to an older agent.
 - `call_holopad` shipped in the initial #76 wave and was removed before broad adoption: TG-side it
   was an alias for `project_on_holopad` (both call `attack_ai_secondary`) that never dialed —
   placing a queued holocall requires a living caller standing on the pad, which the AI can never

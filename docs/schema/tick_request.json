@@ -1091,7 +1091,8 @@
             "law_change",
             "action_result",
             "system",
-            "holopad_call"
+            "holopad_call",
+            "holopad_presence_request"
           ],
           "title": "Type",
           "type": "string"
