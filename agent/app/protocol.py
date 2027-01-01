@@ -180,7 +180,7 @@ class Event(_Model):
     )
     type: Literal[
         "radio", "speech", "pda", "alert", "law_change", "action_result", "system",
-        "holopad_call"
+        "holopad_call", "holopad_presence_request"
     ]
     time: float = Field(description="World time in seconds")
     source: str | None = Field(default=None, description="Speaker name; untrusted crew data")
