@@ -175,14 +175,20 @@ this file, the schemas, and the matching DM issues.
   serializer support should deploy before the DM starts sending it, because an older agent rejects
   unknown request keys with `422`. Senders may omit it; the agent then keeps its pre-#252 behavior
   and TG remains the sole referee for channel names.
-- `call_holopad`, `hangup_holopad`, `project_on_holopad` and `project_off_holopad` are additive v1
-  actions, `holopad` is an additive `snapshot.entities[].kind` value, and `holopad_call` is an
+- `hangup_holopad`, `project_on_holopad`, `project_off_holopad` and `speak_via_holopad` are additive
+  v1 actions, `holopad` is an additive `snapshot.entities[].kind` value, and `holopad_call` is an
   additive event variant. Deploy TG dispatcher support (flashdim/tgstation#76) before the agent
-  emits the four actions; older dispatchers drop them as `unknown_type`. Deploy agents that accept
+  emits these actions; older dispatchers drop them as `unknown_type`. Deploy agents that accept
   the new event before TG starts sending it; older agents reject ticks containing it with `422`.
   Stop emitting the event before rolling back to an older agent. Existing senders can omit the
   event and the new snapshot kind; existing clients tolerate unknown kinds because they are already
   open strings in their parsers.
+- `call_holopad` shipped in the initial #76 wave and was removed before broad adoption: TG-side it
+  was an alias for `project_on_holopad` (both call `attack_ai_secondary`) that never dialed —
+  placing a queued holocall requires a living caller standing on the pad, which the AI can never
+  be — and re-emitting it toggled the projection back off. Agents no longer emit the action; TG
+  drops its handler in the same rollout that adds `speak_via_holopad`. Older dispatchers may keep
+  accepting it harmlessly.
 
 ## Limits
 
@@ -600,7 +606,7 @@ actions in order, validating each one independently; a failed action does not st
 | `set_wanted_status` | `console_ref`, `record_ref`, `status` (`none`, `suspected`, `arrest`, `incarcerated`, `parole`, or `discharged`) | set a crew member's wanted status through a security records console; the game rejects `arrest` for a record with no crimes on file, and the outcome arrives in a later tick's `action_results` |
 | `set_security_note` | `console_ref`, `record_ref`, `note` (at most 500 chars) | replace a crew member's security note through a security records console; the game sanitizes and truncates the stored value |
 | `add_medical_note` | `console_ref`, `record_ref`, `note` (at most 500 chars) | append a medical note to a crew member's record through a medical records console; strict game-side sanitization applies and each record keeps only its three most recent notes |
-| `call_holopad` | `target_ref` | call a crew member over a holopad from the latest `snapshot.entities` (`kind: "holopad"`); initiates a two-way voice connection. The pad must be active and reachable |
+| `speak_via_holopad` | `message` (at most 500 chars) | speak aloud through the AI's active holopad projection; crew near the projected pad see the hologram and hear the speaker, and their nearby speech arrives as additive `speech` events. Requires a projection activated via `project_on_holopad`; without one the game refuses with `not_available` |
 | `hangup_holopad` | `target_ref` | terminate an active holopad call; both parties lose the voice connection immediately |
 | `project_on_holopad` | `target_ref` | activate a holopad's projection display surface from `kind: "holopad"` in the latest snapshot |
 | `project_off_holopad` | `target_ref` | deactivate a holopad's projection display surface |

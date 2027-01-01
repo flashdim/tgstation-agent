@@ -244,7 +244,11 @@ def test_output_limit_is_a_retryable_provider_failure():
 # of serialized schema): the openai tool schema estimates at 28852 tokens, so the
 # ceiling needs context >= 34876; 35000 sits inside the same window with headroom
 # for both providers' schema growth.
-CALIBRATED_CONTEXT_TOKENS = 35000
+# Recalibrated for the call_holopad -> speak_via_holopad swap (tgstation#212 follow-up,
+# +329 tokens of serialized schema): the openai tool schema estimates at 29181 tokens, so
+# the ceiling needs context >= 35205; 35500 restores modest headroom while keeping this
+# deliberately tight synthetic guard.
+CALIBRATED_CONTEXT_TOKENS = 35500
 CALIBRATED_TRIGGER_TOKENS = 5000
 CALIBRATED_OUTPUT_TOKENS = 1024
 

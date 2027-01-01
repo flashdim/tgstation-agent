@@ -96,29 +96,6 @@
       "title": "CallEmergencyShuttle",
       "type": "object"
     },
-    "CallHolopad": {
-      "additionalProperties": false,
-      "properties": {
-        "target_ref": {
-          "description": "Ref of a holopad entity from the latest snapshot.entities with kind 'holopad'; only pads that are currently active and reachable accept calls",
-          "maxLength": 64,
-          "minLength": 1,
-          "title": "Target Ref",
-          "type": "string"
-        },
-        "type": {
-          "const": "call_holopad",
-          "title": "Type",
-          "type": "string"
-        }
-      },
-      "required": [
-        "type",
-        "target_ref"
-      ],
-      "title": "CallHolopad",
-      "type": "object"
-    },
     "CrewManifest": {
       "additionalProperties": false,
       "properties": {
@@ -732,6 +709,28 @@
       "title": "SetWantedStatus",
       "type": "object"
     },
+    "SpeakViaHolopad": {
+      "additionalProperties": false,
+      "properties": {
+        "message": {
+          "description": "What to say aloud through your active holopad projection, at most 500 characters. Crew near the projected pad see your hologram and hear you, and their nearby speech arrives as speech events. Requires an active self-projection (project_on_holopad first); the game refuses this with not_available when no projection is active",
+          "maxLength": 500,
+          "title": "Message",
+          "type": "string"
+        },
+        "type": {
+          "const": "speak_via_holopad",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "message"
+      ],
+      "title": "SpeakViaHolopad",
+      "type": "object"
+    },
     "StateLaws": {
       "additionalProperties": false,
       "properties": {
@@ -984,7 +983,6 @@
             "ai_announcement": "#/$defs/AiAnnouncement",
             "alert_list": "#/$defs/AlertList",
             "call_emergency_shuttle": "#/$defs/CallEmergencyShuttle",
-            "call_holopad": "#/$defs/CallHolopad",
             "crew_manifest": "#/$defs/CrewManifest",
             "crew_monitor": "#/$defs/CrewMonitor",
             "examine": "#/$defs/Examine",
@@ -1008,6 +1006,7 @@
             "set_status_message": "#/$defs/SetStatusMessage",
             "set_status_picture": "#/$defs/SetStatusPicture",
             "set_wanted_status": "#/$defs/SetWantedStatus",
+            "speak_via_holopad": "#/$defs/SpeakViaHolopad",
             "state_laws": "#/$defs/StateLaws",
             "take_picture": "#/$defs/TakePicture",
             "toggle_camera_light": "#/$defs/ToggleCameraLight",
@@ -1129,7 +1128,7 @@
             "$ref": "#/$defs/SetAiStatusDisplay"
           },
           {
-            "$ref": "#/$defs/CallHolopad"
+            "$ref": "#/$defs/SpeakViaHolopad"
           },
           {
             "$ref": "#/$defs/HangupHolopad"
