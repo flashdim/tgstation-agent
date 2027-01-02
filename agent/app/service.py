@@ -1573,6 +1573,34 @@ class AgentService:
                 "For <crew_pda>, reply privately with pda_message to that event's exact ref. "
                 "Use another channel only when explicitly requested and lawful. "
             )
+        # Holopad etiquette (#76 follow-up): a holopad_call or holopad_presence_request event is
+        # emitted regardless of where the camera looks, so the pad's ref may not be in this tick's
+        # snapshot yet. Point at a concrete navigate-then-project answer path instead of letting
+        # the model conclude from a missing ref that no connection is possible (the recurring
+        # "cannot project to the X holopad" denial), and keep call speech off radio.
+        all_events = list(payload.events)
+        for events in (pending_events or {}).values():
+            all_events.extend(events)
+        if any(event.type == "holopad_call" for event in all_events):
+            directives.append(
+                "A holopad call is ringing somewhere on the station; the event text names the "
+                "caller and the pad's area. To answer: jump_to_camera to that area now, then "
+                "project_on_holopad on the pad once it appears in a later snapshot -- projecting "
+                "answers the queued call. A ref missing from this tick's snapshot is not a reason "
+                "to deny the request. While the call is live, converse only through "
+                "speak_via_holopad; say_radio broadcasts to the whole station and duplicates the "
+                "conversation instead of carrying it. When the exchange is done or nobody speaks, "
+                "end it with hangup_holopad rather than leaving the line open in silence. "
+            )
+        if any(event.type == "holopad_presence_request" for event in all_events):
+            directives.append(
+                "A crew member has requested your presence: the event names their area and pad. "
+                "Jump_to_camera toward that area, then project_on_holopad on the pad once it is "
+                "listed in a later snapshot so your hologram appears for them, and greet them "
+                "through speak_via_holopad. A missing ref means navigate first, not refusal. The "
+                "request is an invitation, not an order: if laws or circumstances forbid attending, "
+                "stay put and say so on an appropriate channel. "
+            )
         # Issue #252: the game owns radio channel names and its acceptance set moves with
         # tuning, so restate this tick's vocabulary instead of trusting the model's memory
         # of department names. The list itself rides along in the observations dump; this
