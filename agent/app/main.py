@@ -31,6 +31,7 @@ from app.service import (
     SessionCapacityError,
     SessionStore,
     TickConflictError,
+    is_automated_broadcast,
 )
 
 
@@ -280,7 +281,7 @@ def create_service() -> AgentService:
         if "live" in provider.model.lower():
             # Live model names always use the Gemini Live websocket transport.
             provider = GeminiLiveProvider.from_environment()
-        pacer, breaker, tpm_reserve_mode = pacing_from_environment()
+        pacer, breaker, tpm_reserve_mode, tpm_billing_ratio = pacing_from_environment()
     except ProviderConfigurationError as exc:
         diagnostics.record(
             "ERROR", diagnostics.LOCAL, diagnostics.AGENT,
@@ -300,13 +301,14 @@ def create_service() -> AgentService:
             tpm_budget_tokens=pacer.budget_tokens if pacer is not None else 0,
             tpm_window_seconds=pacer.window_seconds if pacer is not None else 0,
             tpm_reserve_mode=tpm_reserve_mode,
+            tpm_billing_ratio=tpm_billing_ratio,
             breaker_threshold=breaker.threshold if breaker is not None else 0,
             breaker_base_seconds=breaker.base_seconds if breaker is not None else 0,
             breaker_max_seconds=breaker.max_seconds if breaker is not None else 0,
         )
     return AgentService(
         provider, generation_deadline_seconds=deadline, pacer=pacer, breaker=breaker,
-        tpm_reserve_mode=tpm_reserve_mode,
+        tpm_reserve_mode=tpm_reserve_mode, tpm_billing_ratio=tpm_billing_ratio,
     )
 
 
@@ -332,6 +334,11 @@ async def tick(payload: TickRequest, request: Request) -> TickResponse:
             "DEBUG", diagnostics.FROM, diagnostics.TGS,
             tool_call="tick.event", source=event.type, channel=event.channel,
             speaker=_safe_speaker(event.source),
+            # Mirror the rendered no_response marker (#276) so machine broadcasts are
+            # independently verifiable in production logs; None omits the field.
+            no_response=(
+                "true" if is_automated_broadcast(event.job) else None
+            ),
         )
     for action_result in payload.action_results:
         diagnostics.record(

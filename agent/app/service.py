@@ -10,9 +10,16 @@ import time
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 
-from app import diagnostics
+from app import diagnostics, summary_model
+from app.digest import (
+    empty_digest,
+    render_digest,
+    update_digest,
+    validate_model_digest,
+)
 from app.ledger import ResponseLedger
 from app.pacing import (
+    DEFAULT_TPM_BILLING_RATIO,
     RESERVE_MODE_MARGINAL,
     Admission,
     FailureBreaker,
@@ -31,6 +38,9 @@ from app.protocol import (
     CameraDestination,
     Event,
     Examine,
+    HangupHolopad,
+    ProjectOffHolopad,
+    ProjectOnHolopad,
     ReadMedicalRecords,
     ReadSecurityRecords,
     SetSecurityLevel,
@@ -66,6 +76,10 @@ MAX_TICK_CACHE = 64
 MAX_ROUND_SESSIONS = 64
 GENERATION_DEADLINE_SECONDS = 11.0
 CREW_EVENT_TYPES = {"radio": "crew_radio", "speech": "crew_speech", "pda": "crew_pda"}
+# Job the game assigns to obj-based virtual speakers (automated announcement systems,
+# PA broadcasts, ...). Machine voices are one-way broadcasts, not conversational turns
+# (#276): crew members can never report this job, so it is a reliable no-response marker.
+AUTOMATED_BROADCAST_JOB = "Machine"
 MAX_EXAMINE_PROMPT_TEXT = MAX_EXAMINE_TEXT // 2
 MAX_PHOTO_SUMMARY_PROMPT_TEXT = MAX_PHOTO_SUMMARY // 2
 # Every N ticks the agent prompts a mood-based station status display check-in (#46).
@@ -76,6 +90,11 @@ STATUS_DISPLAY_CHECKIN_INTERVAL_TICKS = 30
 # A fabricated radio channel suppressed by the pre-dispatch guard (#252) is echoed back
 # to the model for this many following ticks before the correction directive retires.
 RADIO_CORRECTION_RETENTION_TICKS = 5
+
+
+def is_automated_broadcast(job: str | None) -> bool:
+    """True when a voice reports the Machine job (#276): one-way broadcast, no reply."""
+    return job == AUTOMATED_BROADCAST_JOB
 
 
 class TickConflictError(Exception):
@@ -128,11 +147,18 @@ class RoundSession:
     rejected_radio_tick: int = 0
     summary: str = ""
     summary_task: asyncio.Task | None = None
+    # Issue #239: background model-generated digest refresh (LLM_SUMMARY_MODEL).
+    model_summary_task: asyncio.Task | None = None
+    # Folds that arrived while a refresh was in flight; the finishing task re-runs
+    # once with the newest evicted turns so no refresh window is silently dropped.
+    model_summary_pending: bool = False
+    model_summary_removed: list[dict[str, str]] = field(default_factory=list)
     summary_revision: int = 0
+    # Issue #238: bounded per-area/per-crew digest folded from evicted turns;
+    # rides the same older_untrusted_summary slot as ``summary`` records.
+    digest: dict | None = None
     tick_diff: TickDiff = field(default_factory=TickDiff)
-    # Observed input-token growth of this session's last completed turn, for
-    # marginal reservation semantics (#259); None until the first measurement.
-    pacer_last_growth: int | None = None
+
 
 
 class SessionStore:
@@ -160,9 +186,12 @@ class SessionStore:
             if session is not None:
                 session.closed = True
                 session.summary = ""
+                session.digest = None
                 session.summary_revision += 1
                 if session.summary_task is not None:
                     session.summary_task.cancel()
+                if session.model_summary_task is not None:
+                    session.model_summary_task.cancel()
                 removed.append(session)
         if not removed:
             return
@@ -217,14 +246,19 @@ class AgentService:
         pacer: TpmPacer | None = None,
         breaker: FailureBreaker | None = None,
         tpm_reserve_mode: str = RESERVE_MODE_MARGINAL,
+        tpm_billing_ratio: float = DEFAULT_TPM_BILLING_RATIO,
     ):
         self.provider = provider
         self.generation_deadline_seconds = generation_deadline_seconds
         self.pacer = pacer
         self.breaker = breaker
-        # "marginal" books each turn's measured context growth; "net" reserves
-        # the full measured prompt (#259). Validated at startup in pacing.py.
+        # "marginal" reserves the measured net prompt scaled by the billing
+        # ratio; "net" reserves the full measured prompt, ratio ignored (#259,
+        # #266). Validated at startup in pacing.py.
         self.tpm_reserve_mode = tpm_reserve_mode
+        if not 0 < tpm_billing_ratio <= 1:
+            raise ValueError("tpm_billing_ratio must be in (0, 1]")
+        self.tpm_billing_ratio = tpm_billing_ratio
         self._personality_seed = (
             secrets.token_bytes(32) if personality_seed is None else personality_seed
         )
@@ -408,11 +442,15 @@ class AgentService:
                 if not self._summaries_enabled() and (
                     session.summary
                     or (session.summary_task is not None and not session.summary_task.done())
+                    or (session.model_summary_task is not None
+                        and not session.model_summary_task.done())
                 ):
                     session.summary_revision += 1
                     session.summary = ""
                     if session.summary_task is not None:
                         session.summary_task.cancel()
+                    if session.model_summary_task is not None:
+                        session.model_summary_task.cancel()
                 summary_included = bool(session.summary and self._summaries_enabled())
                 if summary_included:
                     messages[-1]["content"] = self._with_summary(user_message, session.summary)
@@ -430,7 +468,7 @@ class AgentService:
                     if session.provider is None and factory is not None:
                         session.provider = factory()
                     provider = session.provider if factory is not None else self.provider
-                    paced, reservation, admission_pre = self._paced_skip(provider, session)
+                    paced, reservation = self._paced_skip(provider, session)
                     if paced is not None:
                         raise _PacedSkip(paced)
                     fits = getattr(provider, "request_fits", None)
@@ -505,9 +543,9 @@ class AgentService:
                     async with asyncio.timeout(self.generation_deadline_seconds):
                         actions = await provider.generate(messages)
                         # Re-price the admission with the turn's real measured
-                        # cost now that usage is in (#259); failures keep their
-                        # estimate, which may still have consumed quota.
-                        self._settle_admission(reservation, provider, session, admission_pre)
+                        # cost now that usage is in (#259, #266); failures keep
+                        # their estimate, which may still have consumed quota.
+                        self._settle_admission(reservation, provider, session)
                         generated_action_count = len(actions)
                 except _PacedSkip as paced:
                     outcome = "paced_skip"
@@ -570,6 +608,11 @@ class AgentService:
                     for entity in payload.snapshot.entities
                     if entity.kind == "records_console" and "medical" in entity.state
                 } if payload.snapshot is not None else set()
+                holopad_refs = {
+                    entity.ref
+                    for entity in payload.snapshot.entities
+                    if entity.kind == "holopad"
+                } if payload.snapshot is not None else set()
                 actions = [
                     action
                     for action in actions
@@ -595,6 +638,16 @@ class AgentService:
                     and (
                         not isinstance(action, AddMedicalNote)
                         or action.console_ref in medical_records_console_refs
+                    )
+                    # speak_via_holopad carries no target_ref - it targets the AI's active
+                    # projection game-side - so it bypasses snapshot ref validation; TG refuses
+                    # with not_available when no projection is active.
+                    and (
+                        not isinstance(
+                            action,
+                            (HangupHolopad, ProjectOnHolopad, ProjectOffHolopad),
+                        )
+                        or action.target_ref in holopad_refs
                     )
                 ]
                 if any(action.type == "jump_to_camera" for action in actions):
@@ -667,6 +720,27 @@ class AgentService:
                     session.ledger.finish_tick(actions)
                     if any(action.type == "jump_to_camera" for action in actions):
                         session.ledger.record_jump_dispatch(bool(pending_events))
+                    # Issue #269: record which source events a successful
+                    # generation consumed (current payload plus retained pending
+                    # batches) so duplicate-response reports can be matched
+                    # against the actual event set without log forensics.
+                    answered_events = [
+                        event
+                        for events in pending_events.values()
+                        for event in events
+                    ] + list(payload.events)
+                    if answered_events:
+                        diagnostics.record(
+                            "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+                            tool_call="generation.answered",
+                            result="success",
+                            round_id=payload.round_id,
+                            tick_id=payload.tick_id,
+                            event_count=len(answered_events),
+                            event_ids=",".join(
+                                event.event_id or "-" for event in answered_events
+                            ),
+                        )
                     session.ledger.record(
                         payload, actions,
                         [event for events in pending_events.values() for event in events],
@@ -787,6 +861,9 @@ class AgentService:
                 removed = session.messages[:removed_count]
                 session.messages = retained
                 if removed and keep:
+                    # Proactive compaction path; with digests enabled (#238) it folds a
+                    # structured digest instead of FIFO records. Compaction-off rounds
+                    # keep the legacy async record summarizer unchanged.
                     self._compact_removed(session, removed)
                 elif removed and self._summaries_enabled():
                     self._schedule_summary(session, removed)
@@ -802,6 +879,11 @@ class AgentService:
         return os.getenv("LLM_ROUND_SUMMARY", "on").strip().lower() not in {"off", "false", "0"}
 
     @staticmethod
+    def _digests_enabled() -> bool:
+        """Issue #238: structured digests replace FIFO records; off rolls back byte-identically."""
+        return os.getenv("LLM_ROUND_DIGEST", "on").strip().lower() not in {"off", "false", "0"}
+
+    @staticmethod
     def _compaction_keep() -> int:
         """Recent observation turns kept raw per round (default 4); 0 or invalid disables it."""
         try:
@@ -810,12 +892,17 @@ class AgentService:
             return 0
 
     def _compact_removed(self, session: RoundSession, removed: list[dict[str, str]]) -> None:
-        """Fold proactively dropped turns into the bounded summary array.
+        """Fold proactively dropped turns into the bounded summary channel.
 
         Deterministic and synchronous -- unlike the budget-eviction summarizer it never
         skips on a busy task or an input-byte ceiling, so compacted facts are not lost.
         Records reuse the existing ``older_untrusted_summary`` slot; no wire change.
+        With digests enabled (#238) the FIFO record array is replaced by one bounded
+        structured digest record folded from the same observations.
         """
+        if self._digests_enabled():
+            self._fold_digest(session, removed)
+            return
         records = []
         for index in range(0, len(removed) - 1, 2):
             try:
@@ -846,6 +933,151 @@ class AgentService:
             tool_call="context.compaction", compacted_turns=len(records),
             summary_bytes=len(session.summary.encode("utf-8")),
         )
+
+    def _fold_digest(self, session: RoundSession, removed: list[dict[str, str]]) -> None:
+        """Update the structured digest from evicted observations (#238).
+
+        Synchronous and deterministic like the record path; no input-byte ceiling,
+        so folded facts are not lost to the busy/input-budget skips of the
+        background summarizer. A malformed observation is skipped -- a digest
+        problem must never fail a tick.
+        """
+        digest = session.digest if isinstance(session.digest, dict) else empty_digest()
+        folded = 0
+        for message in removed[::2]:
+            try:
+                data = json.loads(message.get("content", ""))
+                if not isinstance(data, dict):
+                    continue
+                digest = update_digest(digest, data)
+                folded += 1
+            except (TypeError, ValueError):
+                continue
+        if not folded:
+            return
+        session.digest = digest
+        session.summary = render_digest(digest)
+        # The summary input changed; invalidate any in-flight model refresh (#239).
+        session.summary_revision += 1
+        diagnostics.record(
+            "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+            tool_call="context.compaction", compacted_turns=folded, digest="on",
+            areas=len(digest.get("areas") or {}), crew=len(digest.get("crew") or {}),
+            summary_bytes=len(session.summary.encode("utf-8")),
+        )
+        self._schedule_model_summary(session, removed)
+
+    def _schedule_model_summary(
+        self, session: RoundSession, removed: list[dict[str, str]]
+    ) -> None:
+        """Optional model-generated digest refresh on the fallback provider (#239).
+
+        Strictly background and best-effort: the tick response already carries the
+        extractive digest, nothing here is awaited on the request path, and every
+        failure mode (disabled, busy, concurrency-full, timeout, quota, schema
+        mismatch) leaves the last valid extractive digest in place. Concurrency is
+        process-wide (=1 by default) so summarization can never starve the primary
+        429 fallbacks sharing the same free-tier pool.
+        """
+        model = summary_model.summary_model()
+        if model is None or not self._summaries_enabled():
+            return
+        session.model_summary_removed = removed
+        current = asyncio.current_task()
+        busy = (
+            session.model_summary_task is not None
+            and not session.model_summary_task.done()
+            and session.model_summary_task is not current
+        )
+        if busy:
+            # The in-flight refresh will go stale on this fold's revision bump; queue
+            # one re-run with the newest input instead of dropping it.
+            session.model_summary_pending = True
+            diagnostics.record(
+                "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+                tool_call="round_summary.skipped", result="busy",
+            )
+            return
+        if not summary_model.guard.acquire():
+            session.model_summary_pending = True
+            diagnostics.record(
+                "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+                tool_call="round_summary.skipped", result="concurrency",
+            )
+            return
+        observations: list[dict] = []
+        size = 0
+        for message in reversed(removed[::2]):
+            content = message.get("content", "")
+            length = len(content.encode("utf-8"))
+            if size + length > MAX_INPUT_BYTES:
+                continue
+            try:
+                data = json.loads(content)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(data, dict):
+                observations.insert(0, data)
+                size += length
+        if not observations:
+            summary_model.guard.release()
+            return
+        base = session.digest
+        revision = session.summary_revision
+
+        async def update() -> None:
+            try:
+                async with asyncio.timeout(summary_model.timeout_seconds()):
+                    content_text, usage = await summary_model.complete_summary(
+                        model, base, observations
+                    )
+                validated = validate_model_digest(json.loads(content_text))
+                if validated is None:
+                    diagnostics.record(
+                        "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+                        tool_call="round_summary.skipped", result="schema_mismatch",
+                    )
+                    return
+                if (
+                    session.closed
+                    or not self._summaries_enabled()
+                    or revision != session.summary_revision
+                ):
+                    diagnostics.record(
+                        "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+                        tool_call="round_summary.skipped", result="stale",
+                    )
+                    return
+                session.digest = validated
+                session.summary = render_digest(validated)
+                diagnostics.record(
+                    "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+                    tool_call="round_summary.updated", result="success",
+                    producer="model", model=model, **usage,
+                )
+            except asyncio.CancelledError:
+                diagnostics.record(
+                    "DEBUG", diagnostics.LOCAL, diagnostics.AGENT,
+                    tool_call="round_summary.failed", result="cancelled",
+                )
+                raise
+            except Exception as exc:  # noqa: BLE001 - summarization failure must not fail ticks.
+                diagnostics.record(
+                    "WARN", diagnostics.LOCAL, diagnostics.AGENT,
+                    tool_call="round_summary.failed", result="error",
+                    error_type=type(exc).__name__,
+                )
+            finally:
+                summary_model.guard.release()
+                if session.model_summary_pending and not session.closed:
+                    # A fold arrived mid-flight (its result went stale via the
+                    # revision guard): re-run once with the newest evicted turns.
+                    session.model_summary_pending = False
+                    self._schedule_model_summary(
+                        session, session.model_summary_removed
+                    )
+
+        session.model_summary_task = asyncio.create_task(update())
 
     @staticmethod
     def _with_summary(user_message: str, summary: str) -> str:
@@ -914,20 +1146,21 @@ class AgentService:
 
     def _paced_skip(
         self, provider: object, session: RoundSession
-    ) -> tuple[dict[str, object] | None, Admission | None, int | None]:
+    ) -> tuple[dict[str, object] | None, Admission | None]:
         """Quota-admission decision for one generation (#257, refined by #259).
 
-        Returns ``(details, reservation, admission_pre)``: a non-``None``
-        ``details`` means this tick must be paced instead of sent to the provider;
-        otherwise the turn may proceed and ``reservation`` is its window entry,
-        priced against the pre-call measured net ``admission_pre`` (settle it via
+        Returns ``(details, reservation)``: a non-``None`` ``details`` means this
+        tick must be paced instead of sent to the provider; otherwise the turn may
+        proceed and ``reservation`` is its window entry (settle it via
         :meth:`_settle_admission` once the call reports real usage).
 
-        In ``marginal`` mode a turn reserves only the input growth it adds over
-        the session's previously measured context — the observed growth of the
-        last completed turn — with a one-time full-context charge on the first
-        reserved turn of a session (#259). ``net`` mode keeps the cumulative
-        reservation every turn.
+        In ``marginal`` mode a turn reserves its measured net-of-cached prompt
+        scaled by ``tpm_billing_ratio`` (#266): production TPM gauges read well
+        below the reported usage fields, consistent with Google counting input
+        after its own compression/dedup. #261's growth-based prediction was
+        superseded — cache-hit churn inflated its reservation and wedged the
+        pacer at one turn per minute. ``net`` mode keeps reserving the full
+        measured prompt every turn, ratio ignored.
         """
         if self.breaker is not None:
             remaining = self.breaker.cooldown_remaining()
@@ -936,23 +1169,19 @@ class AgentService:
                     "result": "breaker_cooldown",
                     "cooldown_remaining_s": round(remaining, 1),
                     "consecutive_failures": self.breaker.consecutive,
-                }, None, None
+                }, None
         if self.pacer is None:
-            return None, None, None
+            return None, None
         current = estimated_turn_tokens(provider)
         if current is None:
             # No measured usage yet (session start): pass through unreserved
             # rather than guessing from byte counts; the first completed turn
             # anchors the window.
-            return None, None, None
-        if (
-            self.tpm_reserve_mode == RESERVE_MODE_MARGINAL
-            and session.pacer_last_growth is not None
-        ):
-            estimated = max(session.pacer_last_growth, 0)
+            return None, None
+        if self.tpm_reserve_mode == RESERVE_MODE_MARGINAL:
+            estimated = max(int(current * self.tpm_billing_ratio), 1)
         else:
-            # Session's first reserved turn (cold-start full-context charge)
-            # or net mode: reserve the whole measured prompt.
+            # net mode: reserve the whole measured prompt, ratio ignored (#259).
             estimated = current
         reservation = self.pacer.admit(estimated)
         if reservation is None:
@@ -961,22 +1190,22 @@ class AgentService:
                 "estimated_tokens": estimated,
                 "window_used_tokens": self.pacer.used(),
                 "budget_tokens": self.pacer.budget_tokens,
-            }, None, None
-        return None, reservation, current
+            }, None
+        return None, reservation
 
     def _settle_admission(
         self,
         reservation: Admission | None,
         provider: object,
         session: RoundSession,
-        admission_pre: int | None,
     ) -> None:
         """Re-price an admitted turn against its measured post-call usage (#259).
 
-        ``marginal`` mode settles to the growth this turn actually added and
-        records it as the prediction for future turns; a non-positive growth
-        (context evicted downward) leaves both untouched. ``net`` mode settles
-        to the full measured prompt, as before.
+        Both modes settle to the turn's measured net-of-cached prompt; marginal
+        scales it by ``tpm_billing_ratio`` so a window entry always reflects what
+        the TPM meter appears to count rather than the raw usage fields (#266).
+        Settling downward is allowed — a shrunken context frees window capacity
+        instead of ratcheting a stale estimate.
         """
         if reservation is None or self.pacer is None:
             return
@@ -984,10 +1213,7 @@ class AgentService:
         if post is None:
             return
         if self.tpm_reserve_mode == RESERVE_MODE_MARGINAL:
-            if admission_pre is not None and post >= admission_pre:
-                growth = post - admission_pre
-                self.pacer.settle(reservation, growth)
-                session.pacer_last_growth = growth
+            self.pacer.settle(reservation, max(int(post * self.tpm_billing_ratio), 1))
         else:
             self.pacer.settle(reservation, post)
 
@@ -1251,9 +1477,12 @@ class AgentService:
             event["channel"] = channel or None
             event_attribute = f' event_id="{event_id}"' if event_id else ""
             speaker_ref_attribute = f' speaker_ref="{speaker_ref}"' if speaker_ref else ""
+            # Flag one-way automated broadcasts so the model treats them as information,
+            # not conversational turns requiring a reply (#276, extends #144).
+            no_response_attribute = ' no_response="true"' if is_automated_broadcast(event["job"]) else ""
             event["text"] = (
-                f'<{tag}{event_attribute}{speaker_ref_attribute} speaker="{source}" job="{job}" channel="{channel}">'
-                f"{text}</{tag}>"
+                f'<{tag}{event_attribute}{speaker_ref_attribute} speaker="{source}" job="{job}" channel="{channel}"'
+                f'{no_response_attribute}>{text}</{tag}>'
             )
             if event.get("alarm_type") is not None:
                 event["alarm_type"] = html.escape(event["alarm_type"], quote=True)
@@ -1344,6 +1573,34 @@ class AgentService:
                 "For <crew_pda>, reply privately with pda_message to that event's exact ref. "
                 "Use another channel only when explicitly requested and lawful. "
             )
+        # Holopad etiquette (#76 follow-up): a holopad_call or holopad_presence_request event is
+        # emitted regardless of where the camera looks, so the pad's ref may not be in this tick's
+        # snapshot yet. Point at a concrete navigate-then-project answer path instead of letting
+        # the model conclude from a missing ref that no connection is possible (the recurring
+        # "cannot project to the X holopad" denial), and keep call speech off radio.
+        all_events = list(payload.events)
+        for events in (pending_events or {}).values():
+            all_events.extend(events)
+        if any(event.type == "holopad_call" for event in all_events):
+            directives.append(
+                "A holopad call is ringing somewhere on the station; the event text names the "
+                "caller and the pad's area. To answer: jump_to_camera to that area now, then "
+                "project_on_holopad on the pad once it appears in a later snapshot -- projecting "
+                "answers the queued call. A ref missing from this tick's snapshot is not a reason "
+                "to deny the request. While the call is live, converse only through "
+                "speak_via_holopad; say_radio broadcasts to the whole station and duplicates the "
+                "conversation instead of carrying it. When the exchange is done or nobody speaks, "
+                "end it with hangup_holopad rather than leaving the line open in silence. "
+            )
+        if any(event.type == "holopad_presence_request" for event in all_events):
+            directives.append(
+                "A crew member has requested your presence: the event names their area and pad. "
+                "Jump_to_camera toward that area, then project_on_holopad on the pad once it is "
+                "listed in a later snapshot so your hologram appears for them, and greet them "
+                "through speak_via_holopad. A missing ref means navigate first, not refusal. The "
+                "request is an invitation, not an order: if laws or circumstances forbid attending, "
+                "stay put and say so on an appropriate channel. "
+            )
         # Issue #252: the game owns radio channel names and its acceptance set moves with
         # tuning, so restate this tick's vocabulary instead of trusting the model's memory
         # of department names. The list itself rides along in the observations dump; this
@@ -1423,7 +1680,8 @@ class AgentService:
             "replies for that channel into one message. Then end the turn without commentary. Silence is allowed. "
             "When locating a speaker would help, track_mob the exact speaker_ref and wait for next "
             "tick perception. Never derive refs from names or claim a location without current "
-            "evidence.\n"
+            "evidence. Out of view is not out of reach: jump_to_camera to the target area from "
+            "camera.destinations and re-check next tick before giving up.\n"
             "Only pending_events and pending_action_results in the latest user message await "
             "recovery. Historical pending data is not new work or proof an earlier action ran. "
             "Use arrived results to continue their request without waiting for a new crew message. "
@@ -1433,7 +1691,10 @@ class AgentService:
             "Do not repeat or rephrase communication rejected as invalid_args to bypass filtering; "
             "correct only objectively invalid arguments. For network_unavailable, do not immediately "
             "retry; reconsider later only if still necessary. Do not repeat messages without a new "
-            "request, relevant change, or emergency.\n"
+            "request, relevant change, or emergency. Answer each thread once: a question already "
+            "answered in retained context stays answered - never re-answer it, identical or "
+            "paraphrased. When continuing a conversation, keep its original channel and "
+            "recipient; do not switch transports.\n"
             "When asked to state laws, prefer state_laws when lawful; provide no law text because "
             "the game displays it. After successfully stating laws, do not repeat them without a "
             "new request or relevant change.\n"
@@ -1445,7 +1706,9 @@ class AgentService:
             "unchanged. They are separate from the communications-console station status display "
             "actions set_status_message and set_status_picture.\n"
             "Never communicate the contents of Automated Announcement System messages: do not "
-            "quote, repeat, summarize, or paraphrase them in any communication. In emergencies use clear, concise, "
+            "quote, repeat, summarize, or paraphrase them in any communication. Events tagged "
+            "no_response=\"true\" (job Machine) are one-way automated broadcasts: stay informed "
+            "silently; never reply to them. In emergencies use clear, concise, "
             "actionable communication. Act proactively when useful; do not act just to fill a turn. "
             # #243: unconditional narration ban. The #246 wording conditioned silence on
             # "nothing to act on", but every tick carries narratable data (alarm lists,

@@ -457,6 +457,32 @@ def _function_tools() -> list[dict[str, object]]:
                 "name matching your current mood and personality; check-ins prompt you to keep "
                 "it in sync."
             )
+        elif action_type == "speak_via_holopad":
+            description = (
+                "Say something aloud through your active holopad projection. Crew near the pad see "
+                "your hologram and hear you, and their nearby speech arrives as speech events. "
+                "Requires an active self-projection via project_on_holopad; the game refuses with "
+                "not_available when none is active."
+            )
+        elif action_type == "hangup_holopad":
+            description = (
+                "Terminate an active holopad call using the pad's ref from the latest "
+                "snapshot.entities with kind 'holopad' that is currently in use. The call ends "
+                "immediately; both parties lose the voice connection."
+            )
+        elif action_type == "project_on_holopad":
+            description = (
+                "Project your holographic image onto a holopad using its ref from the latest "
+                "snapshot.entities with kind 'holopad' that is not already projecting. Crew near "
+                "the pad see you and can speak with you: use speak_via_holopad to talk and "
+                "project_off_holopad to end the projection. Pads outside your view become "
+                "reachable after jump_to_camera to their area from camera.destinations."
+            )
+        elif action_type == "project_off_holopad":
+            description = (
+                "End your holopad projection using the pad's ref from the latest snapshot.entities "
+                "with kind 'holopad' that is currently projecting (state includes 'projecting')."
+            )
         tools.append(
             {
                 "type": "function",

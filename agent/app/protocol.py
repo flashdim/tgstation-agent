@@ -179,7 +179,8 @@ class Event(_Model):
         },
     )
     type: Literal[
-        "radio", "speech", "pda", "alert", "law_change", "action_result", "system"
+        "radio", "speech", "pda", "alert", "law_change", "action_result", "system",
+        "holopad_call", "holopad_presence_request"
     ]
     time: float = Field(description="World time in seconds")
     source: str | None = Field(default=None, description="Speaker name; untrusted crew data")
@@ -590,6 +591,7 @@ class Entity(_Model):
         "other",
         "communications",
         "records_console",
+        "holopad",
     ]
     name: str
     job: str | None = None
@@ -1013,6 +1015,42 @@ class AddMedicalNote(_Model):
     )
 
 
+
+class SpeakViaHolopad(_Model):
+    type: Literal["speak_via_holopad"]
+    message: Text = Field(
+        description="What to say aloud through your active holopad projection, at most 500 "
+                    "characters. Crew near the projected pad see your hologram and hear you, and "
+                    "their nearby speech arrives as speech events. Requires an active "
+                    "self-projection (project_on_holopad first); the game refuses this with "
+                    "not_available when no projection is active"
+    )
+
+
+class HangupHolopad(_Model):
+    type: Literal["hangup_holopad"]
+    target_ref: Ref = Field(
+        description="Ref of a holopad entity from the latest snapshot.entities with "
+                    "kind 'holopad' that is currently in use; hangup terminates the active call"
+    )
+
+
+class ProjectOnHolopad(_Model):
+    type: Literal["project_on_holopad"]
+    target_ref: Ref = Field(
+        description="Ref of a holopad entity from the latest snapshot.entities with "
+                    "kind 'holopad' that is not already projecting; activates its projection display"
+    )
+
+
+class ProjectOffHolopad(_Model):
+    type: Literal["project_off_holopad"]
+    target_ref: Ref = Field(
+        description="Ref of a holopad entity from the latest snapshot.entities with "
+                    "kind 'holopad' that is currently projecting; deactivates its projection display"
+    )
+
+
 Action = Annotated[
     SayRadio
     | AiAnnouncement
@@ -1048,7 +1086,11 @@ Action = Annotated[
     | ToggleFloorBolts
     | SetAutoAnnounceChannel
     | SetCoreDisplay
-    | SetAiStatusDisplay,
+    | SetAiStatusDisplay
+    | SpeakViaHolopad
+    | HangupHolopad
+    | ProjectOnHolopad
+    | ProjectOffHolopad,
     Field(discriminator="type"),
 ]
 

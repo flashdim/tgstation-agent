@@ -85,6 +85,35 @@ provenance and staleness caveats above apply unchanged. A `context.compaction` d
 compacted turns and summary size without content. The knob is independent of `LLM_ROUND_SUMMARY`,
 which still governs the asynchronous budget-eviction summaries described here.
 
+**Structured digests** (`LLM_ROUND_DIGEST`, default `on`; agent#238) replace the FIFO record array
+on the proactive compaction path with one bounded structured digest folded from the same evicted
+observations: a per-area view (latest observed alerts, power/health, and up to three recent
+event one-liners per area, plus last-seen entity states) and a rolling per-crew view keyed on
+speaker refs (job, last-seen area/tick, up to three trimmed speech lines). Entries expire after 40
+ticks without refresh, crew beyond the eight most recently seen drop out, and the whole digest stays
+within the same 2,048-byte cap as the record array, riding the identical `older_untrusted_summary`
+slot with the same escaping and untrusted-data contract -- all text is extractive and deterministic,
+zero model calls, zero network. Folding is synchronous like the record path (no busy-job or
+input-ceiling skips), so facts are not lost when the async summarizer would have skipped. Compaction
+disabled (`LLM_COMPACT_KEEP_TURNS=0`) keeps the legacy async record summarizer unchanged; set
+`LLM_ROUND_DIGEST=off` to roll the compaction path back to the pre-#238 FIFO shape byte-for-byte.
+
+**Model-generated summary refresh** (`LLM_SUMMARY_MODEL`, default `""` = off; agent#239) optionally
+re-compacts the same digest with a fallback-pool model after each proactive compaction fold. Set it
+to an OpenAI-compatible chat-model name served by `LLM_BASE_URL` (default Gemini, e.g.
+`gemini-3.5-flash-lite` from the separate free-tier quota pool); unset keeps the extractive digest
+byte-for-byte with zero model calls, credentials or network requests. The refresh is strictly
+background: the tick response always carries the extractive digest first, the model result only
+replaces it after strict schema validation (any structural violation, timeout, quota error or stale
+fold discards the whole result and keeps the last valid extractive digest), accepted text passes
+the same escaping and caps as extractive records, and one process-wide call is in flight at a time
+(`LLM_SUMMARY_CONCURRENCY`, default `1`) so summarization can never starve primary 429 fallbacks.
+Folds that arrive mid-refresh queue exactly one re-run with the newest evicted turns. Knobs:
+`LLM_SUMMARY_TIMEOUT_SECONDS` (default 8) and `LLM_SUMMARY_MAX_OUTPUT_TOKENS` (default 512, capped
+at 2048). Outcomes surface as metadata-only `round_summary.updated` (`producer="model"` with usage)
+and `round_summary.skipped`/`failed` diagnostics; nothing here is accounted against the primary
+pacing budget, and summarization traffic counts only against the fallback pool's quota.
+
 Set `LLM_ROUND_SUMMARY=off` before startup to disable collection and injection. If changed in a
 running process, the next tick for each round clears its local summary and invalidates its job.
 Targeted `/reset` clears that round; global `/reset` and shutdown clear all rounds, cancel jobs and
@@ -232,29 +261,38 @@ Live rounds on the free tier can be silently throttled: turns die mid-stream as 
 with no HTTP 429, while console TPM gauges pinball against the limit line (issue #257). Two
 optional guards turn that sawtooth into logged, declined work instead of wasted quota:
 
-- **TPM pacer** (`LLM_TPM_BUDGET`, `LLM_TPM_WINDOW_SECONDS`, default 48,000 tokens/60s).
+- **TPM pacer** (`LLM_TPM_BUDGET`, `LLM_TPM_WINDOW_SECONDS`, default 87,000 tokens/60s).
   Before each generation the agent reserves the session's last measured input cost —
   `prompt_token_count` minus `cached_content_token_count` (issue #259: production TPM gauges
   read well below raw prompt figures on turns reporting cached content, so reserving the raw
-  number overbooks the window and declines turns with real headroom) — into a rolling
-  one-minute window; a turn that would push projected usage past the budget is declined
-  without calling the provider. Gemini documents 65,000 input TPM for `gemini-4-live`
-  on the free tier, but observed enforcement has run lower (~52K) with silent drops above it,
-  so the default is conservative and tunable. Turns before a session's first usage report pass
+  number overbooks the window and declines turns with real headroom), scaled by
+  `LLM_TPM_BILLING_RATIO` — into a rolling one-minute window; a turn that would push
+  projected usage past the budget is declined without calling the provider. Gemini documents
+  65,000 input TPM for `gemini-4-live` on the free tier, but observed enforcement has run lower
+  (~52-60K) with silent drops above it; because reservations now scale with the billing ratio,
+  the default window is higher than the documented ceiling — calibrated 2026-12-29 against a
+  live round-start meteor storm, where 87,000 capped bursts without dropping steady-state turns. Turns before a session's first usage report pass
   through unreserved rather than guessing, an empty window always admits one oversized turn
   so pacing slows an oversized context instead of deadlocking the agent, and each admission is
   re-priced (settled) against the turn's measured post-call usage once it completes, so a
   growing context does not drift under-counted; failed turns keep their estimate, which may
   still have consumed quota.
   `LLM_TPM_RESERVE_MODE` (`marginal`, default; or `net`) picks what one admitted turn reserves
-  (#259). Marginal books only the input growth the turn adds over the session's previously
-  measured context — the observed growth of the last completed turn, with a one-time
-  full-context charge on the session's first reserved turn; net keeps reserving the full
-  measured prompt every turn. Production evidence drove the default: steady-state TPM gauges
-  read ~10-25K while single billed turns reported 38-60K net-of-cached, and the cumulative
-  reservation throttled the agent to ~one turn per minute far below any observed enforcement
-  line. If enforcement is ever observed to bill cumulatively (gauges pinning at the budget
-  under marginal pacing), `net` restores the conservative upper bound without a redeploy.
+  (#259). Marginal reserves each turn's measured net-of-cached prompt scaled by
+  `LLM_TPM_BILLING_RATIO` (default 0.4, #266) — the console's TPM meter has read well below the
+  reported usage fields on every round so far (~18K peak for ~40-50K-net cached turns; even two
+  admitted turns in one minute peaked at 18K), consistent with Google counting input after its own
+  compression/dedup. An earlier growth-based marginal prediction (#261) was superseded: cache-hit
+  churn (cached counts swinging 2-10K between turns) inflated the reservation and wedged the pacer
+  at one turn per minute. Settlement re-prices each admission against the same scaled measurement,
+  in both directions. Net mode keeps reserving the full measured prompt every turn with the ratio
+  ignored — the conservative escape hatch if enforcement is ever observed to bill as the raw usage
+  fields suggest (set `LLM_TPM_BILLING_RATIO=1.0` for the same effect while keeping marginal's
+  downward settlement). Tune the ratio from console evidence; it is an env-only knob. The current
+  calibration trail (2026-12-29): 0.5 over-reserved steady turns to ~1 turn/min; 0.25 under-reserved
+  cold-cache round-start turns (net ~39-49K reserved as ~10-12K) and invited mid-stream drops for a
+  few minutes until the breaker cooled; 0.4 reserves those turns near true billed cost and held a
+  30-turns/min storm peak without provider errors.
   Declines log `generation.paced_skip` (`result=tpm_budget`) and return the tick's existing
   degraded response shape with error kind `paced_skip`, so input retention and retry marking
   behave exactly like any other failed generation. The OpenAI-compatible path does not report

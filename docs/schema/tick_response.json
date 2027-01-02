@@ -172,6 +172,29 @@
       "title": "HackAirlockControl",
       "type": "object"
     },
+    "HangupHolopad": {
+      "additionalProperties": false,
+      "properties": {
+        "target_ref": {
+          "description": "Ref of a holopad entity from the latest snapshot.entities with kind 'holopad' that is currently in use; hangup terminates the active call",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Target Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "hangup_holopad",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "target_ref"
+      ],
+      "title": "HangupHolopad",
+      "type": "object"
+    },
     "JumpToCamera": {
       "additionalProperties": false,
       "properties": {
@@ -236,6 +259,52 @@
         "message"
       ],
       "title": "PdaMessage",
+      "type": "object"
+    },
+    "ProjectOffHolopad": {
+      "additionalProperties": false,
+      "properties": {
+        "target_ref": {
+          "description": "Ref of a holopad entity from the latest snapshot.entities with kind 'holopad' that is currently projecting; deactivates its projection display",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Target Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "project_off_holopad",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "target_ref"
+      ],
+      "title": "ProjectOffHolopad",
+      "type": "object"
+    },
+    "ProjectOnHolopad": {
+      "additionalProperties": false,
+      "properties": {
+        "target_ref": {
+          "description": "Ref of a holopad entity from the latest snapshot.entities with kind 'holopad' that is not already projecting; activates its projection display",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Target Ref",
+          "type": "string"
+        },
+        "type": {
+          "const": "project_on_holopad",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "target_ref"
+      ],
+      "title": "ProjectOnHolopad",
       "type": "object"
     },
     "ReadMedicalRecords": {
@@ -640,6 +709,28 @@
       "title": "SetWantedStatus",
       "type": "object"
     },
+    "SpeakViaHolopad": {
+      "additionalProperties": false,
+      "properties": {
+        "message": {
+          "description": "What to say aloud through your active holopad projection, at most 500 characters. Crew near the projected pad see your hologram and hear you, and their nearby speech arrives as speech events. Requires an active self-projection (project_on_holopad first); the game refuses this with not_available when no projection is active",
+          "maxLength": 500,
+          "title": "Message",
+          "type": "string"
+        },
+        "type": {
+          "const": "speak_via_holopad",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "message"
+      ],
+      "title": "SpeakViaHolopad",
+      "type": "object"
+    },
     "StateLaws": {
       "additionalProperties": false,
       "properties": {
@@ -896,8 +987,11 @@
             "crew_monitor": "#/$defs/CrewMonitor",
             "examine": "#/$defs/Examine",
             "hack_airlock_control": "#/$defs/HackAirlockControl",
+            "hangup_holopad": "#/$defs/HangupHolopad",
             "jump_to_camera": "#/$defs/JumpToCamera",
             "pda_message": "#/$defs/PdaMessage",
+            "project_off_holopad": "#/$defs/ProjectOffHolopad",
+            "project_on_holopad": "#/$defs/ProjectOnHolopad",
             "read_medical_records": "#/$defs/ReadMedicalRecords",
             "read_security_records": "#/$defs/ReadSecurityRecords",
             "reset_fire_alarm": "#/$defs/ResetFireAlarm",
@@ -912,6 +1006,7 @@
             "set_status_message": "#/$defs/SetStatusMessage",
             "set_status_picture": "#/$defs/SetStatusPicture",
             "set_wanted_status": "#/$defs/SetWantedStatus",
+            "speak_via_holopad": "#/$defs/SpeakViaHolopad",
             "state_laws": "#/$defs/StateLaws",
             "take_picture": "#/$defs/TakePicture",
             "toggle_camera_light": "#/$defs/ToggleCameraLight",
@@ -1031,6 +1126,18 @@
           },
           {
             "$ref": "#/$defs/SetAiStatusDisplay"
+          },
+          {
+            "$ref": "#/$defs/SpeakViaHolopad"
+          },
+          {
+            "$ref": "#/$defs/HangupHolopad"
+          },
+          {
+            "$ref": "#/$defs/ProjectOnHolopad"
+          },
+          {
+            "$ref": "#/$defs/ProjectOffHolopad"
           }
         ]
       },

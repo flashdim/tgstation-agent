@@ -107,14 +107,20 @@ def test_eviction_preserves_latest_complete_turns_and_laws(capsys, monkeypatch):
         system = {"role": "system", "content": service._system_message(payload, session.personality)}
         user = {"role": "user", "content": service._user_message(payload, [])}
         candidate = [system, *old[2:], user]
-        low, high = 1025, 32768
+        # Recalibrated for agent#45 (holopad actions + tool descriptions grew schema by ~1.7k):
+        # with the same "x" * 2000 input the openai full-request estimate now measures ~29k,
+        # so the binary search range must extend past 32768 to find a fit.
+        low, high = 1025, 40960
         while low < high:
             provider.budget.context_tokens = (low + high) // 2
             if provider.request_fits(candidate):
                 high = provider.budget.context_tokens
             else:
                 low = provider.budget.context_tokens + 1
-        provider.budget.context_tokens = high + 512
+        # Headroom above the binary-searched minimum: exactly enough for one retained
+        # old turn but not all of them. Prompt edits shift this window by their byte delta,
+        # so keep a modest buffer rather than tuning to the precise boundary (#276).
+        provider.budget.context_tokens = high + 1024
         assert not provider.request_fits([system, *old, user])
         await service.process_tick(payload, sessions)
         sent = provider.captured[-1]
@@ -146,7 +152,9 @@ def test_oversize_fails_closed_without_history_or_law_truncation(capsys):
         # floor-bolts schema grew the serialized tools by ~2.4k estimated tokens
         # (measured minimum pass just above 33000). Keep derived windows in this file
         # in sync with the recalibration comments below.
-        provider.budget = RequestBudget(36864, 1024)
+        # Recalibrated for agent#45 (holopad actions + tool descriptions, +1.7k tokens):
+        # measured minimum now passes just above ~35000; bump to 38912 (36864 + 2048).
+        provider.budget = RequestBudget(38912, 1024)
         await service.process_tick(tick(2, law="🛡" * 500), sessions)
         sent = provider.captured[-1]["messages"]
         assert "🛡" * 500 in sent[0]["content"]
@@ -182,18 +190,21 @@ def test_budget_configuration_validates_and_applies_to_fallback(monkeypatch):
     # Recalibrated for agent#206: the record-write actions grew the serialized
     # openai tool schema to ~30.8k bytes of estimated request with a 10k-char user
     # message, so 30000 no longer fits a representative mid-size request.
-    monkeypatch.setenv("LLM_CONTEXT_TOKENS", "40000")
+    # Recalibrated for agent#45 (holopad actions + tool descriptions, +1.7k tokens):
+    # measured minimum now passes just above ~36500; bump to 42000 (40000 + 2000).
+    monkeypatch.setenv("LLM_CONTEXT_TOKENS", "42000")
     monkeypatch.setenv("LLM_OUTPUT_TOKENS", "2000")
     monkeypatch.setenv("LLM_MODEL", "primary")
     monkeypatch.setenv("LLM_FALLBACK_MODEL", "fallback")
     monkeypatch.setenv("LLM_BASE_URL", "http://localhost/v1")
     provider = OpenAICompatibleProvider.from_environment()
-    assert (provider.budget.context_tokens, provider.budget.output_tokens) == (40000, 2000)
+    assert (provider.budget.context_tokens, provider.budget.output_tokens) == (42000, 2000)
     messages = [{"role": "system", "content": "laws"}, {"role": "user", "content": "x" * 10000}]
     assert provider.request_fits(messages)
     provider.budget.context_tokens = 5000
     assert not provider.request_fits(messages)
-    monkeypatch.setenv("LLM_OUTPUT_TOKENS", "40000")
+    # 42000 >= context (42000), so the configuration check must still reject it.
+    monkeypatch.setenv("LLM_OUTPUT_TOKENS", "42000")
     with pytest.raises(ProviderConfigurationError):
         OpenAICompatibleProvider.from_environment()
 
@@ -229,11 +240,15 @@ def test_output_limit_is_a_retryable_provider_failure():
 # Recalibrated for agent#206: with the record-write actions the live full-request
 # estimate is ~24.4k bytes, moving the safe-rotation window to roughly [30380,
 # 33662); 32000 sits inside it with headroom for both providers' schema growth.
-# Recalibrated for agent#252 (radio-channel vocabulary directives and bounded
-# say_radio channels, +304 bytes of serialized schema): the openai tool schema
-# estimates at 26127 bytes, so the ceiling needs context >= 32151; 32400 sits
-# inside the same window with headroom for both providers' schema growth.
-CALIBRATED_CONTEXT_TOKENS = 32400
+# Recalibrated for agent#45 (four holopad actions + tool descriptions, +1737 bytes
+# of serialized schema): the openai tool schema estimates at 28852 tokens, so the
+# ceiling needs context >= 34876; 35000 sits inside the same window with headroom
+# for both providers' schema growth.
+# Recalibrated for the call_holopad -> speak_via_holopad swap (tgstation#212 follow-up,
+# +329 tokens of serialized schema): the openai tool schema estimates at 29181 tokens, so
+# the ceiling needs context >= 35205; 35500 restores modest headroom while keeping this
+# deliberately tight synthetic guard.
+CALIBRATED_CONTEXT_TOKENS = 35500
 CALIBRATED_TRIGGER_TOKENS = 5000
 CALIBRATED_OUTPUT_TOKENS = 1024
 
