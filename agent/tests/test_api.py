@@ -599,6 +599,80 @@ def test_pda_event_is_rendered_as_private_message_and_prompt_prefers_pda_reply(c
     )
 
 
+def test_holopad_call_event_adds_answer_path_guidance_directive(client):
+    test_client, provider = client
+    payload = {
+        **TICK,
+        "events": [
+            {
+                "type": "holopad_call",
+                "time": 1,
+                "source": "Bitrunner",
+                "job": "Core Technician",
+                "ref": "[0x9abc]",
+                "text": "Incoming call from Bitrunner at Bitrunning Den.",
+            }
+        ],
+    }
+
+    response = test_client.post(
+        "/tick", json=payload, headers={"Authorization": "Bearer " + TOKEN}
+    )
+
+    assert response.status_code == 200
+    directives = json.loads(provider.calls[0][-1]["content"])["current_tick_directives"]
+    assert any(
+        "A holopad call is ringing" in d and "hangup_holopad" in d for d in directives
+    )
+    # The guidance must steer away from the two observed failure modes: refusing for a missing
+    # ref and broadcasting the call on radio instead of speaking through the pad.
+    assert any(
+        "not a reason to deny the request" in d and "speak_via_holopad" in d
+        for d in directives
+    )
+    # A tick without holopad events must not carry the guidance.
+    quiet = test_client.post(
+        "/tick",
+        json={**TICK, "tick_id": 2, "events": [{"type": "radio", "time": 2, "text": "quiet"}]},
+        headers={"Authorization": "Bearer " + TOKEN},
+    )
+    assert quiet.status_code == 200
+    # The key is omitted entirely when no directives apply, hence the default.
+    quiet_directives = json.loads(provider.calls[1][-1]["content"]).get(
+        "current_tick_directives", []
+    )
+    assert not any("holopad call is ringing" in d for d in quiet_directives)
+
+
+def test_holopad_presence_request_event_adds_navigate_then_project_guidance(client):
+    test_client, provider = client
+    payload = {
+        **TICK,
+        "events": [
+            {
+                "type": "holopad_presence_request",
+                "time": 1,
+                "source": "Hope McDonohugh",
+                "job": "Atmospheric Technician",
+                "ref": "[0xdef0]",
+                "text": "Hope McDonohugh requests your presence at Engineering Lobby.",
+            }
+        ],
+    }
+
+    response = test_client.post(
+        "/tick", json=payload, headers={"Authorization": "Bearer " + TOKEN}
+    )
+
+    assert response.status_code == 200
+    directives = json.loads(provider.calls[0][-1]["content"])["current_tick_directives"]
+    assert any(
+        "requested your presence" in d and "project_on_holopad" in d for d in directives
+    )
+    # Presence is an invitation, not an order: the directive must preserve lawful refusal.
+    assert any("invitation, not an order" in d for d in directives)
+
+
 def test_ai_name_is_escaped_observation_and_tracks_renames(client):
     test_client, provider = client
     headers = {"Authorization": "Bearer " + TOKEN}

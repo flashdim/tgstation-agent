@@ -183,6 +183,10 @@ this file, the schemas, and the matching DM issues.
   Stop emitting the event before rolling back to an older agent. Existing senders can omit the
   event and the new snapshot kind; existing clients tolerate unknown kinds because they are already
   open strings in their parsers.
+- TG raises `holopad_call` for any queued incoming call regardless of the agent's current camera
+  view (a #76 follow-up), and its `text` names the pad's area ("Incoming call from X at AREA.") so
+  agents can navigate to a ringing pad they cannot see yet. Content-only change: the event shape is
+  unchanged, older agents keep accepting it, and TG may keep emitting it to them.
 - `holopad_presence_request` is an additive event variant like `holopad_call`, raised when a
   crew member presses "Request AI's Presence" on a holopad. It carries the requesting crew
   member as `source`/`job`, the pad's ref, and the pad's area name in `text`; the agent is free
